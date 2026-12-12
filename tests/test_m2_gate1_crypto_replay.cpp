@@ -120,6 +120,17 @@ namespace peer_auth_test = robotweax::srt::peer_auth_test;
 using robotweax::srt::peer_auth_test::ScopedMaximumGcmFailedOpensOverride;
 using robotweax::srt::peer_auth_test::ScopedMinimumRefreshRateOverride;
 
+// Synchronous Backup recheck for assertions that follow it. A background
+// recheck from the production scheduler may own send_mutex at this moment,
+// possibly having read member ACK state before the test's latest ack(). The
+// production try-lock would then only re-arm and return, leaving stale shared
+// replay state for the next assertion. Wait for that owner instead, so the
+// decision always runs against every ACK delivered so far.
+void recheck_backup(const std::shared_ptr<GroupRecord>& record)
+{
+    robotweax::srt::compat::recheck_backup_group_waiting_for_send_lock(record);
+}
+
 constexpr std::string_view test_passphrase =
     "m2-gate1-crypto-replay-passphrase";
 
@@ -1374,7 +1385,7 @@ TEST(m2_gate1_backup_member_ahead_100_110_120_preserves_replay)
     REQUIRE(joiner.runtime->caller_committed());
 
     // Shared replay_confirmed_sequence MUST stay 100 with 100..119 retained.
-    robotweax::srt::compat::recheck_backup_group(f.record);
+    recheck_backup(f.record);
     {
         std::lock_guard lock(f.record->mutex);
         REQUIRE_EQ(f.record->replay_acknowledged_sequence, 100U);
@@ -1401,7 +1412,7 @@ TEST(m2_gate1_backup_acceptance_case_1_local_drop_and_outcome_a_b)
             *active.runtime, SequenceNumber {110U});
         M2Gate1RuntimeTestAccess::expire_submitted_prefix(
             *active.runtime, 1'000U, 500U);
-        robotweax::srt::compat::recheck_backup_group(f.record);
+        recheck_backup(f.record);
         {
             std::lock_guard lock(f.record->mutex);
             REQUIRE_EQ(f.record->replay_acknowledged_sequence, 100U);
@@ -1434,7 +1445,7 @@ TEST(m2_gate1_backup_acceptance_case_1_local_drop_and_outcome_a_b)
         REQUIRE_EQ(tracking.authenticated_peer_ack_watermark, 10U);
         REQUIRE(tracking.clean_ack_ranges.empty());
 
-        robotweax::srt::compat::recheck_backup_group(f.record);
+        recheck_backup(f.record);
         std::lock_guard lock(f.record->mutex);
         REQUIRE_EQ(f.record->replay_acknowledged_sequence, 100U);
         REQUIRE_EQ(f.record->replay_confirmed_position, 0U);
@@ -1461,7 +1472,7 @@ TEST(m2_gate1_backup_acceptance_case_2_probe_and_active_both_orderings)
 
         // Active cleanly confirms [100, 110).
         f.ack(active, 110U);
-        robotweax::srt::compat::recheck_backup_group(f.record);
+        recheck_backup(f.record);
         // Probe is still at 100 -> [100, 110) MUST stay retained.
         {
             std::lock_guard lock(f.record->mutex);
@@ -1478,7 +1489,7 @@ TEST(m2_gate1_backup_acceptance_case_2_probe_and_active_both_orderings)
             M2Gate1RuntimeTestAccess::expire_submitted_prefix(
                 *active.runtime, 1'000U, 500U);
             f.ack(active, 115U);
-            robotweax::srt::compat::recheck_backup_group(f.record);
+            recheck_backup(f.record);
             {
                 std::lock_guard lock(f.record->mutex);
                 REQUIRE_EQ(f.record->replay_acknowledged_sequence, 100U);
@@ -1487,19 +1498,19 @@ TEST(m2_gate1_backup_acceptance_case_2_probe_and_active_both_orderings)
                 REQUIRE_EQ(f.record->replay_copies_discarded_packets, 0U);
             }
             f.ack(probe, 110U);
-            robotweax::srt::compat::recheck_backup_group(f.record);
+            recheck_backup(f.record);
             {
                 std::lock_guard lock(f.record->mutex);
                 REQUIRE_EQ(f.record->replay_acknowledged_sequence, 110U);
                 REQUIRE_EQ(f.record->replay_copies_discarded_packets, 0U);
             }
             f.ack(probe, 115U);
-            robotweax::srt::compat::recheck_backup_group(f.record);
+            recheck_backup(f.record);
         } else {
             // Ordering (ii): probe supplies clean Full ACK(115) BEFORE active
             // drops [110, 115).
             f.ack(probe, 115U);
-            robotweax::srt::compat::recheck_backup_group(f.record);
+            recheck_backup(f.record);
             {
                 std::lock_guard lock(f.record->mutex);
                 REQUIRE_EQ(f.record->replay_acknowledged_sequence, 110U);
@@ -1510,7 +1521,7 @@ TEST(m2_gate1_backup_acceptance_case_2_probe_and_active_both_orderings)
             M2Gate1RuntimeTestAccess::expire_submitted_prefix(
                 *active.runtime, 1'000U, 500U);
             f.ack(active, 115U);
-            robotweax::srt::compat::recheck_backup_group(f.record);
+            recheck_backup(f.record);
         }
 
         std::lock_guard lock(f.record->mutex);
@@ -1543,7 +1554,7 @@ TEST(m2_gate1_backup_acceptance_case_3_authorized_abandonment_and_clean_suffix)
             REQUIRE_EQ(f.record->replay_copies_discarded_packets, 10U);
         }
         f.ack(active, 120U);
-        robotweax::srt::compat::recheck_backup_group(f.record);
+        recheck_backup(f.record);
         {
             std::lock_guard lock(f.record->mutex);
             REQUIRE_EQ(f.record->replay_acknowledged_sequence, 120U);
@@ -1574,10 +1585,10 @@ TEST(m2_gate1_backup_acceptance_case_3_authorized_abandonment_and_clean_suffix)
             // (First send already triggered sole-survivor check once active
             // switched, so verify invariant cleanly when joiner is active.)
             f.ack(joiner, 120U);
-            robotweax::srt::compat::recheck_backup_group(f.record);
+            recheck_backup(f.record);
         } else {
             // First check state immediately after sole-survivor abandonment.
-            robotweax::srt::compat::recheck_backup_group(f.record);
+            recheck_backup(f.record);
             {
                 std::lock_guard lock(f.record->mutex);
                 REQUIRE_EQ(f.record->replay_acknowledged_sequence, 100U);
@@ -1590,11 +1601,8 @@ TEST(m2_gate1_backup_acceptance_case_3_authorized_abandonment_and_clean_suffix)
                 REQUIRE_EQ(f.record->last_discarded_range_end, 10U);
             }
             f.ack(joiner, 120U);
-            robotweax::srt::compat::recheck_backup_group(f.record);
+            recheck_backup(f.record);
         }
-        // A scheduled recheck may own send_mutex when the explicit
-        // try-lock returns. Wait for that writer before reading its result.
-        std::lock_guard send_lock(f.record->send_mutex);
         std::lock_guard lock(f.record->mutex);
         REQUIRE_EQ(f.record->replay_acknowledged_sequence, 120U);
         REQUIRE_EQ(f.record->replay_confirmed_position, 20U);
@@ -1616,7 +1624,7 @@ TEST(m2_gate1_backup_interval_overflow_freezes_retirement_and_probe)
 
     // Probe cleanly ACKs 100..102 and latches probe_clean_ack_observed.
     f.ack(probe, 103U);
-    robotweax::srt::compat::recheck_backup_group(f.record);
+    recheck_backup(f.record);
     {
         std::lock_guard lock(f.record->mutex);
         REQUIRE(f.record->probe_clean_ack_observed);
@@ -1631,7 +1639,7 @@ TEST(m2_gate1_backup_interval_overflow_freezes_retirement_and_probe)
     f.ack(active, 103U);
     f.clock_us.store(100'000U, std::memory_order_release);
     f.keepalive(probe);
-    robotweax::srt::compat::recheck_backup_group(f.record);
+    recheck_backup(f.record);
 
     std::lock_guard lock(f.record->mutex);
     REQUIRE_EQ(f.record->replay_acknowledged_sequence, 100U);
@@ -1712,7 +1720,7 @@ TEST(m2_gate1_backup_idle_probe_scheduler_wakeup_and_negatives)
         auto& probe_a = f.attach_member(100U, 20, true, 100);
         f.send_one();
         f.ack(probe_a, 102U);
-        robotweax::srt::compat::recheck_backup_group(f.record);
+        recheck_backup(f.record);
         {
             std::lock_guard lock(f.record->mutex);
             REQUIRE(f.record->probe_clean_ack_observed);
@@ -1728,7 +1736,7 @@ TEST(m2_gate1_backup_idle_probe_scheduler_wakeup_and_negatives)
         }
         f.clock_us.store(250'000U, std::memory_order_release);
         f.keepalive(probe_b);
-        robotweax::srt::compat::recheck_backup_group(f.record);
+        recheck_backup(f.record);
         std::lock_guard lock(f.record->mutex);
         REQUIRE_EQ(f.record->active_send_member, active.socket);
     }
@@ -1749,7 +1757,7 @@ TEST(m2_gate1_backup_idle_probe_scheduler_wakeup_and_negatives)
         f.ack(probe, 103U);
         f.clock_us.store(250'000U, std::memory_order_release);
         f.keepalive(probe);
-        robotweax::srt::compat::recheck_backup_group(f.record);
+        recheck_backup(f.record);
         std::lock_guard lock(f.record->mutex);
         REQUIRE(!f.record->probe_clean_ack_observed);
         REQUIRE_EQ(f.record->active_send_member, active.socket);
@@ -1829,7 +1837,7 @@ TEST(m2_gate1_backup_direct_registry_removal_resets_probe_latch)
     auto& probe_a = f.attach_member(100U, 20, true, 100);
     f.send_one();
     f.ack(probe_a, 102U);
-    robotweax::srt::compat::recheck_backup_group(f.record);
+    recheck_backup(f.record);
     std::uint64_t group_gen = 0;
     {
         std::lock_guard lock(f.record->mutex);
@@ -1853,7 +1861,7 @@ TEST(m2_gate1_backup_direct_registry_removal_resets_probe_latch)
     f.send_one();
     f.clock_us.store(250'000U, std::memory_order_release);
     f.keepalive(probe_b);
-    robotweax::srt::compat::recheck_backup_group(f.record);
+    recheck_backup(f.record);
     std::lock_guard lock(f.record->mutex);
     REQUIRE_EQ(f.record->active_send_member, active.socket);
     REQUIRE_EQ(f.record->probe_send_member, probe_b.socket);
@@ -2175,7 +2183,7 @@ TEST(m2_gate1_zero_data_joiner_sibling_1000_ahead_replays_at_isn_plus_1000)
         f.send_one("msg");
         if ((i + 1U) % 50U == 0U) {
             f.ack(active, isn + i + 1U);
-            robotweax::srt::compat::recheck_backup_group(f.record);
+            recheck_backup(f.record);
         }
     }
     for (std::uint32_t i = 0; i < 50U; ++i) {
@@ -2251,7 +2259,7 @@ TEST(
         // Clean suffix ACK through 212 resumes replay_confirmed_position cleanly
         // without erasing or double-counting the 4 discarded packets.
         f.ack(active, 212U);
-        robotweax::srt::compat::recheck_backup_group(f.record);
+        recheck_backup(f.record);
         {
             std::lock_guard send_lock(f.record->send_mutex);
             std::lock_guard lock(f.record->mutex);
@@ -2333,7 +2341,7 @@ TEST(m2_gate1_lone_active_drop_measures_ring_occupancy_without_false_retirement)
     M2Gate1RuntimeTestAccess::expire_submitted_prefix(
         *active.runtime, 1'000U, 500U);
     f.ack(active, 410U);
-    robotweax::srt::compat::recheck_backup_group(f.record);
+    recheck_backup(f.record);
     {
         std::lock_guard send_lock(f.record->send_mutex);
         std::lock_guard lock(f.record->mutex);
@@ -2360,7 +2368,7 @@ TEST(m2_gate1_lone_active_drop_measures_ring_occupancy_without_false_retirement)
     // Clean covering rescue ACK retires [400, 410) cleanly and lowers ring
     // occupancy to exactly 11 packets; full ACK(421) drains occupancy to 0.
     f.ack(rescue, 410U);
-    robotweax::srt::compat::recheck_backup_group(f.record);
+    recheck_backup(f.record);
     {
         std::lock_guard send_lock(f.record->send_mutex);
         std::lock_guard lock(f.record->mutex);
@@ -2370,7 +2378,7 @@ TEST(m2_gate1_lone_active_drop_measures_ring_occupancy_without_false_retirement)
             f.record->replay_history.buffered_bytes(), 11U * payload_len);
     }
     f.ack(rescue, 421U);
-    robotweax::srt::compat::recheck_backup_group(f.record);
+    recheck_backup(f.record);
     {
         std::lock_guard send_lock(f.record->send_mutex);
         std::lock_guard lock(f.record->mutex);

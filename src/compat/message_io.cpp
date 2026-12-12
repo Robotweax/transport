@@ -1642,6 +1642,10 @@ void schedule_backup_recheck(const std::shared_ptr<GroupRecord>& group,
     BackupRecheck reason = BackupRecheck::response_deadline,
     unsigned full_retries = 0U) noexcept;
 
+// Production callers always try the send lock. Only the test-hook entry point
+// waits, so tests observe a decision made against the ACKs they delivered.
+enum class BackupRecheckSendLock { try_only, wait };
+
 // Runs the Backup failover decision without new application data. When the
 // active member has missed its response deadline or an active probe reaches
 // its stability deadline, the decision runs without waiting for the next group
@@ -1650,13 +1654,16 @@ void schedule_backup_recheck(const std::shared_ptr<GroupRecord>& group,
 // group's readiness source so neither probe promotion nor no-probe failover
 // wakeups are lost.
 void recheck_backup_group_impl(const std::shared_ptr<GroupRecord>& group,
-    BackupRecheck reason,
-    std::optional<std::uint64_t> token = std::nullopt) noexcept
+    BackupRecheck reason, std::optional<std::uint64_t> token = std::nullopt,
+    BackupRecheckSendLock send_lock = BackupRecheckSendLock::try_only) noexcept
 {
     if (group == nullptr) {
         return;
     }
     std::unique_lock io_lock(group->send_mutex, std::try_to_lock);
+    if (!io_lock.owns_lock() && send_lock == BackupRecheckSendLock::wait) {
+        io_lock.lock();
+    }
     bool may_need_cold_replay = false;
     bool has_active_probe = false;
     bool has_active_member = false;
@@ -1987,6 +1994,15 @@ void recheck_backup_group(const std::shared_ptr<GroupRecord>& group) noexcept
 {
     recheck_backup_group_impl(group, BackupRecheck::response_deadline);
 }
+
+#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
+void recheck_backup_group_waiting_for_send_lock(
+    const std::shared_ptr<GroupRecord>& group) noexcept
+{
+    recheck_backup_group_impl(group, BackupRecheck::response_deadline,
+        std::nullopt, BackupRecheckSendLock::wait);
+}
+#endif
 
 void schedule_backup_join_recheck(
     const std::shared_ptr<GroupRecord>& group) noexcept
