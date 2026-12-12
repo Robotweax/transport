@@ -84,7 +84,7 @@ bool RuntimeWorkExecutor::start() noexcept
     if (state == nullptr) {
         return false;
     }
-    std::lock_guard lifecycle_lock(state->lifecycle_mutex);
+    std::unique_lock lifecycle_lock(state->lifecycle_mutex);
     {
         std::lock_guard lock(state->mutex);
         if (state->start_attempted || state->stop_requested
@@ -128,12 +128,10 @@ bool RuntimeWorkExecutor::start() noexcept
             state->accepting = false;
             state->stop_requested = true;
         }
-        state->ready.notify_all();
-        for (auto& worker : state->workers) {
-            if (worker.joinable()) {
-                worker.join();
-            }
-        }
+        // stop() acquires the lifecycle lock and reconciles every joined
+        // worker, including those that missed their normal exit path.
+        lifecycle_lock.unlock();
+        stop();
         return false;
     }
 }

@@ -1,6 +1,7 @@
 #include "compat/runtime_work_executor.hpp"
 #include "test.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -448,8 +449,8 @@ TEST(runtime_work_executor_stop_returns_after_worker_ended_without_exit_path)
         RuntimeWorkExecutor::SubmitStatus::accepted);
     {
         std::unique_lock lock(ended->mutex);
-        REQUIRE(ended->changed.wait_for(lock, std::chrono::seconds {5},
-            [&ended] {
+        REQUIRE(
+            ended->changed.wait_for(lock, std::chrono::seconds {5}, [&ended] {
                 return ended->started;
             }));
     }
@@ -471,8 +472,8 @@ TEST(runtime_work_executor_stop_returns_after_worker_ended_without_exit_path)
     bool returned = false;
     {
         std::unique_lock lock(result->mutex);
-        returned = result->changed.wait_for(lock, std::chrono::seconds {5},
-            [&result] {
+        returned =
+            result->changed.wait_for(lock, std::chrono::seconds {5}, [&result] {
                 return result->returned;
             });
     }
