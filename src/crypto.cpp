@@ -1629,7 +1629,8 @@ Error CryptoSession::build_sender_key_material(
     std::size_t wrapped_size = 0;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (result == Error::none && peer_authentication_) {
-        if (tx_kek_wraps_ >= maximum_peer_auth_kek_wraps_per_direction) {
+        if (tx_kek_wraps_
+            >= effective_maximum_peer_auth_kek_wraps_per_direction()) {
             result = Error::cryptographic_failure;
         } else {
             ++tx_kek_wraps_;
@@ -1755,7 +1756,8 @@ Error CryptoSession::accept_key_material(
     std::size_t plaintext_size = 0;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (result == Error::none && peer_authentication_) {
-        if (rx_kek_unwraps_ >= maximum_peer_auth_kek_wraps_per_direction) {
+        if (rx_kek_unwraps_
+            >= effective_maximum_peer_auth_kek_wraps_per_direction()) {
             provider_.secure_erase(kek);
             provider_.secure_erase(plaintext);
             return reject(

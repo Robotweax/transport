@@ -22,6 +22,19 @@ inline std::atomic<std::uint32_t> minimum_refresh_rate_override {0};
 // deterministic restoration and exhaustion tests.
 inline std::atomic<std::uint64_t> maximum_gcm_failed_opens_override {0};
 
+// Zero keeps maximum_peer_auth_kek_wraps_per_direction (2^24). A value in
+// [1, maximum_peer_auth_kek_wraps_per_direction) lowers the per-member KEK cap
+// for deterministic member-isolation tests.
+inline std::atomic<std::uint64_t> maximum_peer_auth_kek_wraps_override {0};
+
+// Diagnostic counters & bounded fault-injection hooks for Backup recheck
+// contention and scheduler/executor full-queue retries.
+inline std::atomic<std::uint64_t> backup_recheck_busy_rearm_count {0};
+inline std::atomic<std::uint64_t> backup_recheck_response_busy_rearm_count {0};
+inline std::atomic<std::uint64_t> backup_recheck_full_retry_count {0};
+inline std::atomic<std::uint32_t> backup_recheck_inject_scheduler_full {0};
+inline std::atomic<std::uint32_t> backup_recheck_inject_executor_full {0};
+
 struct ScopedMinimumRefreshRateOverride {
     std::uint32_t previous = 0;
 
@@ -64,6 +77,55 @@ struct ScopedMaximumGcmFailedOpensOverride {
         const ScopedMaximumGcmFailedOpensOverride&) = delete;
     ScopedMaximumGcmFailedOpensOverride& operator=(
         const ScopedMaximumGcmFailedOpensOverride&) = delete;
+};
+
+struct ScopedMaximumPeerAuthKekWrapsOverride {
+    std::uint64_t previous = 0;
+
+    explicit ScopedMaximumPeerAuthKekWrapsOverride(
+        std::uint64_t maximum_wraps) noexcept
+        : previous(maximum_peer_auth_kek_wraps_override.exchange(
+              maximum_wraps, std::memory_order_acq_rel))
+    {
+    }
+
+    ~ScopedMaximumPeerAuthKekWrapsOverride() noexcept
+    {
+        maximum_peer_auth_kek_wraps_override.store(
+            previous, std::memory_order_release);
+    }
+
+    ScopedMaximumPeerAuthKekWrapsOverride(
+        const ScopedMaximumPeerAuthKekWrapsOverride&) = delete;
+    ScopedMaximumPeerAuthKekWrapsOverride& operator=(
+        const ScopedMaximumPeerAuthKekWrapsOverride&) = delete;
+};
+
+struct ScopedBackupRecheckFullInjection {
+    std::uint32_t prev_scheduler = 0;
+    std::uint32_t prev_executor = 0;
+
+    ScopedBackupRecheckFullInjection(
+        std::uint32_t scheduler_full, std::uint32_t executor_full) noexcept
+        : prev_scheduler(backup_recheck_inject_scheduler_full.exchange(
+              scheduler_full, std::memory_order_acq_rel))
+        , prev_executor(backup_recheck_inject_executor_full.exchange(
+              executor_full, std::memory_order_acq_rel))
+    {
+    }
+
+    ~ScopedBackupRecheckFullInjection() noexcept
+    {
+        backup_recheck_inject_scheduler_full.store(
+            prev_scheduler, std::memory_order_release);
+        backup_recheck_inject_executor_full.store(
+            prev_executor, std::memory_order_release);
+    }
+
+    ScopedBackupRecheckFullInjection(
+        const ScopedBackupRecheckFullInjection&) = delete;
+    ScopedBackupRecheckFullInjection& operator=(
+        const ScopedBackupRecheckFullInjection&) = delete;
 };
 
 } // namespace robotweax::srt::peer_auth_test
@@ -113,6 +175,21 @@ effective_group_bound_peer_auth_minimum_refresh_rate() noexcept
         return override_floor;
 #endif
     return minimum_group_bound_peer_auth_key_refresh_rate;
+}
+
+[[nodiscard]] inline std::uint64_t
+effective_maximum_peer_auth_kek_wraps_per_direction() noexcept
+{
+#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
+    const std::uint64_t override_cap =
+        peer_auth_test::maximum_peer_auth_kek_wraps_override.load(
+            std::memory_order_acquire);
+    if (override_cap >= 1U
+        && override_cap < maximum_peer_auth_kek_wraps_per_direction) {
+        return override_cap;
+    }
+#endif
+    return maximum_peer_auth_kek_wraps_per_direction;
 }
 #endif
 

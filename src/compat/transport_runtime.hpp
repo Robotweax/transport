@@ -1058,6 +1058,7 @@ private:
     friend struct KeyRotationTestAccess;
     friend struct PeerAuthenticationRuntimeTestAccess;
     friend struct M2Gate1RuntimeTestAccess;
+    friend struct M2GroupBoundTestAccess;
     friend struct MulticastIngressTestAccess;
     friend class GroupRuntimeAdmission;
     friend struct GroupRuntimeAdmissionTestAccess;
