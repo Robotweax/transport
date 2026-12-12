@@ -1820,12 +1820,12 @@ TEST(m2_group_bound_live_backup_failover_after_idle_retirements)
             return caller_rec->active_send_member == standby_sock
                 && caller_rec->probe_send_member != standby_sock;
         }));
+        // Keep the primary unavailable until every expected message arrives.
+        reader.join();
+        REQUIRE(recv_ok.load(std::memory_order_relaxed));
+        REQUIRE_EQ(received_count.load(std::memory_order_acquire),
+            pre_count + post_count);
     }
-
-    reader.join();
-    REQUIRE(recv_ok.load(std::memory_order_relaxed));
-    REQUIRE_EQ(
-        received_count.load(std::memory_order_acquire), pre_count + post_count);
 
     // Verify authenticated failover (caller_committed + ACP1 active) and zero
     // GCM key-mismatch failed opens across listener mirror members.
@@ -2066,10 +2066,11 @@ TEST(m2_group_bound_rotation_past_refresh_boundary_and_member_kek_cap)
                 std::lock_guard lock(caller_rec->mutex);
                 return caller_rec->active_send_member == standby_sock;
             }));
+            // Keep the primary unavailable until every expected message arrives.
+            reader.join();
+            REQUIRE(recv_ok.load(std::memory_order_relaxed));
+            REQUIRE_EQ(got_count.load(std::memory_order_acquire), 2 * half);
         }
-        reader.join();
-        REQUIRE(recv_ok.load(std::memory_order_relaxed));
-        REQUIRE_EQ(got_count.load(std::memory_order_acquire), 2 * half);
         REQUIRE(robotweax::srt::compat::M2GroupBoundTestAccess::tx_kek_wraps(
                     *standby_rt)
             >= 3U);

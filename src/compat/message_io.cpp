@@ -1815,35 +1815,11 @@ struct BackupRecheckContext
     BackupRecheck reason;
     std::uint64_t token = 0;
     unsigned full_retries = 0U;
+    // A one-shot service deadline is independent of ordinary timer and
+    // executor capacity. Never keep the scheduler alive through its task.
+    std::weak_ptr<RuntimeScheduler> scheduler;
+    RuntimeScheduler::ServiceToken service {};
 };
-
-struct BackupRecheckScheduleRetryContext {
-    std::weak_ptr<GroupRecord> group;
-    std::chrono::steady_clock::time_point deadline {};
-    BackupRecheck reason = BackupRecheck::response_deadline;
-    unsigned full_retries = 0U;
-};
-
-void retry_schedule_backup_recheck(void* context) noexcept
-{
-    const auto* retry =
-        static_cast<BackupRecheckScheduleRetryContext*>(context);
-    const auto group = retry->group.lock();
-    if (group == nullptr) {
-        return;
-    }
-    std::this_thread::sleep_for(
-        std::chrono::microseconds {backup_recheck_full_retry_microseconds});
-    const auto now = std::chrono::steady_clock::now();
-    const std::uint64_t remaining_us = retry->deadline > now
-        ? static_cast<std::uint64_t>(
-              std::chrono::duration_cast<std::chrono::microseconds>(
-                  retry->deadline - now)
-                  .count())
-        : 0U;
-    schedule_backup_recheck(
-        group, remaining_us, retry->reason, retry->full_retries);
-}
 
 #ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
 [[nodiscard]] bool consume_injected_full(
@@ -1872,6 +1848,12 @@ void dispatch_backup_recheck(void* context) noexcept
     // Scheduler shards must not block on group or member locks. Move the
     // decision to the process work executor.
     auto* recheck = static_cast<BackupRecheckContext*>(context);
+    // Release even when the group has been destroyed. The scheduler retains
+    // the running task's context until this callback returns.
+    if (recheck->service.valid()) {
+        if (const auto scheduler = recheck->scheduler.lock())
+            (void)scheduler->release_service(recheck->service);
+    }
     const auto group = recheck->group.lock();
     if (group == nullptr) {
         return;
@@ -1951,63 +1933,52 @@ void schedule_backup_recheck(const std::shared_ptr<GroupRecord>& group,
             token = ++group->backup_recheck_token;
         }
     }
-    RuntimeScheduler::SubmitStatus schedule_status =
-        RuntimeScheduler::SubmitStatus::stopped;
-    std::shared_ptr<RuntimeWorkExecutor> executor;
     try {
         const auto scheduler = acquire_runtime_scheduler();
-        executor = acquire_runtime_work_executor();
-#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
-        if (consume_injected_full(
-                peer_auth_test::backup_recheck_inject_scheduler_full)) {
-            schedule_status = RuntimeScheduler::SubmitStatus::full;
-        } else
-#endif
-            if (scheduler != nullptr && executor != nullptr) {
+        if (scheduler && acquire_runtime_work_executor()) {
+            const auto affinity = static_cast<std::uint64_t>(group->handle);
             auto context = std::make_shared<BackupRecheckContext>(
                 group, reason, token, full_retries);
-            schedule_status =
-                scheduler
-                    ->schedule_at(static_cast<std::uint64_t>(group->handle),
-                        deadline,
-                        {.function = dispatch_backup_recheck,
-                            .context = std::move(context)})
-                    .status;
+            const RuntimeScheduler::Task task {
+                .function = dispatch_backup_recheck, .context = context};
+            auto status = RuntimeScheduler::SubmitStatus::full;
+#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
+            if (!consume_injected_full(
+                    peer_auth_test::backup_recheck_inject_scheduler_full))
+#endif
+            {
+                status =
+                    scheduler->schedule_at(affinity, deadline, task).status;
+            }
+            if (status == RuntimeScheduler::SubmitStatus::accepted)
+                return;
+            if (status == RuntimeScheduler::SubmitStatus::full) {
+                // Keep the original pending flag, token and absolute deadline.
+                // Coalesce later requests as usual, including while a full
+                // executor is waiting for its bounded 5 ms retry.
+                const auto reserved =
+                    scheduler->reserve_service(affinity, task);
+                if (reserved.status
+                    == RuntimeScheduler::SubmitStatus::accepted) {
+                    context->scheduler = scheduler;
+                    context->service = reserved.token;
+                    if (scheduler->schedule_service_at(reserved.token, deadline)
+                        == RuntimeScheduler::SubmitStatus::accepted) {
+#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
+                        peer_auth_test::backup_recheck_full_retry_count
+                            .fetch_add(1U, std::memory_order_relaxed);
+#endif
+                        return;
+                    }
+                    (void)scheduler->release_service(reserved.token);
+                }
+            }
         }
     } catch (...) {
-        schedule_status = RuntimeScheduler::SubmitStatus::stopped;
+        // Allocation failure follows the same cleanup as scheduler shutdown.
     }
-    if (schedule_status == RuntimeScheduler::SubmitStatus::accepted) {
-        return;
-    }
-    {
-        std::lock_guard lock(group->mutex);
-        clear_backup_recheck_pending_locked(*group, reason, token);
-    }
-    if (schedule_status == RuntimeScheduler::SubmitStatus::full
-        && full_retries < maximum_backup_recheck_full_retries
-        && executor != nullptr) {
-        try {
-            auto retry = std::make_shared<BackupRecheckScheduleRetryContext>(
-                BackupRecheckScheduleRetryContext {
-                    .group = group,
-                    .deadline = deadline,
-                    .reason = reason,
-                    .full_retries = full_retries + 1U,
-                });
-            if (executor->submit({
-                    .function = retry_schedule_backup_recheck,
-                    .context = std::move(retry),
-                })
-                == RuntimeWorkExecutor::SubmitStatus::accepted) {
-#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
-                peer_auth_test::backup_recheck_full_retry_count.fetch_add(
-                    1U, std::memory_order_relaxed);
-#endif
-            }
-        } catch (...) {
-        }
-    }
+    std::lock_guard lock(group->mutex);
+    clear_backup_recheck_pending_locked(*group, reason, token);
 }
 
 } // namespace

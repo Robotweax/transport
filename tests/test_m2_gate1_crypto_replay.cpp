@@ -2102,7 +2102,13 @@ TEST(
 TEST(
     m2_gate1_backup_recheck_scheduler_and_executor_full_retries_promote_idle_probe)
 {
-    for (const bool inject_scheduler : {true, false}) {
+    struct Refusals {
+        unsigned scheduler;
+        unsigned executor;
+    };
+    // Exercise each queue alone and exhaust both on the same retry chain.
+    for (const auto refusals :
+        {Refusals {1, 0}, Refusals {0, 3}, Refusals {3, 3}}) {
         GroupBoundBackupFixture f {100U, 60, 64U, true};
         auto& active = f.attach_member(100U, 10, true, 200, 200);
         f.send_one();
@@ -2113,23 +2119,22 @@ TEST(
             peer_auth_test::backup_recheck_full_retry_count.load(
                 std::memory_order_relaxed);
         peer_auth_test::ScopedBackupRecheckFullInjection inject(
-            inject_scheduler ? 3U : 0U, inject_scheduler ? 0U : 3U);
+            refusals.scheduler, refusals.executor);
 
         // Start the probe (arming probe_deadline at 100 ms, ahead of active's
         // 200 ms response_deadline), cleanly ACK both paths, then stop DATA
-        // completely while keeping probe fresh. Either scheduler->schedule_at
-        // or executor->submit refuses the first 3 attempts with
-        // SubmitStatus::full; bounded retries must still wake and promote the
-        // idle probe.
+        // completely. Refresh once before the deadline. Repeated KEEPALIVEs
+        // after expiry could accidentally rescue a lost scheduler wakeup.
         f.send_one();
         f.ack(active, 102U);
         f.ack(probe, 102U);
 
+        std::this_thread::sleep_for(std::chrono::milliseconds {60});
+        f.keepalive(probe);
         bool promoted = false;
         const auto wait_limit =
             std::chrono::steady_clock::now() + std::chrono::seconds {2};
         while (std::chrono::steady_clock::now() < wait_limit) {
-            f.keepalive(probe);
             {
                 std::lock_guard lock(f.record->mutex);
                 if (f.record->active_send_member == probe.socket
@@ -2144,7 +2149,12 @@ TEST(
         const std::uint64_t retries_after =
             peer_auth_test::backup_recheck_full_retry_count.load(
                 std::memory_order_relaxed);
-        REQUIRE(retries_after >= retries_before + 3U);
+        REQUIRE_EQ(
+            peer_auth_test::backup_recheck_inject_scheduler_full.load(), 0U);
+        REQUIRE_EQ(
+            peer_auth_test::backup_recheck_inject_executor_full.load(), 0U);
+        REQUIRE(retries_after
+            >= retries_before + refusals.scheduler + refusals.executor);
     }
 }
 
@@ -2172,6 +2182,7 @@ TEST(m2_gate1_zero_data_joiner_sibling_1000_ahead_replays_at_isn_plus_1000)
         f.send_one("unconf");
     }
     {
+        std::lock_guard send_lock(f.record->send_mutex);
         std::lock_guard lock(f.record->mutex);
         REQUIRE_EQ(f.record->replay_acknowledged_sequence, isn + 1'000U);
         REQUIRE_EQ(f.record->replay_confirmed_position, 1'000U);
@@ -2223,6 +2234,7 @@ TEST(
             f.send_one("ring-item");
         }
         {
+            std::lock_guard send_lock(f.record->send_mutex);
             std::lock_guard lock(f.record->mutex);
             REQUIRE_EQ(f.record->replay_history.size(), 8U);
             REQUIRE_EQ(f.record->replay_confirmed_position, 0U);
@@ -2241,6 +2253,7 @@ TEST(
         f.ack(active, 212U);
         robotweax::srt::compat::recheck_backup_group(f.record);
         {
+            std::lock_guard send_lock(f.record->send_mutex);
             std::lock_guard lock(f.record->mutex);
             REQUIRE_EQ(f.record->replay_confirmed_position, 12U);
             REQUIRE_EQ(f.record->replay_acknowledged_sequence, 212U);
@@ -2254,6 +2267,7 @@ TEST(
     {
         GroupBoundBackupFixture f {300U, 60, 8U, false};
         {
+            std::lock_guard send_lock(f.record->send_mutex);
             std::lock_guard lock(f.record->mutex);
             // Tight byte capacity (64 B): three 16 B messages fit (48 B),
             // fourth 96 B message exceeds byte_capacity and fails append(),
@@ -2267,6 +2281,7 @@ TEST(
             f.send_one("0123456789abcdef");
         }
         {
+            std::lock_guard send_lock(f.record->send_mutex);
             std::lock_guard lock(f.record->mutex);
             REQUIRE_EQ(f.record->replay_history.size(), 3U);
             REQUIRE_EQ(f.record->replay_history.buffered_bytes(), 48U);
@@ -2275,6 +2290,7 @@ TEST(
         const std::string oversized(96U, 'x');
         f.send_one(oversized.c_str());
         {
+            std::lock_guard send_lock(f.record->send_mutex);
             std::lock_guard lock(f.record->mutex);
             REQUIRE_EQ(f.record->replay_history.size(), 0U);
             REQUIRE_EQ(f.record->replay_history.buffered_bytes(), 0U);
@@ -2302,6 +2318,7 @@ TEST(m2_gate1_lone_active_drop_measures_ring_occupancy_without_false_retirement)
         f.send_one(payload);
     }
     {
+        std::lock_guard send_lock(f.record->send_mutex);
         std::lock_guard lock(f.record->mutex);
         REQUIRE_EQ(f.record->replay_history.size(), 20U);
         REQUIRE_EQ(
@@ -2318,6 +2335,7 @@ TEST(m2_gate1_lone_active_drop_measures_ring_occupancy_without_false_retirement)
     f.ack(active, 410U);
     robotweax::srt::compat::recheck_backup_group(f.record);
     {
+        std::lock_guard send_lock(f.record->send_mutex);
         std::lock_guard lock(f.record->mutex);
         REQUIRE_EQ(f.record->replay_confirmed_position, 0U);
         REQUIRE_EQ(f.record->replay_copies_discarded_packets, 0U);
@@ -2332,6 +2350,7 @@ TEST(m2_gate1_lone_active_drop_measures_ring_occupancy_without_false_retirement)
     REQUIRE_EQ(srt_close(active.socket), 0);
     f.send_one(payload);
     {
+        std::lock_guard send_lock(f.record->send_mutex);
         std::lock_guard lock(f.record->mutex);
         REQUIRE_EQ(f.record->replay_history.size(), 21U);
         REQUIRE_EQ(
@@ -2343,6 +2362,7 @@ TEST(m2_gate1_lone_active_drop_measures_ring_occupancy_without_false_retirement)
     f.ack(rescue, 410U);
     robotweax::srt::compat::recheck_backup_group(f.record);
     {
+        std::lock_guard send_lock(f.record->send_mutex);
         std::lock_guard lock(f.record->mutex);
         REQUIRE_EQ(f.record->replay_confirmed_position, 10U);
         REQUIRE_EQ(f.record->replay_history.size(), 11U);
@@ -2352,6 +2372,7 @@ TEST(m2_gate1_lone_active_drop_measures_ring_occupancy_without_false_retirement)
     f.ack(rescue, 421U);
     robotweax::srt::compat::recheck_backup_group(f.record);
     {
+        std::lock_guard send_lock(f.record->send_mutex);
         std::lock_guard lock(f.record->mutex);
         REQUIRE_EQ(f.record->replay_confirmed_position, 21U);
         REQUIRE_EQ(f.record->replay_history.size(), 0U);
