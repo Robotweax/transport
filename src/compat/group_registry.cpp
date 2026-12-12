@@ -5,6 +5,7 @@
 #include "compat/group_send_coordinator.hpp"
 #include "compat/message_io.hpp"
 #include "compat/runtime_scheduler_service.hpp"
+#include "compat/runtime_work_executor_service.hpp"
 
 #include "compat/error_state.hpp"
 #include "compat/readiness.hpp"
@@ -475,6 +476,12 @@ SRTSOCKET GroupRegistry::create(SRT_GROUP_TYPE type) noexcept
         record->category = group_category_of(type);
         if (record->category == GroupCategory::dispatch) {
             record->dispatch = std::make_unique<DispatchGroupState>();
+        }
+        if (type == SRT_GTYPE_BACKUP) {
+            record->backup_recheck_coalesced_work =
+                std::make_shared<BackupRecheckCoalescedWork>();
+            record->backup_recheck_coalesced_work->group = record;
+            record->backup_recheck_coalesced_initialized = true;
         }
         (void)record->member_native_options.set(
             SocketOption::maximum_payload_size, SRT_LIVE_DEF_PLSIZE);
@@ -2313,14 +2320,22 @@ void GroupRegistry::release_empty_mirror(
     if (retired != nullptr) {
         std::shared_ptr<GroupSendCoordinator> coordinator;
         std::shared_ptr<DatagramChannel> transmit_channel;
+        std::shared_ptr<BackupRecheckCoalescedWork> coalesced_work;
         {
             std::lock_guard record_lock(retired->mutex);
+            retired->backup_recheck_coalesced_mask = 0;
+            coalesced_work = retired->backup_recheck_coalesced_work;
             (void)retired->member_native_options.set_passphrase({});
             retired->member_native_options = {};
             if (retired->dispatch != nullptr) {
                 coordinator = std::move(retired->dispatch->coordinator);
                 transmit_channel =
                     std::move(retired->dispatch->transmit_channel);
+            }
+        }
+        if (coalesced_work != nullptr) {
+            if (const auto executor = existing_runtime_work_executor()) {
+                (void)executor->cancel_coalesced(coalesced_work->coalesced);
             }
         }
         if (coordinator != nullptr) {
@@ -2836,6 +2851,7 @@ void GroupRegistry::close(SRTSOCKET group) noexcept
     // Never acquire it while holding GroupRecord::mutex.
     if (coordinator)
         coordinator->close();
+    std::shared_ptr<BackupRecheckCoalescedWork> coalesced_work;
     {
         // Mark closure under the metadata lock only. A group send blocked in
         // its readiness wait holds `send_mutex`; taking it here would wait
@@ -2846,6 +2862,8 @@ void GroupRegistry::close(SRTSOCKET group) noexcept
             return;
         }
         record->closed = true;
+        record->backup_recheck_coalesced_mask = 0;
+        coalesced_work = record->backup_recheck_coalesced_work;
         if (record->retained_receive != nullptr) {
             record->retained_receive->close();
             record->retained_receive.reset();
@@ -2867,6 +2885,11 @@ void GroupRegistry::close(SRTSOCKET group) noexcept
             record->dispatch->owner_runtime.reset();
             ingress_group_id = record->dispatch->ingress_group_id;
             record->dispatch->joined = false;
+        }
+    }
+    if (coalesced_work != nullptr) {
+        if (const auto executor = existing_runtime_work_executor()) {
+            (void)executor->cancel_coalesced(coalesced_work->coalesced);
         }
     }
     if (receive_channel != nullptr) {

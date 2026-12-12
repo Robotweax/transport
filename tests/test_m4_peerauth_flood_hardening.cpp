@@ -4,10 +4,13 @@
 #include "peer_authentication.hpp"
 #include "compat/connection.hpp"
 #include "compat/error_state.hpp"
+#include "compat/group_registry.hpp"
 #include "compat/listener_admission_budget.hpp"
 #include "compat/listener_handshake_sources.hpp"
 #include "compat/peer_authentication_handshake.hpp"
+#include "compat/runtime_work_executor_service.hpp"
 #include "compat/socket_registry.hpp"
+#include "compat/transport_runtime.hpp"
 #include "robotweax/srt/crypto_provider.hpp"
 #include "robotweax/srt/handshake.hpp"
 #include "robotweax/srt/socket_options.hpp"
@@ -18,12 +21,14 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -1071,4 +1076,335 @@ TEST(peer_auth_flood_forged_m3_rejects_and_releases_slots_under_default_quota)
         < milliseconds {1000});
     require_authenticated_acp1(honest.handle, listener_kp);
     require_authenticated_acp1(accepted.handle, caller_kp);
+}
+
+TEST(peer_auth_flood_sustained_executor_saturation_never_drops_backup_recheck)
+{
+    // Closes the M4 flood residual: sustaining 100% RuntimeWorkExecutor queue
+    // saturation well past 8 x 5 ms (40 ms) across an idle GROUP_BOUND Backup
+    // probe stability deadline must never drop the pending Backup recheck.
+    SrtSessionGuard guard;
+    const auto caller_kp = make_keypair(9);
+    const auto listener_kp = make_keypair(10);
+
+    SocketCloser listener {srt_create_socket()};
+    REQUIRE(listener.handle != SRT_INVALID_SOCK);
+    const int group_connect = 1;
+    REQUIRE_EQ(srt_setsockflag(listener.handle, SRTO_GROUPCONNECT,
+                   &group_connect, sizeof(group_connect)),
+        0);
+    configure_peer_auth_handle(
+        listener.handle, listener_kp, caller_kp, false, false, 0, 4000);
+    const int latency_ms = 250;
+    REQUIRE_EQ(srt_setsockflag(listener.handle, SRTO_LATENCY, &latency_ms,
+                   sizeof(latency_ms)),
+        0);
+    const auto bind_addr = loopback_address();
+    REQUIRE_EQ(
+        srt_bind(listener.handle, reinterpret_cast<const sockaddr*>(&bind_addr),
+            sizeof(bind_addr)),
+        0);
+    REQUIRE_EQ(srt_listen(listener.handle, 8), 0);
+    const auto listen_addr = bound_address(listener.handle);
+
+    SocketCloser caller_group {srt_create_group(SRT_GTYPE_BACKUP)};
+    REQUIRE(caller_group.handle != SRT_INVALID_SOCK);
+    configure_peer_auth_handle(
+        caller_group.handle, caller_kp, listener_kp, false, false, 0, 4000);
+    REQUIRE_EQ(srt_setsockflag(caller_group.handle, SRTO_LATENCY, &latency_ms,
+                   sizeof(latency_ms)),
+        0);
+    const int min_stable_ms = 150;
+    REQUIRE_EQ(srt_setsockflag(caller_group.handle, SRTO_GROUPMINSTABLETIMEO,
+                   &min_stable_ms, sizeof(min_stable_ms)),
+        0);
+
+    SRTSOCKET accepted_group = SRT_INVALID_SOCK;
+    std::thread acceptor([&] {
+        sockaddr_storage peer {};
+        int peer_len = static_cast<int>(sizeof(peer));
+        accepted_group = srt_accept(
+            listener.handle, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+    });
+    SRT_SOCKGROUPCONFIG ep_active = srt_prepare_endpoint(nullptr,
+        reinterpret_cast<const sockaddr*>(&listen_addr), sizeof(listen_addr));
+    ep_active.weight = 10;
+    const SRTSOCKET active_sock =
+        srt_connect_group(caller_group.handle, &ep_active, 1);
+    if (active_sock == SRT_ERROR) {
+        listener.reset();
+    }
+    acceptor.join();
+    REQUIRE(active_sock != SRT_ERROR);
+    SocketCloser accepted_guard {accepted_group};
+    REQUIRE(accepted_group != SRT_INVALID_SOCK);
+
+    const auto wait_runtime = [](SRTSOCKET sock) {
+        std::shared_ptr<ConnectionRuntime> rt;
+        const auto limit = Clock::now() + milliseconds {3000};
+        while (Clock::now() < limit) {
+            if (const auto sr = SocketRegistry::instance().find(sock)) {
+                std::lock_guard lock(sr->mutex);
+                rt = sr->runtime;
+            }
+            if (rt != nullptr && rt->caller_committed()) {
+                return rt;
+            }
+            std::this_thread::sleep_for(milliseconds {5});
+        }
+        return rt;
+    };
+    const auto recv_one = [](SRTSOCKET group_handle,
+                              std::string_view expected) {
+        std::array<char, 1500> buf {};
+        const auto limit = Clock::now() + milliseconds {3000};
+        while (Clock::now() < limit) {
+            SRT_MSGCTRL ctrl = srt_msgctrl_default;
+            const int rc = srt_recvmsg2(
+                group_handle, buf.data(), static_cast<int>(buf.size()), &ctrl);
+            if (rc > 0) {
+                REQUIRE_EQ(
+                    std::string_view(buf.data(), static_cast<std::size_t>(rc)),
+                    expected);
+                return;
+            }
+            std::this_thread::sleep_for(milliseconds {5});
+        }
+        REQUIRE(false);
+    };
+
+    const auto active_rt = wait_runtime(active_sock);
+    REQUIRE(active_rt != nullptr);
+    REQUIRE(active_rt->caller_committed());
+
+    // Establish `active_sock` as initial Backup authority before attaching the
+    // higher-weight failback candidate `probe_sock`.
+    {
+        constexpr std::string_view init_msg = "m4-sat-init";
+        SRT_MSGCTRL ctrl = srt_msgctrl_default;
+        REQUIRE_EQ(srt_sendmsg2(caller_group.handle, init_msg.data(),
+                       static_cast<int>(init_msg.size()), &ctrl),
+            static_cast<int>(init_msg.size()));
+        recv_one(accepted_group, init_msg);
+    }
+
+    SRT_SOCKGROUPCONFIG ep_probe = srt_prepare_endpoint(nullptr,
+        reinterpret_cast<const sockaddr*>(&listen_addr), sizeof(listen_addr));
+    ep_probe.weight = 20;
+    const SRTSOCKET probe_sock =
+        srt_connect_group(caller_group.handle, &ep_probe, 1);
+    REQUIRE(probe_sock != SRT_ERROR);
+    const auto probe_rt = wait_runtime(probe_sock);
+    REQUIRE(probe_rt != nullptr);
+    REQUIRE(probe_rt->caller_committed());
+
+    const auto group_record =
+        GroupRegistry::instance().find(caller_group.handle);
+    REQUIRE(group_record != nullptr);
+
+    // Drain received messages on a background reader so TSBPD playout latency
+    // (250 ms) does not stall the sender past the 150 ms probe deadline.
+    constexpr int expected_probe_messages = 4;
+    std::atomic_bool recv_ok {true};
+    std::atomic<int> recv_count {0};
+    std::thread reader([&] {
+        for (int i = 0; i < expected_probe_messages; ++i) {
+            const std::string expected = i < 3
+                ? ("m4-sat-pre-" + std::to_string(i))
+                : std::string("m4-sat-refresh");
+            std::array<char, 1500> buf {};
+            const auto limit = Clock::now() + milliseconds {4000};
+            bool got = false;
+            while (Clock::now() < limit) {
+                SRT_MSGCTRL ctrl = srt_msgctrl_default;
+                const int rc = srt_recvmsg2(accepted_group, buf.data(),
+                    static_cast<int>(buf.size()), &ctrl);
+                if (rc > 0) {
+                    if (std::string_view(
+                            buf.data(), static_cast<std::size_t>(rc))
+                        == expected) {
+                        got = true;
+                    }
+                    break;
+                }
+                std::this_thread::sleep_for(milliseconds {5});
+            }
+            if (!got) {
+                recv_ok.store(false, std::memory_order_relaxed);
+                return;
+            }
+            recv_count.store(i + 1, std::memory_order_release);
+        }
+    });
+    struct ReaderGuard {
+        std::thread& thread;
+        SocketCloser& group;
+        ~ReaderGuard()
+        {
+            if (thread.joinable()) {
+                group.reset();
+                thread.join();
+            }
+        }
+    } reader_guard {reader, accepted_guard};
+
+    // Trigger failback probe on `probe_sock` (probe_deadline ~150 ms from now).
+    for (int i = 0; i < 3; ++i) {
+        const std::string msg = "m4-sat-pre-" + std::to_string(i);
+        SRT_MSGCTRL ctrl = srt_msgctrl_default;
+        REQUIRE_EQ(srt_sendmsg2(caller_group.handle, msg.data(),
+                       static_cast<int>(msg.size()), &ctrl),
+            static_cast<int>(msg.size()));
+    }
+    {
+        std::lock_guard lock(group_record->mutex);
+        REQUIRE_EQ(group_record->active_send_member, active_sock);
+        REQUIRE_EQ(group_record->probe_send_member, probe_sock);
+    }
+
+    // Refresh authenticated control shortly before saturating the executor,
+    // then stop application DATA completely.
+    std::this_thread::sleep_for(milliseconds {90});
+    {
+        constexpr std::string_view refresh_msg = "m4-sat-refresh";
+        SRT_MSGCTRL ctrl = srt_msgctrl_default;
+        REQUIRE_EQ(srt_sendmsg2(caller_group.handle, refresh_msg.data(),
+                       static_cast<int>(refresh_msg.size()), &ctrl),
+            static_cast<int>(refresh_msg.size()));
+    }
+    // Wait briefly so the probe's authenticated Full ACK arrives and drains its
+    // send buffer before we freeze the work executor.
+    {
+        const auto drain_limit = Clock::now() + milliseconds {500};
+        while (Clock::now() < drain_limit
+            && !probe_rt->response_health().send_buffer_empty) {
+            std::this_thread::sleep_for(milliseconds {2});
+        }
+    }
+
+    const auto executor = acquire_runtime_work_executor();
+    REQUIRE(executor != nullptr);
+    const std::size_t worker_count = executor->snapshot().worker_count;
+    REQUIRE(worker_count > 0U);
+
+    struct BarrierState {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::size_t entered = 0;
+        std::size_t active = 0;
+        bool release = false;
+    };
+    auto barrier = std::make_shared<BarrierState>();
+    struct BarrierReleaseGuard {
+        std::shared_ptr<BarrierState> state;
+        ~BarrierReleaseGuard()
+        {
+            if (state != nullptr) {
+                std::unique_lock lock(state->mutex);
+                state->release = true;
+                state->cv.notify_all();
+                state->cv.wait(lock, [&] {
+                    return state->active == 0U;
+                });
+            }
+        }
+    } release_guard {barrier};
+
+    const auto hold_worker = [](void* ctx) noexcept {
+        auto* state = static_cast<BarrierState*>(ctx);
+        std::unique_lock lock(state->mutex);
+        ++state->entered;
+        ++state->active;
+        state->cv.notify_all();
+        state->cv.wait(lock, [&] {
+            return state->release;
+        });
+        --state->active;
+        state->cv.notify_all();
+    };
+    const auto noop_filler = [](void*) noexcept { };
+
+    for (std::size_t i = 0; i < worker_count; ++i) {
+        REQUIRE_EQ(
+            executor->submit({.function = hold_worker, .context = barrier}),
+            RuntimeWorkExecutor::SubmitStatus::accepted);
+    }
+    {
+        std::unique_lock lock(barrier->mutex);
+        REQUIRE(barrier->cv.wait_for(lock, milliseconds {2000}, [&] {
+            return barrier->entered == worker_count;
+        }));
+    }
+
+    // Fill the entire ordinary executor queue so subsequent ordinary submits
+    // genuinely fail with SubmitStatus::full.
+    auto filler_ctx = std::make_shared<int>(0);
+    std::size_t filled = 0;
+    while (executor->submit({.function = noop_filler, .context = filler_ctx})
+        == RuntimeWorkExecutor::SubmitStatus::accepted) {
+        ++filled;
+    }
+    REQUIRE(filled > 0U);
+    const auto sat_start = Clock::now();
+    const std::uint64_t rejected_before = executor->snapshot().rejected_full;
+
+    // Hold 100% executor saturation across the 150 ms probe deadline and for
+    // at least 120 ms total (> 8 x 5 ms = 40 ms old retry cap).
+    bool coalesced_observed = false;
+    const auto observe_limit = Clock::now() + milliseconds {1500};
+    while (Clock::now() < observe_limit) {
+        const auto snap = executor->snapshot();
+        if (snap.coalesced_queued >= 1U
+            && snap.rejected_full > rejected_before) {
+            coalesced_observed = true;
+            if (Clock::now() - sat_start >= milliseconds {120}) {
+                break;
+            }
+        }
+        std::this_thread::sleep_for(milliseconds {5});
+    }
+    REQUIRE(coalesced_observed);
+    REQUIRE(Clock::now() - sat_start >= milliseconds {120});
+
+    // Release workers while the 1,024 ordinary filler tasks remain queued;
+    // fair 1:1 coalesced dispatch must execute the pending Backup recheck and
+    // promote `probe_sock` to active with zero new application sends.
+    {
+        std::unique_lock lock(barrier->mutex);
+        barrier->release = true;
+        barrier->cv.notify_all();
+        barrier->cv.wait(lock, [&] {
+            return barrier->active == 0U;
+        });
+    }
+
+    bool promoted = false;
+    const auto promote_limit = Clock::now() + milliseconds {3000};
+    while (Clock::now() < promote_limit) {
+        {
+            std::lock_guard lock(group_record->mutex);
+            if (group_record->active_send_member == probe_sock
+                && group_record->probe_send_member == SRT_INVALID_SOCK) {
+                promoted = true;
+                break;
+            }
+        }
+        std::this_thread::sleep_for(milliseconds {10});
+    }
+    REQUIRE(promoted);
+
+    reader.join();
+    REQUIRE(recv_ok.load(std::memory_order_relaxed));
+    REQUIRE_EQ(
+        recv_count.load(std::memory_order_acquire), expected_probe_messages);
+
+    // Let all filler tasks finish cleanly before teardown.
+    const auto drain_exec_limit = Clock::now() + milliseconds {2000};
+    while (Clock::now() < drain_exec_limit) {
+        const auto snap = executor->snapshot();
+        if (snap.queued == 0U && snap.executing == 0U) {
+            break;
+        }
+        std::this_thread::sleep_for(milliseconds {5});
+    }
 }
