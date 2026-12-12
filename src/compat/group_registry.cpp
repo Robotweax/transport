@@ -22,6 +22,19 @@
 namespace robotweax::srt::compat {
 namespace {
 
+[[nodiscard]] std::shared_ptr<GroupRecord> make_group_record(
+    SRT_GROUP_TYPE type)
+{
+    auto record = std::make_shared<GroupRecord>();
+    record->type = type;
+    if (type == SRT_GTYPE_BACKUP) {
+        record->backup_recheck_coalesced_work =
+            std::make_shared<BackupRecheckCoalescedWork>();
+        record->backup_recheck_coalesced_work->group = record;
+    }
+    return record;
+}
+
 [[nodiscard]] SRT_SOCKSTATUS aggregate_state(
     const GroupRecord& group) noexcept
 {
@@ -245,11 +258,10 @@ int32_t GroupRegistry::reserve_live_member(SRTSOCKET listener,
     if (!prepared)
         return ROBOTWEAX_SRT_PRIVATE_AG1_RESOURCE;
     try {
-        auto receive = std::make_shared<GroupRecord>();
+        auto receive = make_group_record(SRT_GTYPE_BACKUP);
         receive->live_ag1_receive = true;
         receive->live_ag1_receive_capacity_packets = std::clamp<std::uint32_t>(
             receive_capacity_packets, 1U, 0x3fff'ffffU);
-        receive->type = SRT_GTYPE_BACKUP;
         receive->handle = snapshot.listener_group_socket;
         receive->generation = snapshot.group_generation;
         receive->initial_sequence = initial_sequence;
@@ -472,16 +484,10 @@ SRTSOCKET GroupRegistry::create(SRT_GROUP_TYPE type) noexcept
     }
 
     try {
-        auto record = std::make_shared<GroupRecord>();
+        auto record = make_group_record(type);
         record->category = group_category_of(type);
         if (record->category == GroupCategory::dispatch) {
             record->dispatch = std::make_unique<DispatchGroupState>();
-        }
-        if (type == SRT_GTYPE_BACKUP) {
-            record->backup_recheck_coalesced_work =
-                std::make_shared<BackupRecheckCoalescedWork>();
-            record->backup_recheck_coalesced_work->group = record;
-            record->backup_recheck_coalesced_initialized = true;
         }
         (void)record->member_native_options.set(
             SocketOption::maximum_payload_size, SRT_LIVE_DEF_PLSIZE);
@@ -500,7 +506,6 @@ SRTSOCKET GroupRegistry::create(SRT_GROUP_TYPE type) noexcept
             return SRT_INVALID_SOCK;
         }
         record->handle = candidate;
-        record->type = type;
         record->generation = next_generation_++;
         record->initial_sequence = *initial_sequence;
         record->next_send_sequence = record->initial_sequence;
@@ -1776,9 +1781,8 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
         if (candidate == SRT_INVALID_SOCK) {
             return false;
         }
-        auto prepared = std::make_shared<GroupRecord>();
+        auto prepared = make_group_record(type);
         prepared->handle = candidate;
-        prepared->type = type;
         prepared->generation = next_generation_++;
         prepared->initial_sequence = initial_sequence;
         prepared->next_send_sequence = initial_sequence;

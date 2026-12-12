@@ -390,7 +390,6 @@ struct GroupRecord {
     // saturation falls back to single-flight coalesced dispatch without
     // allocation or dropping pending failover/probe wakeups.
     std::shared_ptr<BackupRecheckCoalescedWork> backup_recheck_coalesced_work;
-    bool backup_recheck_coalesced_initialized = false;
     std::uint8_t backup_recheck_coalesced_mask = 0;
     std::uint64_t backup_recheck_coalesced_response_token = 0;
     std::uint64_t backup_recheck_coalesced_probe_token = 0;

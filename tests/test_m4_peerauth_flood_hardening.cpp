@@ -1114,7 +1114,7 @@ TEST(peer_auth_flood_sustained_executor_saturation_never_drops_backup_recheck)
     REQUIRE_EQ(srt_setsockflag(caller_group.handle, SRTO_LATENCY, &latency_ms,
                    sizeof(latency_ms)),
         0);
-    const int min_stable_ms = 150;
+    const int min_stable_ms = 600;
     REQUIRE_EQ(srt_setsockflag(caller_group.handle, SRTO_GROUPMINSTABLETIMEO,
                    &min_stable_ms, sizeof(min_stable_ms)),
         0);
@@ -1202,8 +1202,14 @@ TEST(peer_auth_flood_sustained_executor_saturation_never_drops_backup_recheck)
         GroupRegistry::instance().find(caller_group.handle);
     REQUIRE(group_record != nullptr);
 
-    // Drain received messages on a background reader so TSBPD playout latency
-    // (250 ms) does not stall the sender past the 150 ms probe deadline.
+    const auto mirror = GroupRegistry::instance().find(accepted_group);
+    REQUIRE(mirror != nullptr);
+    for (const auto& record : {group_record, mirror}) {
+        REQUIRE(record->backup_recheck_coalesced_work != nullptr);
+        REQUIRE(record->backup_recheck_coalesced_work->group.lock() == record);
+    }
+
+    // Drain received messages without blocking the sender on TSBPD playout.
     constexpr int expected_probe_messages = 4;
     std::atomic_bool recv_ok {true};
     std::atomic<int> recv_count {0};
@@ -1248,7 +1254,7 @@ TEST(peer_auth_flood_sustained_executor_saturation_never_drops_backup_recheck)
         }
     } reader_guard {reader, accepted_guard};
 
-    // Trigger failback probe on `probe_sock` (probe_deadline ~150 ms from now).
+    // Trigger failback probe on `probe_sock`.
     for (int i = 0; i < 3; ++i) {
         const std::string msg = "m4-sat-pre-" + std::to_string(i);
         SRT_MSGCTRL ctrl = srt_msgctrl_default;
@@ -1256,15 +1262,17 @@ TEST(peer_auth_flood_sustained_executor_saturation_never_drops_backup_recheck)
                        static_cast<int>(msg.size()), &ctrl),
             static_cast<int>(msg.size()));
     }
+    Clock::time_point probe_deadline;
     {
         std::lock_guard lock(group_record->mutex);
         REQUIRE_EQ(group_record->active_send_member, active_sock);
         REQUIRE_EQ(group_record->probe_send_member, probe_sock);
+        REQUIRE(group_record->backup_probe_recheck_scheduled);
+        probe_deadline = group_record->backup_probe_recheck_deadline;
     }
 
-    // Refresh authenticated control shortly before saturating the executor,
-    // then stop application DATA completely.
-    std::this_thread::sleep_for(milliseconds {90});
+    // Keep authenticated control fresh through the post-deadline hold.
+    std::this_thread::sleep_until(probe_deadline - milliseconds {250});
     {
         constexpr std::string_view refresh_msg = "m4-sat-refresh";
         SRT_MSGCTRL ctrl = srt_msgctrl_default;
@@ -1272,8 +1280,9 @@ TEST(peer_auth_flood_sustained_executor_saturation_never_drops_backup_recheck)
                        static_cast<int>(refresh_msg.size()), &ctrl),
             static_cast<int>(refresh_msg.size()));
     }
-    // Wait briefly so the probe's authenticated Full ACK arrives and drains its
-    // send buffer before we freeze the work executor.
+    // A deadline that fires during ACK drain or worker setup must rearm
+    // instead of promoting the probe before the queue is full.
+    std::unique_lock send_lock(group_record->send_mutex);
     {
         const auto drain_limit = Clock::now() + milliseconds {500};
         while (Clock::now() < drain_limit
@@ -1282,6 +1291,7 @@ TEST(peer_auth_flood_sustained_executor_saturation_never_drops_backup_recheck)
         }
     }
 
+    REQUIRE(probe_rt->response_health().send_buffer_empty);
     const auto executor = acquire_runtime_work_executor();
     REQUIRE(executor != nullptr);
     const std::size_t worker_count = executor->snapshot().worker_count;
@@ -1339,32 +1349,43 @@ TEST(peer_auth_flood_sustained_executor_saturation_never_drops_backup_recheck)
     // Fill the entire ordinary executor queue so subsequent ordinary submits
     // genuinely fail with SubmitStatus::full.
     auto filler_ctx = std::make_shared<int>(0);
+    const auto rejected_before = executor->snapshot().rejected_full;
     std::size_t filled = 0;
     while (executor->submit({.function = noop_filler, .context = filler_ctx})
         == RuntimeWorkExecutor::SubmitStatus::accepted) {
         ++filled;
     }
     REQUIRE(filled > 0U);
-    const auto sat_start = Clock::now();
-    const std::uint64_t rejected_before = executor->snapshot().rejected_full;
+    const auto full = executor->snapshot();
+    REQUIRE_EQ(full.queued - full.coalesced_queued, full.queue_capacity);
 
-    // Hold 100% executor saturation across the 150 ms probe deadline and for
-    // at least 120 ms total (> 8 x 5 ms = 40 ms old retry cap).
-    bool coalesced_observed = false;
-    const auto observe_limit = Clock::now() + milliseconds {1500};
-    while (Clock::now() < observe_limit) {
-        const auto snap = executor->snapshot();
-        if (snap.coalesced_queued >= 1U
-            && snap.rejected_full > rejected_before) {
-            coalesced_observed = true;
-            if (Clock::now() - sat_start >= milliseconds {120}) {
+    // Match this probe's token, since other groups and timers can also
+    // queue coalesced work. Workers remain pinned throughout the hold.
+    const auto observe_limit = Clock::now() + milliseconds {2000};
+    for (;;) {
+        if (executor->snapshot().coalesced_queued != 0U) {
+            std::lock_guard lock(group_record->mutex);
+            if (group_record->backup_probe_recheck_scheduled
+                && group_record->backup_probe_recheck_token != 0U
+                && group_record->backup_recheck_coalesced_probe_token
+                    == group_record->backup_probe_recheck_token) {
                 break;
             }
         }
+        REQUIRE(Clock::now() < observe_limit);
         std::this_thread::sleep_for(milliseconds {5});
     }
-    REQUIRE(coalesced_observed);
-    REQUIRE(Clock::now() - sat_start >= milliseconds {120});
+    send_lock.unlock();
+    std::this_thread::sleep_for(milliseconds {120});
+    const auto held = executor->snapshot();
+    REQUIRE_EQ(held.queued - held.coalesced_queued, held.queue_capacity);
+    REQUIRE(held.coalesced_queued != 0U);
+    // Both the last filler and at least one runtime submission were rejected.
+    REQUIRE(held.rejected_full >= rejected_before + 2U);
+    {
+        std::lock_guard lock(group_record->mutex);
+        REQUIRE_EQ(group_record->probe_send_member, probe_sock);
+    }
 
     // Release workers while the 1,024 ordinary filler tasks remain queued;
     // fair 1:1 coalesced dispatch must execute the pending Backup recheck and

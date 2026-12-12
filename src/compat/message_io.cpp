@@ -1857,7 +1857,8 @@ void run_coalesced_backup_recheck(void* context) noexcept
                 group->backup_recheck_coalesced_mask = 0;
                 return;
             }
-            mask = std::exchange(group->backup_recheck_coalesced_mask, 0);
+            mask = std::exchange(
+                group->backup_recheck_coalesced_mask, std::uint8_t {0});
             response_token = group->backup_recheck_coalesced_response_token;
             probe_token = group->backup_recheck_coalesced_probe_token;
         }
@@ -1922,69 +1923,38 @@ void dispatch_backup_recheck(void* context) noexcept
         // falls back to the group's pre-allocated intrusive coalesced node so
         // Backup failover/probe wakeups are never dropped and receive fair 1:1
         // worker turns without retrying on a bounded timer cap.
-        std::shared_ptr<BackupRecheckCoalescedWork> work;
-        bool closed = false;
-        {
-            std::lock_guard lock(group->mutex);
-            closed = group->closed;
-            if (!closed) {
-                work = group->backup_recheck_coalesced_work;
-            }
-        }
-        if (!closed && work == nullptr) {
-            try {
-                auto allocated = std::make_shared<BackupRecheckCoalescedWork>();
-                allocated->group = group;
-                std::lock_guard lock(group->mutex);
-                closed = group->closed;
-                if (!closed) {
-                    if (group->backup_recheck_coalesced_work == nullptr) {
-                        group->backup_recheck_coalesced_work =
-                            std::move(allocated);
-                        group->backup_recheck_coalesced_initialized = true;
-                    }
-                    work = group->backup_recheck_coalesced_work;
-                }
-            } catch (...) {
-                work.reset();
-            }
-        }
-        if (!closed && work != nullptr) {
+        const auto& work = group->backup_recheck_coalesced_work;
+        if (work != nullptr) {
             {
                 std::lock_guard lock(group->mutex);
-                closed = group->closed;
-                if (!closed) {
-                    if (!group->backup_recheck_coalesced_initialized) {
-                        work->group = group;
-                        group->backup_recheck_coalesced_initialized = true;
-                    }
-                    if (recheck->reason == BackupRecheck::join) {
-                        group->backup_recheck_coalesced_mask |=
-                            backup_recheck_bit_join;
-                    } else if (recheck->reason
-                        == BackupRecheck::probe_deadline) {
-                        group->backup_recheck_coalesced_mask |=
-                            backup_recheck_bit_probe;
-                        group->backup_recheck_coalesced_probe_token = std::max(
-                            group->backup_recheck_coalesced_probe_token,
+                if (group->closed) {
+                    clear_backup_recheck_pending_locked(
+                        *group, recheck->reason, recheck->token);
+                    return;
+                }
+                if (recheck->reason == BackupRecheck::join) {
+                    group->backup_recheck_coalesced_mask |=
+                        backup_recheck_bit_join;
+                } else if (recheck->reason == BackupRecheck::probe_deadline) {
+                    group->backup_recheck_coalesced_mask |=
+                        backup_recheck_bit_probe;
+                    group->backup_recheck_coalesced_probe_token =
+                        std::max(group->backup_recheck_coalesced_probe_token,
                             recheck->token);
-                    } else {
-                        group->backup_recheck_coalesced_mask |=
-                            backup_recheck_bit_response;
-                        group->backup_recheck_coalesced_response_token =
-                            std::max(
-                                group->backup_recheck_coalesced_response_token,
-                                recheck->token);
-                    }
+                } else {
+                    group->backup_recheck_coalesced_mask |=
+                        backup_recheck_bit_response;
+                    group->backup_recheck_coalesced_response_token =
+                        std::max(group->backup_recheck_coalesced_response_token,
+                            recheck->token);
                 }
             }
-            if (!closed
-                && executor->submit_coalesced(work->coalesced,
-                       {
-                           .function = run_coalesced_backup_recheck,
-                           .context = work,
-                       })
-                    == RuntimeWorkExecutor::SubmitStatus::accepted) {
+            if (executor->submit_coalesced(work->coalesced,
+                    {
+                        .function = run_coalesced_backup_recheck,
+                        .context = work,
+                    })
+                == RuntimeWorkExecutor::SubmitStatus::accepted) {
                 bool cancel = false;
                 {
                     std::lock_guard lock(group->mutex);
