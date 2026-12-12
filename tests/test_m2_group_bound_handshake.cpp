@@ -7,7 +7,9 @@
 #include "compat/socket_registry.hpp"
 #include "compat/transport_runtime.hpp"
 #include "peer_authentication.hpp"
+#include "peer_authentication_test_hooks.hpp"
 #include "robotweax/srt/codec.hpp"
+#include "robotweax/srt/control.hpp"
 #include "robotweax/srt/crypto.hpp"
 #include "robotweax/srt/crypto_provider.hpp"
 #include "srt/srt.h"
@@ -1454,5 +1456,1021 @@ TEST(m2_group_bound_commit_ack_retry_ackack_only_and_single_packet_guard)
                        std::chrono::milliseconds {1500}),
             1440);
         REQUIRE_EQ(received.size(), 1440U);
+    }
+}
+
+namespace robotweax::srt::compat {
+struct M2GroupBoundTestAccess {
+    static std::uint64_t tx_kek_wraps(ConnectionRuntime& runtime)
+    {
+        std::lock_guard lock(runtime.mutex_);
+        return runtime.crypto_ != nullptr
+            ? runtime.crypto_->peer_auth_tx_kek_wraps()
+            : 0U;
+    }
+
+    static std::uint64_t total_failed_gcm_opens(ConnectionRuntime& runtime)
+    {
+        std::lock_guard lock(runtime.mutex_);
+        if (runtime.crypto_ == nullptr) {
+            return 0U;
+        }
+        return runtime.crypto_->receive_key_failed_gcm_opens(
+                   robotweax::srt::EncryptionKey::even)
+            + runtime.crypto_->receive_key_failed_gcm_opens(
+                robotweax::srt::EncryptionKey::odd);
+    }
+
+    static SequenceNumber receive_next_ack_sequence(ConnectionRuntime& runtime)
+    {
+        std::lock_guard lock(runtime.mutex_);
+        return runtime.session_.receive_buffer().next_ack_sequence();
+    }
+
+    static std::uint32_t peer_socket_id(ConnectionRuntime& runtime)
+    {
+        std::lock_guard lock(runtime.mutex_);
+        return runtime.peer_socket_id_;
+    }
+
+    static IpEndpoint peer_endpoint(ConnectionRuntime& runtime)
+    {
+        std::lock_guard lock(runtime.mutex_);
+        return runtime.peer_;
+    }
+
+    static Error seal_control_packet(ConnectionRuntime& runtime,
+        std::span<const std::byte> bare, std::span<std::byte> out,
+        std::size_t& out_size)
+    {
+        std::lock_guard lock(runtime.mutex_);
+        if (runtime.crypto_ == nullptr
+            || runtime.crypto_->session_authentication() == nullptr) {
+            return Error::cryptographic_failure;
+        }
+        return runtime.crypto_->session_authentication()->seal_control(
+            bare, out, out_size);
+    }
+};
+} // namespace robotweax::srt::compat
+
+namespace {
+
+struct ChannelHookGuard {
+    std::shared_ptr<DatagramChannel> channel;
+    ~ChannelHookGuard()
+    {
+        if (channel != nullptr) {
+            channel->set_send_hook_for_testing(nullptr, nullptr);
+        }
+    }
+};
+
+UdpIoResult blackhole_send_hook(
+    std::span<const std::byte> bytes, IpEndpoint, void*) noexcept
+{
+    return {.bytes_transferred = bytes.size()};
+}
+
+// Simulates a complete bidirectional link cut on `primary_sock`: drops all
+// caller->listener packets on `primary_ch` and drops all listener->caller
+// packets addressed to `primary_sock` on `listener_ch` while forwarding every
+// sibling member's packets untouched.
+struct BidirectionalPrimaryBlackhole {
+    struct ListenerContext {
+        DatagramChannel* channel = nullptr;
+        std::uint32_t drop_dest_socket_id = 0;
+    };
+
+    ListenerContext listener_ctx {};
+    ChannelHookGuard primary_guard {};
+    ChannelHookGuard listener_guard {};
+
+    BidirectionalPrimaryBlackhole(
+        std::shared_ptr<DatagramChannel> primary_channel,
+        std::shared_ptr<DatagramChannel> listener_channel,
+        SRTSOCKET primary_socket_id)
+        : listener_ctx {.channel = listener_channel.get(),
+              .drop_dest_socket_id =
+                  static_cast<std::uint32_t>(primary_socket_id)}
+        , primary_guard {std::move(primary_channel)}
+        , listener_guard {std::move(listener_channel)}
+    {
+        if (primary_guard.channel != nullptr) {
+            primary_guard.channel->set_send_hook_for_testing(
+                blackhole_send_hook, nullptr);
+        }
+        if (listener_guard.channel != nullptr) {
+            listener_guard.channel->set_send_hook_for_testing(
+                [](std::span<const std::byte> bytes, IpEndpoint peer,
+                    void* opaque) noexcept -> UdpIoResult {
+                    auto* ctx = static_cast<ListenerContext*>(opaque);
+                    if (bytes.size() >= 16U) {
+                        const std::uint32_t dest_id =
+                            (static_cast<std::uint32_t>(
+                                 std::to_integer<std::uint8_t>(bytes[12]))
+                                << 24U)
+                            | (static_cast<std::uint32_t>(
+                                   std::to_integer<std::uint8_t>(bytes[13]))
+                                << 16U)
+                            | (static_cast<std::uint32_t>(
+                                   std::to_integer<std::uint8_t>(bytes[14]))
+                                << 8U)
+                            | static_cast<std::uint32_t>(
+                                std::to_integer<std::uint8_t>(bytes[15]));
+                        if (dest_id == ctx->drop_dest_socket_id) {
+                            return {.bytes_transferred = bytes.size()};
+                        }
+                    }
+                    return ctx->channel->socket.send_to(bytes, peer);
+                },
+                &listener_ctx);
+        }
+    }
+};
+
+std::vector<SRTSOCKET> group_member_handles(SRTSOCKET group)
+{
+    const auto record = GroupRegistry::instance().find(group);
+    if (record == nullptr) {
+        return {};
+    }
+    std::lock_guard lock(record->mutex);
+    std::vector<SRTSOCKET> ids;
+    ids.reserve(record->members.size());
+    for (const auto& entry : record->members) {
+        ids.push_back(entry.public_data.id);
+    }
+    return ids;
+}
+
+std::shared_ptr<ConnectionRuntime> member_runtime(SRTSOCKET member_id)
+{
+    const auto sr = SocketRegistry::instance().find(member_id);
+    if (sr == nullptr) {
+        return nullptr;
+    }
+    std::lock_guard lock(sr->mutex);
+    return sr->runtime;
+}
+
+std::shared_ptr<ConnectionRuntime> wait_member_runtime(SRTSOCKET member_id)
+{
+    std::shared_ptr<ConnectionRuntime> runtime;
+    REQUIRE(wait_for_condition(std::chrono::milliseconds {2000}, [&] {
+        runtime = member_runtime(member_id);
+        return runtime != nullptr;
+    }));
+    return runtime;
+}
+
+std::shared_ptr<DatagramChannel> member_channel(SRTSOCKET member_id)
+{
+    const auto sr = SocketRegistry::instance().find(member_id);
+    if (sr == nullptr) {
+        return nullptr;
+    }
+    std::lock_guard lock(sr->mutex);
+    return sr->channel;
+}
+
+struct ReaderJoinGuard {
+    std::thread& thread;
+    SRTSOCKET& group_to_close;
+    ~ReaderJoinGuard()
+    {
+        if (thread.joinable()) {
+            if (group_to_close != SRT_INVALID_SOCK) {
+                (void)srt_close(group_to_close);
+                group_to_close = SRT_INVALID_SOCK;
+            }
+            thread.join();
+        }
+    }
+};
+
+void set_refresh_params(SRTSOCKET handle, int refresh_rate, int preannounce)
+{
+    REQUIRE_EQ(srt_setsockflag(handle, SRTO_KMREFRESHRATE, &refresh_rate,
+                   sizeof(refresh_rate)),
+        0);
+    REQUIRE_EQ(srt_setsockflag(handle, SRTO_KMPREANNOUNCE, &preannounce,
+                   sizeof(preannounce)),
+        0);
+}
+
+bool acp1_is_active(SRTSOCKET handle)
+{
+    bool active = false;
+    int size = static_cast<int>(sizeof(active));
+    return srt_getsockflag(handle, SRTO_ROBOTWEAX_ACP1_ACTIVE, &active, &size)
+        == 0
+        && size == static_cast<int>(sizeof(active)) && active;
+}
+
+} // namespace
+
+TEST(m2_group_bound_live_backup_failover_after_idle_retirements)
+{
+    // Gate 1 r5f §5.4 live Backup failover: hold a committed standby across
+    // multiple #610 idle prefix retirements (at most one idle rotation in the
+    // uninterrupted idle stretch), then blackhole the primary and verify exact
+    // message-boundary takeover delivering the first eligible replay packet
+    // with zero key-mismatch drops and zero unauthenticated failover.
+    robotweax::srt::peer_auth_test::ScopedMinimumRefreshRateOverride
+        refresh_override {64U};
+    SrtSessionGuard guard;
+    const auto caller_kp = make_keypair(80);
+    const auto listener_kp = make_keypair(81);
+
+    SocketCloser listener {srt_create_socket()};
+    REQUIRE(listener.handle != SRT_INVALID_SOCK);
+    configure_peer_auth_handle(
+        listener.handle, listener_kp, caller_kp.pub, false, true, 120);
+    set_refresh_params(listener.handle, 64, 16);
+    const auto bind_addr = loopback_address();
+    REQUIRE_EQ(
+        srt_bind(listener.handle, reinterpret_cast<const sockaddr*>(&bind_addr),
+            sizeof(bind_addr)),
+        0);
+    REQUIRE_EQ(srt_listen(listener.handle, 8), 0);
+    const auto listen_addr = bound_address(listener.handle);
+
+    SocketCloser caller_group {srt_create_group(SRT_GTYPE_BACKUP)};
+    REQUIRE(caller_group.handle != SRT_INVALID_SOCK);
+    configure_peer_auth_handle(
+        caller_group.handle, caller_kp, listener_kp.pub, false, false, 120);
+    set_refresh_params(caller_group.handle, 64, 16);
+    const int min_stable_ms = 60;
+    REQUIRE_EQ(srt_setsockflag(caller_group.handle, SRTO_GROUPMINSTABLETIMEO,
+                   &min_stable_ms, sizeof(min_stable_ms)),
+        0);
+
+    SRTSOCKET accepted_group = SRT_INVALID_SOCK;
+    std::thread acceptor([&] {
+        sockaddr_storage peer {};
+        int peer_len = static_cast<int>(sizeof(peer));
+        accepted_group = srt_accept(
+            listener.handle, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+    });
+    SRT_SOCKGROUPCONFIG primary_ep = srt_prepare_endpoint(nullptr,
+        reinterpret_cast<const sockaddr*>(&listen_addr), sizeof(listen_addr));
+    primary_ep.weight = 20;
+    const SRTSOCKET primary_sock =
+        srt_connect_group(caller_group.handle, &primary_ep, 1);
+    if (primary_sock == SRT_ERROR) {
+        (void)srt_close(listener.handle);
+        listener.handle = SRT_INVALID_SOCK;
+    }
+    acceptor.join();
+    REQUIRE(primary_sock != SRT_ERROR);
+    SocketCloser accepted_guard {accepted_group};
+    REQUIRE(accepted_group != SRT_INVALID_SOCK);
+
+    SRT_SOCKGROUPCONFIG standby_ep = srt_prepare_endpoint(nullptr,
+        reinterpret_cast<const sockaddr*>(&listen_addr), sizeof(listen_addr));
+    standby_ep.weight = 10;
+    const SRTSOCKET standby_sock =
+        srt_connect_group(caller_group.handle, &standby_ep, 1);
+    REQUIRE(standby_sock != SRT_ERROR);
+
+    const auto primary_rt = wait_member_runtime(primary_sock);
+    const auto standby_rt = wait_member_runtime(standby_sock);
+    const auto primary_ch = member_channel(primary_sock);
+    const auto standby_ch = member_channel(standby_sock);
+    REQUIRE(primary_ch != nullptr);
+    REQUIRE(standby_ch != nullptr);
+    REQUIRE(primary_ch != standby_ch);
+
+    // Wait until both members are caller-committed.
+    REQUIRE(wait_for_condition(std::chrono::milliseconds {2000}, [&] {
+        return primary_rt->caller_committed() && standby_rt->caller_committed();
+    }));
+
+    // Send 140 messages on primary (> 2x R=64), letting receiver drain them so
+    // the committed standby experiences multiple #610 idle prefix retirements.
+    constexpr int pre_count = 140;
+    constexpr int post_count = 30;
+    std::atomic_bool recv_ok {true};
+    std::atomic<int> received_count {0};
+    std::thread reader([&] {
+        for (int i = 0; i < pre_count + post_count; ++i) {
+            std::string got;
+            const std::string expected = "x4-live-" + std::to_string(i);
+            if (recv_expected_message(
+                    accepted_group, got, std::chrono::milliseconds {4000})
+                    != static_cast<int>(expected.size())
+                || got != expected) {
+                recv_ok.store(false, std::memory_order_relaxed);
+                return;
+            }
+            received_count.store(i + 1, std::memory_order_release);
+        }
+    });
+    ReaderJoinGuard reader_guard {reader, accepted_guard.handle};
+
+    for (int i = 0; i < pre_count; ++i) {
+        const std::string payload = "x4-live-" + std::to_string(i);
+        SRT_MSGCTRL ctrl = srt_msgctrl_default;
+        REQUIRE_EQ(srt_sendmsg2(caller_group.handle, payload.data(),
+                       static_cast<int>(payload.size()), &ctrl),
+            static_cast<int>(payload.size()));
+        std::this_thread::sleep_for(std::chrono::milliseconds {1});
+    }
+    REQUIRE(wait_for_condition(std::chrono::milliseconds {3000}, [&] {
+        return received_count.load(std::memory_order_acquire) >= pre_count
+            || !recv_ok.load(std::memory_order_relaxed);
+    }));
+    REQUIRE(recv_ok.load(std::memory_order_relaxed));
+
+    // Confirm #610 bounded idle standby wraps to at most 1 idle rotation
+    // across the continuous idle stretch (setup=1 + at most 1 idle rotation).
+    const std::uint64_t standby_wraps_pre =
+        robotweax::srt::compat::M2GroupBoundTestAccess::tx_kek_wraps(
+            *standby_rt);
+    REQUIRE(standby_wraps_pre >= 1U);
+    REQUIRE(standby_wraps_pre <= 2U);
+
+    // Blackhole primary's link bidirectionally and continue sending messages
+    // #140..#169. The first post-blackhole message (#140) becomes the first
+    // eligible replay packet that standby must deliver on an exact message
+    // boundary.
+    {
+        const auto listener_members = group_member_handles(accepted_group);
+        REQUIRE(!listener_members.empty());
+        const auto listener_ch = member_channel(listener_members.front());
+        REQUIRE(listener_ch != nullptr);
+        BidirectionalPrimaryBlackhole blackhole {
+            primary_ch, listener_ch, primary_sock};
+
+        for (int i = pre_count; i < pre_count + post_count; ++i) {
+            const std::string payload = "x4-live-" + std::to_string(i);
+            SRT_MSGCTRL ctrl = srt_msgctrl_default;
+            REQUIRE_EQ(srt_sendmsg2(caller_group.handle, payload.data(),
+                           static_cast<int>(payload.size()), &ctrl),
+                static_cast<int>(payload.size()));
+            std::this_thread::sleep_for(std::chrono::milliseconds {10});
+        }
+
+        const auto caller_rec =
+            GroupRegistry::instance().find(caller_group.handle);
+        REQUIRE(caller_rec != nullptr);
+        REQUIRE(wait_for_condition(std::chrono::milliseconds {3000}, [&] {
+            std::lock_guard lock(caller_rec->mutex);
+            return caller_rec->active_send_member == standby_sock
+                && caller_rec->probe_send_member != standby_sock;
+        }));
+        // Keep the primary unavailable until every expected message arrives.
+        reader.join();
+        REQUIRE(recv_ok.load(std::memory_order_relaxed));
+        REQUIRE_EQ(received_count.load(std::memory_order_acquire),
+            pre_count + post_count);
+    }
+
+    // Verify authenticated failover (caller_committed + ACP1 active) and zero
+    // GCM key-mismatch failed opens across listener mirror members.
+    REQUIRE(standby_rt->caller_committed());
+    REQUIRE(acp1_is_active(caller_group.handle));
+    REQUIRE(acp1_is_active(accepted_group));
+    for (const auto listener_member : group_member_handles(accepted_group)) {
+        const auto rt = member_runtime(listener_member);
+        if (rt != nullptr) {
+            REQUIRE_EQ(robotweax::srt::compat::M2GroupBoundTestAccess::
+                           total_failed_gcm_opens(*rt),
+                0U);
+        }
+    }
+}
+
+TEST(m2_group_bound_rotation_past_refresh_boundary_and_member_kek_cap)
+{
+    robotweax::srt::peer_auth_test::ScopedMinimumRefreshRateOverride
+        refresh_override {64U};
+
+    // Part A: Broadcast GROUP_BOUND (0x05) rotates both members repeatedly past
+    // the refresh boundary (R=64, preannounce=16) under live media.
+    {
+        SrtSessionGuard guard;
+        const auto caller_kp = make_keypair(82);
+        const auto listener_kp = make_keypair(83);
+
+        SocketCloser listener {srt_create_socket()};
+        REQUIRE(listener.handle != SRT_INVALID_SOCK);
+        configure_peer_auth_handle(
+            listener.handle, listener_kp, caller_kp.pub, false, true, 80);
+        set_refresh_params(listener.handle, 64, 16);
+        const auto bind_addr = loopback_address();
+        REQUIRE_EQ(srt_bind(listener.handle,
+                       reinterpret_cast<const sockaddr*>(&bind_addr),
+                       sizeof(bind_addr)),
+            0);
+        REQUIRE_EQ(srt_listen(listener.handle, 8), 0);
+        const auto listen_addr = bound_address(listener.handle);
+
+        SocketCloser caller_group {srt_create_group(SRT_GTYPE_BROADCAST)};
+        REQUIRE(caller_group.handle != SRT_INVALID_SOCK);
+        configure_peer_auth_handle(
+            caller_group.handle, caller_kp, listener_kp.pub, false, false, 80);
+        set_refresh_params(caller_group.handle, 64, 16);
+
+        SRTSOCKET accepted_group = SRT_INVALID_SOCK;
+        std::thread acceptor([&] {
+            sockaddr_storage peer {};
+            int peer_len = static_cast<int>(sizeof(peer));
+            accepted_group = srt_accept(
+                listener.handle, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+        });
+        SRT_SOCKGROUPCONFIG ep1 = srt_prepare_endpoint(nullptr,
+            reinterpret_cast<const sockaddr*>(&listen_addr),
+            sizeof(listen_addr));
+        const SRTSOCKET m1 = srt_connect_group(caller_group.handle, &ep1, 1);
+        if (m1 == SRT_ERROR) {
+            (void)srt_close(listener.handle);
+            listener.handle = SRT_INVALID_SOCK;
+        }
+        acceptor.join();
+        REQUIRE(m1 != SRT_ERROR);
+        SocketCloser accepted_guard {accepted_group};
+        REQUIRE(accepted_group != SRT_INVALID_SOCK);
+
+        SRT_SOCKGROUPCONFIG ep2 = srt_prepare_endpoint(nullptr,
+            reinterpret_cast<const sockaddr*>(&listen_addr),
+            sizeof(listen_addr));
+        const SRTSOCKET m2 = srt_connect_group(caller_group.handle, &ep2, 1);
+        REQUIRE(m2 != SRT_ERROR);
+
+        const auto rt1 = wait_member_runtime(m1);
+        const auto rt2 = wait_member_runtime(m2);
+        REQUIRE(wait_for_condition(std::chrono::milliseconds {2000}, [&] {
+            return rt1->caller_committed() && rt2->caller_committed();
+        }));
+
+        constexpr int total = 210;
+        std::atomic_bool recv_ok {true};
+        std::thread reader([&] {
+            for (int i = 0; i < total; ++i) {
+                std::string got;
+                const std::string expected = "x5-bcast-" + std::to_string(i);
+                if (recv_expected_message(
+                        accepted_group, got, std::chrono::milliseconds {4000})
+                        != static_cast<int>(expected.size())
+                    || got != expected) {
+                    recv_ok.store(false, std::memory_order_relaxed);
+                    return;
+                }
+            }
+        });
+        ReaderJoinGuard reader_guard {reader, accepted_guard.handle};
+        for (int i = 0; i < total; ++i) {
+            const std::string payload = "x5-bcast-" + std::to_string(i);
+            SRT_MSGCTRL ctrl = srt_msgctrl_default;
+            REQUIRE_EQ(srt_sendmsg2(caller_group.handle, payload.data(),
+                           static_cast<int>(payload.size()), &ctrl),
+                static_cast<int>(payload.size()));
+            std::this_thread::sleep_for(std::chrono::milliseconds {1});
+        }
+        reader.join();
+        REQUIRE(recv_ok.load(std::memory_order_relaxed));
+        REQUIRE(
+            robotweax::srt::compat::M2GroupBoundTestAccess::tx_kek_wraps(*rt1)
+            >= 3U);
+        REQUIRE(
+            robotweax::srt::compat::M2GroupBoundTestAccess::tx_kek_wraps(*rt2)
+            >= 3U);
+    }
+
+    // Part B: Backup GROUP_BOUND (0x07 passwordless) rotates before and across
+    // a live primary-blackhole failover.
+    {
+        SrtSessionGuard guard;
+        const auto caller_kp = make_keypair(84);
+        const auto listener_kp = make_keypair(85);
+
+        SocketCloser listener {srt_create_socket()};
+        REQUIRE(listener.handle != SRT_INVALID_SOCK);
+        configure_peer_auth_handle(
+            listener.handle, listener_kp, caller_kp.pub, true, true, 120);
+        set_refresh_params(listener.handle, 64, 16);
+        const auto bind_addr = loopback_address();
+        REQUIRE_EQ(srt_bind(listener.handle,
+                       reinterpret_cast<const sockaddr*>(&bind_addr),
+                       sizeof(bind_addr)),
+            0);
+        REQUIRE_EQ(srt_listen(listener.handle, 8), 0);
+        const auto listen_addr = bound_address(listener.handle);
+
+        SocketCloser caller_group {srt_create_group(SRT_GTYPE_BACKUP)};
+        REQUIRE(caller_group.handle != SRT_INVALID_SOCK);
+        configure_peer_auth_handle(
+            caller_group.handle, caller_kp, listener_kp.pub, true, false, 120);
+        set_refresh_params(caller_group.handle, 64, 16);
+        const int min_stable_ms = 60;
+        REQUIRE_EQ(
+            srt_setsockflag(caller_group.handle, SRTO_GROUPMINSTABLETIMEO,
+                &min_stable_ms, sizeof(min_stable_ms)),
+            0);
+
+        SRTSOCKET accepted_group = SRT_INVALID_SOCK;
+        std::thread acceptor([&] {
+            sockaddr_storage peer {};
+            int peer_len = static_cast<int>(sizeof(peer));
+            accepted_group = srt_accept(
+                listener.handle, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+        });
+        SRT_SOCKGROUPCONFIG ep1 = srt_prepare_endpoint(nullptr,
+            reinterpret_cast<const sockaddr*>(&listen_addr),
+            sizeof(listen_addr));
+        ep1.weight = 20;
+        const SRTSOCKET primary_sock =
+            srt_connect_group(caller_group.handle, &ep1, 1);
+        if (primary_sock == SRT_ERROR) {
+            (void)srt_close(listener.handle);
+            listener.handle = SRT_INVALID_SOCK;
+        }
+        acceptor.join();
+        REQUIRE(primary_sock != SRT_ERROR);
+        SocketCloser accepted_guard {accepted_group};
+        REQUIRE(accepted_group != SRT_INVALID_SOCK);
+
+        SRT_SOCKGROUPCONFIG ep2 = srt_prepare_endpoint(nullptr,
+            reinterpret_cast<const sockaddr*>(&listen_addr),
+            sizeof(listen_addr));
+        ep2.weight = 10;
+        const SRTSOCKET standby_sock =
+            srt_connect_group(caller_group.handle, &ep2, 1);
+        REQUIRE(standby_sock != SRT_ERROR);
+
+        const auto primary_rt = wait_member_runtime(primary_sock);
+        const auto standby_rt = wait_member_runtime(standby_sock);
+        const auto primary_ch = member_channel(primary_sock);
+        REQUIRE(primary_ch != nullptr);
+        REQUIRE(wait_for_condition(std::chrono::milliseconds {2000}, [&] {
+            return primary_rt->caller_committed()
+                && standby_rt->caller_committed();
+        }));
+
+        constexpr int half = 140;
+        std::atomic_bool recv_ok {true};
+        std::atomic<int> got_count {0};
+        std::thread reader([&] {
+            for (int i = 0; i < 2 * half; ++i) {
+                std::string got;
+                const std::string expected = "x5-bkp-" + std::to_string(i);
+                if (recv_expected_message(
+                        accepted_group, got, std::chrono::milliseconds {4000})
+                        != static_cast<int>(expected.size())
+                    || got != expected) {
+                    recv_ok.store(false, std::memory_order_relaxed);
+                    return;
+                }
+                got_count.store(i + 1, std::memory_order_release);
+            }
+        });
+        ReaderJoinGuard reader_guard {reader, accepted_guard.handle};
+
+        for (int i = 0; i < half; ++i) {
+            const std::string payload = "x5-bkp-" + std::to_string(i);
+            SRT_MSGCTRL ctrl = srt_msgctrl_default;
+            REQUIRE_EQ(srt_sendmsg2(caller_group.handle, payload.data(),
+                           static_cast<int>(payload.size()), &ctrl),
+                static_cast<int>(payload.size()));
+            std::this_thread::sleep_for(std::chrono::milliseconds {1});
+        }
+        REQUIRE(wait_for_condition(std::chrono::milliseconds {3000}, [&] {
+            return got_count.load(std::memory_order_acquire) >= half
+                || !recv_ok.load(std::memory_order_relaxed);
+        }));
+        REQUIRE(robotweax::srt::compat::M2GroupBoundTestAccess::tx_kek_wraps(
+                    *primary_rt)
+            >= 2U);
+
+        {
+            const auto listener_members = group_member_handles(accepted_group);
+            REQUIRE(!listener_members.empty());
+            const auto listener_ch = member_channel(listener_members.front());
+            REQUIRE(listener_ch != nullptr);
+            BidirectionalPrimaryBlackhole blackhole {
+                primary_ch, listener_ch, primary_sock};
+            for (int i = half; i < 2 * half; ++i) {
+                const std::string payload = "x5-bkp-" + std::to_string(i);
+                SRT_MSGCTRL ctrl = srt_msgctrl_default;
+                REQUIRE_EQ(srt_sendmsg2(caller_group.handle, payload.data(),
+                               static_cast<int>(payload.size()), &ctrl),
+                    static_cast<int>(payload.size()));
+                std::this_thread::sleep_for(std::chrono::milliseconds {2});
+            }
+            const auto caller_rec =
+                GroupRegistry::instance().find(caller_group.handle);
+            REQUIRE(caller_rec != nullptr);
+            REQUIRE(wait_for_condition(std::chrono::milliseconds {3000}, [&] {
+                std::lock_guard lock(caller_rec->mutex);
+                return caller_rec->active_send_member == standby_sock;
+            }));
+            // Keep the primary unavailable until every expected message arrives.
+            reader.join();
+            REQUIRE(recv_ok.load(std::memory_order_relaxed));
+            REQUIRE_EQ(got_count.load(std::memory_order_acquire), 2 * half);
+        }
+        REQUIRE(robotweax::srt::compat::M2GroupBoundTestAccess::tx_kek_wraps(
+                    *standby_rt)
+            >= 3U);
+    }
+
+    // Part C: Hook-lowered per-member KEK wrap cap terminates ONLY the
+    // exhausted member while its younger sibling stays connected and delivers.
+    {
+        robotweax::srt::peer_auth_test::ScopedMaximumPeerAuthKekWrapsOverride
+            kek_cap_override {3U};
+        SrtSessionGuard guard;
+        const auto caller_kp = make_keypair(86);
+        const auto listener_kp = make_keypair(87);
+
+        SocketCloser listener {srt_create_socket()};
+        REQUIRE(listener.handle != SRT_INVALID_SOCK);
+        configure_peer_auth_handle(
+            listener.handle, listener_kp, caller_kp.pub, false, true, 80);
+        set_refresh_params(listener.handle, 64, 16);
+        const auto bind_addr = loopback_address();
+        REQUIRE_EQ(srt_bind(listener.handle,
+                       reinterpret_cast<const sockaddr*>(&bind_addr),
+                       sizeof(bind_addr)),
+            0);
+        REQUIRE_EQ(srt_listen(listener.handle, 8), 0);
+        const auto listen_addr = bound_address(listener.handle);
+
+        SocketCloser caller_group {srt_create_group(SRT_GTYPE_BROADCAST)};
+        REQUIRE(caller_group.handle != SRT_INVALID_SOCK);
+        configure_peer_auth_handle(
+            caller_group.handle, caller_kp, listener_kp.pub, false, false, 80);
+        set_refresh_params(caller_group.handle, 64, 16);
+
+        SRTSOCKET accepted_group = SRT_INVALID_SOCK;
+        std::thread acceptor([&] {
+            sockaddr_storage peer {};
+            int peer_len = static_cast<int>(sizeof(peer));
+            accepted_group = srt_accept(
+                listener.handle, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+        });
+        SRT_SOCKGROUPCONFIG ep_a = srt_prepare_endpoint(nullptr,
+            reinterpret_cast<const sockaddr*>(&listen_addr),
+            sizeof(listen_addr));
+        const SRTSOCKET member_a =
+            srt_connect_group(caller_group.handle, &ep_a, 1);
+        if (member_a == SRT_ERROR) {
+            (void)srt_close(listener.handle);
+            listener.handle = SRT_INVALID_SOCK;
+        }
+        acceptor.join();
+        REQUIRE(member_a != SRT_ERROR);
+        SocketCloser accepted_guard {accepted_group};
+        REQUIRE(accepted_group != SRT_INVALID_SOCK);
+
+        const auto rt_a = wait_member_runtime(member_a);
+
+        constexpr int phase1 = 118;
+        constexpr int phase2 = 80;
+        std::atomic_bool recv_ok {true};
+        std::atomic<int> got_count {0};
+        std::thread reader([&] {
+            for (int i = 0; i < phase1 + phase2; ++i) {
+                std::string got;
+                const std::string expected = "x5-cap-" + std::to_string(i);
+                if (recv_expected_message(
+                        accepted_group, got, std::chrono::milliseconds {4000})
+                        != static_cast<int>(expected.size())
+                    || got != expected) {
+                    recv_ok.store(false, std::memory_order_relaxed);
+                    return;
+                }
+                got_count.store(i + 1, std::memory_order_release);
+            }
+        });
+        ReaderJoinGuard reader_guard {reader, accepted_guard.handle};
+
+        // Drive member_a through wraps #1 (setup), #2 (at 48), and #3 (at 112)
+        // so member_a is at its wrap cap of 3.
+        for (int i = 0; i < phase1; ++i) {
+            const std::string payload = "x5-cap-" + std::to_string(i);
+            SRT_MSGCTRL ctrl = srt_msgctrl_default;
+            REQUIRE_EQ(srt_sendmsg2(caller_group.handle, payload.data(),
+                           static_cast<int>(payload.size()), &ctrl),
+                static_cast<int>(payload.size()));
+            std::this_thread::sleep_for(std::chrono::milliseconds {1});
+        }
+        REQUIRE(wait_for_condition(std::chrono::milliseconds {3000}, [&] {
+            return got_count.load(std::memory_order_acquire) >= phase1
+                || !recv_ok.load(std::memory_order_relaxed);
+        }));
+        REQUIRE(wait_for_condition(std::chrono::milliseconds {2000}, [&] {
+            return robotweax::srt::compat::M2GroupBoundTestAccess::tx_kek_wraps(
+                       *rt_a)
+                == 3U;
+        }));
+
+        // Join sibling member_b with fresh KEK budget (tx_kek_wraps == 1).
+        SRT_SOCKGROUPCONFIG ep_b = srt_prepare_endpoint(nullptr,
+            reinterpret_cast<const sockaddr*>(&listen_addr),
+            sizeof(listen_addr));
+        const SRTSOCKET member_b =
+            srt_connect_group(caller_group.handle, &ep_b, 1);
+        REQUIRE(member_b != SRT_ERROR);
+        const auto rt_b = wait_member_runtime(member_b);
+        REQUIRE(wait_for_condition(std::chrono::milliseconds {2000}, [&] {
+            return rt_b->caller_committed();
+        }));
+        REQUIRE_EQ(
+            robotweax::srt::compat::M2GroupBoundTestAccess::tx_kek_wraps(*rt_b),
+            1U);
+
+        // Sending 80 more messages pushes member_a past wrap #3 (at 176) so
+        // member_a fails closed and terminates while sibling member_b stays
+        // connected and delivers every remaining message.
+        for (int i = phase1; i < phase1 + phase2; ++i) {
+            const std::string payload = "x5-cap-" + std::to_string(i);
+            SRT_MSGCTRL ctrl = srt_msgctrl_default;
+            REQUIRE_EQ(srt_sendmsg2(caller_group.handle, payload.data(),
+                           static_cast<int>(payload.size()), &ctrl),
+                static_cast<int>(payload.size()));
+            std::this_thread::sleep_for(std::chrono::milliseconds {2});
+        }
+        reader.join();
+        REQUIRE(recv_ok.load(std::memory_order_relaxed));
+        REQUIRE_EQ(got_count.load(std::memory_order_acquire), phase1 + phase2);
+
+        REQUIRE(wait_for_condition(std::chrono::milliseconds {2000}, [&] {
+            const auto state_a = srt_getsockstate(member_a);
+            return state_a != SRTS_CONNECTED;
+        }));
+        REQUIRE_EQ(srt_getsockstate(member_b), SRTS_CONNECTED);
+        REQUIRE(
+            robotweax::srt::compat::M2GroupBoundTestAccess::tx_kek_wraps(*rt_b)
+            <= 3U);
+    }
+}
+
+TEST(m2_group_bound_spoofed_dropreq_rejected_without_skip_or_replay_retirement)
+{
+    // Verify that on a live GROUP_BOUND Backup group, unauthenticated, forged,
+    // replayed, and wide (~2^29) DROPREQs are all dropped with zero receiver
+    // cursor skip and zero shared-replay retirement.
+    SrtSessionGuard guard;
+    const auto caller_kp = make_keypair(88);
+    const auto listener_kp = make_keypair(89);
+
+    SocketCloser listener {srt_create_socket()};
+    REQUIRE(listener.handle != SRT_INVALID_SOCK);
+    configure_peer_auth_handle(
+        listener.handle, listener_kp, caller_kp.pub, false, true, 400);
+    const auto bind_addr = loopback_address();
+    REQUIRE_EQ(
+        srt_bind(listener.handle, reinterpret_cast<const sockaddr*>(&bind_addr),
+            sizeof(bind_addr)),
+        0);
+    REQUIRE_EQ(srt_listen(listener.handle, 8), 0);
+    const auto listen_addr = bound_address(listener.handle);
+
+    SocketCloser caller_group {srt_create_group(SRT_GTYPE_BACKUP)};
+    REQUIRE(caller_group.handle != SRT_INVALID_SOCK);
+    configure_peer_auth_handle(
+        caller_group.handle, caller_kp, listener_kp.pub, false, false, 400);
+
+    SRTSOCKET accepted_group = SRT_INVALID_SOCK;
+    std::thread acceptor([&] {
+        sockaddr_storage peer {};
+        int peer_len = static_cast<int>(sizeof(peer));
+        accepted_group = srt_accept(
+            listener.handle, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+    });
+    SRT_SOCKGROUPCONFIG ep = srt_prepare_endpoint(nullptr,
+        reinterpret_cast<const sockaddr*>(&listen_addr), sizeof(listen_addr));
+    ep.weight = 20;
+    const SRTSOCKET primary_sock =
+        srt_connect_group(caller_group.handle, &ep, 1);
+    if (primary_sock == SRT_ERROR) {
+        (void)srt_close(listener.handle);
+        listener.handle = SRT_INVALID_SOCK;
+    }
+    acceptor.join();
+    REQUIRE(primary_sock != SRT_ERROR);
+    SocketCloser accepted_guard {accepted_group};
+    REQUIRE(accepted_group != SRT_INVALID_SOCK);
+
+    const auto primary_rt = member_runtime(primary_sock);
+    const auto primary_ch = member_channel(primary_sock);
+    REQUIRE(primary_rt != nullptr);
+    REQUIRE(primary_ch != nullptr);
+    REQUIRE(wait_for_condition(std::chrono::milliseconds {2000}, [&] {
+        return primary_rt->caller_committed();
+    }));
+
+    const auto listener_members = group_member_handles(accepted_group);
+    REQUIRE_EQ(listener_members.size(), 1U);
+    const auto listener_rt = member_runtime(listener_members.front());
+    REQUIRE(listener_rt != nullptr);
+
+    // Send and receive 5 baseline messages cleanly.
+    for (int i = 0; i < 5; ++i) {
+        const std::string payload = "x6-base-" + std::to_string(i);
+        SRT_MSGCTRL ctrl = srt_msgctrl_default;
+        REQUIRE_EQ(srt_sendmsg2(caller_group.handle, payload.data(),
+                       static_cast<int>(payload.size()), &ctrl),
+            static_cast<int>(payload.size()));
+        std::string got;
+        REQUIRE_EQ(recv_expected_message(
+                       accepted_group, got, std::chrono::milliseconds {2000}),
+            static_cast<int>(payload.size()));
+        REQUIRE_EQ(got, payload);
+    }
+
+    const auto caller_rec = GroupRegistry::instance().find(caller_group.handle);
+    REQUIRE(caller_rec != nullptr);
+    std::uint32_t gap_seq = 0;
+    {
+        std::lock_guard lock(caller_rec->mutex);
+        gap_seq = caller_rec->next_send_sequence;
+    }
+    REQUIRE(wait_for_condition(std::chrono::milliseconds {2000}, [&] {
+        return robotweax::srt::compat::M2GroupBoundTestAccess::
+                   receive_next_ack_sequence(*listener_rt)
+            == SequenceNumber {gap_seq};
+    }));
+
+    // Selectively hold back the DATA packet at gap_seq so receiver holds a real
+    // gap at gap_seq while #6..#8 arrive and sender retains gap_seq in replay.
+    struct GapDropContext {
+        DatagramChannel* channel = nullptr;
+        std::uint32_t target_seq = 0;
+        std::atomic_bool active {true};
+    } drop_ctx {primary_ch.get(), gap_seq, true};
+
+    {
+        ChannelHookGuard drop_guard {primary_ch};
+        primary_ch->set_send_hook_for_testing(
+            [](std::span<const std::byte> bytes, IpEndpoint peer,
+                void* opaque) noexcept -> UdpIoResult {
+                auto* ctx = static_cast<GapDropContext*>(opaque);
+                if (ctx->active.load(std::memory_order_acquire)
+                    && bytes.size() >= 4U
+                    && (std::to_integer<std::uint8_t>(bytes[0]) & 0x80U)
+                        == 0U) {
+                    const std::uint32_t seq =
+                        (static_cast<std::uint32_t>(
+                             std::to_integer<std::uint8_t>(bytes[0]) & 0x7fU)
+                            << 24U)
+                        | (static_cast<std::uint32_t>(
+                               std::to_integer<std::uint8_t>(bytes[1]))
+                            << 16U)
+                        | (static_cast<std::uint32_t>(
+                               std::to_integer<std::uint8_t>(bytes[2]))
+                            << 8U)
+                        | static_cast<std::uint32_t>(
+                            std::to_integer<std::uint8_t>(bytes[3]));
+                    if (seq == ctx->target_seq) {
+                        return {.bytes_transferred = bytes.size()};
+                    }
+                }
+                return ctx->channel->socket.send_to(bytes, peer);
+            },
+            &drop_ctx);
+
+        for (int i = 5; i < 9; ++i) {
+            const std::string payload = "x6-gap-" + std::to_string(i);
+            SRT_MSGCTRL ctrl = srt_msgctrl_default;
+            REQUIRE_EQ(srt_sendmsg2(caller_group.handle, payload.data(),
+                           static_cast<int>(payload.size()), &ctrl),
+                static_cast<int>(payload.size()));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds {40});
+
+        const std::uint32_t listener_sock_id =
+            robotweax::srt::compat::M2GroupBoundTestAccess::peer_socket_id(
+                *primary_rt);
+        const IpEndpoint caller_ep =
+            robotweax::srt::compat::M2GroupBoundTestAccess::peer_endpoint(
+                *listener_rt);
+
+        auto encode_bare_dropreq =
+            [&](std::uint32_t first_seq, std::uint32_t last_seq,
+                std::array<std::byte, 64>& bare_buf, std::size_t& bare_size) {
+                robotweax::srt::DropRequest req {
+                    .message_number = 0U,
+                    .sequences = {SequenceNumber {first_seq},
+                        SequenceNumber {last_seq}},
+                };
+                std::array<std::byte, 8> payload {};
+                const auto enc_p =
+                    robotweax::srt::encode_drop_request_payload(req, payload);
+                REQUIRE(enc_p);
+                robotweax::srt::MutablePacketView pkt {};
+                pkt.kind = robotweax::srt::PacketKind::control;
+                pkt.control.type = robotweax::srt::ControlType::drop_request;
+                pkt.control.type_specific = req.message_number;
+                pkt.control.timestamp = PacketTimestamp {5'000U};
+                pkt.control.destination_socket_id = listener_sock_id;
+                pkt.payload = std::span {payload}.first(enc_p.bytes_written);
+                const auto enc = robotweax::srt::encode_packet(pkt, bare_buf);
+                REQUIRE(enc);
+                bare_size = enc.bytes_written;
+            };
+
+        // 1. Unauthenticated bare DROPREQ for [gap_seq .. gap_seq + 3].
+        {
+            std::array<std::byte, 64> bare {};
+            std::size_t bare_size = 0;
+            encode_bare_dropreq(gap_seq,
+                SequenceNumber {gap_seq}.advanced(3U).value(), bare, bare_size);
+            const auto decoded = robotweax::srt::decode_packet(
+                std::span {bare}.first(bare_size));
+            REQUIRE(decoded);
+            listener_rt->process_packet(decoded.packet, caller_ep);
+        }
+
+        // 2. Forged 0x7f05(DROPREQ) for [gap_seq .. gap_seq + 3] (corrupted tag).
+        {
+            std::array<std::byte, 64> bare {};
+            std::size_t bare_size = 0;
+            encode_bare_dropreq(gap_seq,
+                SequenceNumber {gap_seq}.advanced(3U).value(), bare, bare_size);
+            std::array<std::byte, 160> sealed {};
+            std::size_t sealed_size = 0;
+            REQUIRE_EQ(
+                robotweax::srt::compat::M2GroupBoundTestAccess::
+                    seal_control_packet(*primary_rt,
+                        std::span {bare}.first(bare_size), sealed, sealed_size),
+                Error::none);
+            REQUIRE(sealed_size > 0U);
+            sealed[sealed_size - 1U] ^= std::byte {0x01};
+            const auto decoded = robotweax::srt::decode_packet(
+                std::span {sealed}.first(sealed_size));
+            REQUIRE(decoded);
+            listener_rt->process_packet(decoded.packet, caller_ep);
+        }
+
+        // 3. Replayed 0x7f05(DROPREQ): deliver an authenticated stale DROPREQ
+        //    below next_ack_sequence (already delivered, skips nothing), then
+        //    replay the exact wire packet and verify outer replay rejection.
+        {
+            std::array<std::byte, 64> bare {};
+            std::size_t bare_size = 0;
+            const std::uint32_t prior_seq =
+                SequenceNumber {gap_seq}.advanced(SequenceNumber::mask).value();
+            encode_bare_dropreq(prior_seq, prior_seq, bare, bare_size);
+            std::array<std::byte, 160> sealed {};
+            std::size_t sealed_size = 0;
+            REQUIRE_EQ(
+                robotweax::srt::compat::M2GroupBoundTestAccess::
+                    seal_control_packet(*primary_rt,
+                        std::span {bare}.first(bare_size), sealed, sealed_size),
+                Error::none);
+            const auto decoded = robotweax::srt::decode_packet(
+                std::span {sealed}.first(sealed_size));
+            REQUIRE(decoded);
+            listener_rt->process_packet(decoded.packet, caller_ep);
+            listener_rt->process_packet(decoded.packet, caller_ep);
+        }
+
+        // 4. Wide (~2^29) authenticated 0x7f05(DROPREQ) exceeding
+        //    maximum_peer_drop_distance: rejected even with valid key(7) MAC.
+        {
+            std::array<std::byte, 64> bare {};
+            std::size_t bare_size = 0;
+            const std::uint32_t wide_last =
+                SequenceNumber {gap_seq}.advanced(1U << 29U).value();
+            encode_bare_dropreq(gap_seq, wide_last, bare, bare_size);
+            std::array<std::byte, 160> sealed {};
+            std::size_t sealed_size = 0;
+            REQUIRE_EQ(
+                robotweax::srt::compat::M2GroupBoundTestAccess::
+                    seal_control_packet(*primary_rt,
+                        std::span {bare}.first(bare_size), sealed, sealed_size),
+                Error::none);
+            const auto decoded = robotweax::srt::decode_packet(
+                std::span {sealed}.first(sealed_size));
+            REQUIRE(decoded);
+            listener_rt->process_packet(decoded.packet, caller_ep);
+        }
+
+        // Assert zero receiver skip and zero shared-replay retirement.
+        REQUIRE_EQ(robotweax::srt::compat::M2GroupBoundTestAccess::
+                       receive_next_ack_sequence(*listener_rt),
+            SequenceNumber {gap_seq});
+        {
+            std::lock_guard lock(caller_rec->mutex);
+            REQUIRE(SequenceNumber {caller_rec->replay_acknowledged_sequence}
+                        .distance_from(SequenceNumber {gap_seq})
+                <= 0);
+            REQUIRE(caller_rec->replay_history.size() >= 4U);
+        }
+
+        // Release gap_seq so normal ARQ retransmission recovers all 4 messages.
+        drop_ctx.active.store(false, std::memory_order_release);
+        for (int i = 5; i < 9; ++i) {
+            const std::string expected = "x6-gap-" + std::to_string(i);
+            std::string got;
+            REQUIRE_EQ(recv_expected_message(accepted_group, got,
+                           std::chrono::milliseconds {2500}),
+                static_cast<int>(expected.size()));
+            REQUIRE_EQ(got, expected);
+        }
     }
 }
