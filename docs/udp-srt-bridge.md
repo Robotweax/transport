@@ -189,11 +189,38 @@ the secret itself. Use your shell's hidden-input mechanism or a credential
 provider to populate it; do not paste real credentials into shared commands.
 
 This selects AES-CTR with a 256-bit key. No passphrase means no encryption.
-This bridge deliberately does not expose AES-GCM selection, even when built
-with the extension enabled. AES-CTR does not authenticate payload integrity;
-read [Security](../SECURITY.md) and the
+Without `--peer-auth`, the bridge selects AES-CTR explicitly even when built
+with the AES-GCM extension enabled. AES-CTR does not authenticate payload
+integrity; read [Security](../SECURITY.md) and the
 [0.2.5 qualification limits](release-notes-0.2.5.md#qualification-limits-and-release-acceptance).
-The independent cryptographic review remains outstanding.
+
+## Optional experimental P-256 peer authentication
+
+In builds configured with `ENABLE_AEAD_API_PREVIEW=ON`,
+`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON`, and
+`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`, the bridge accepts
+`--peer-auth hybrid-psk` or `--peer-auth passwordless` for Caller/Listener
+sessions (Rendezvous is unsupported):
+
+- `--peer-auth hybrid-psk` enables AES-256-GCM, `SRTO_ROBOTWEAX_SESSIONAUTH`,
+  ACP1 runtime-control authentication, and mutual P-256 identity verification.
+  It requires `--passphrase-env VAR` plus local and trusted key options.
+- `--peer-auth passwordless` enables AES-256-GCM, ACP1 runtime-control
+  authentication, and mutual P-256 identity verification without a passphrase
+  (`--passphrase-env` is forbidden).
+- Local private key: provide exactly one of `--peer-auth-key-file PATH` (32 raw
+  bytes or 64 hex characters) or `--peer-auth-key-env VAR` (64 hex characters).
+  Private keys are never passed as literal command-line arguments and are wiped
+  from local memory immediately after `srt_setsockflag`.
+- Pinned peer public keys: provide `--peer-auth-trusted-file PATH` containing
+  1..16 P-256 public keys (`64*N` raw bytes, or lines of 128 hex characters
+  with blank lines and `#` comments ignored).
+- On establishment, `CONNECTED` reports `peer_auth=hybrid-psk|passwordless` and
+  `peer_key=<128 lowercase hex>` read from `SRTO_ROBOTWEAX_PEERAUTH_PEER`.
+
+Use `robotweax_srt_peer_auth_keygen` (built with `ROBOTWEAX_SRT_BUILD_TOOLS=ON`)
+to generate key pairs and derive SHA-256 key identifiers; see
+[Peer authentication](peer-authentication.md#p-256-key-generation-and-key-id-helper).
 
 ## UDP multicast
 
