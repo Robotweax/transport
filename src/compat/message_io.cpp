@@ -1615,6 +1615,9 @@ struct BackupRecheckDelays {
 
 constexpr std::uint64_t backup_join_retry_microseconds = 5'000U;
 enum class BackupRecheck { response_deadline, probe_deadline, join };
+constexpr std::uint8_t backup_recheck_bit_response = 0x01U;
+constexpr std::uint8_t backup_recheck_bit_probe = 0x02U;
+constexpr std::uint8_t backup_recheck_bit_join = 0x04U;
 
 void clear_backup_recheck_pending_locked(GroupRecord& group,
     BackupRecheck reason, std::optional<std::uint64_t> token) noexcept
@@ -1634,13 +1637,9 @@ void clear_backup_recheck_pending_locked(GroupRecord& group,
     }
 }
 
-constexpr unsigned maximum_backup_recheck_full_retries = 8U;
-constexpr std::uint64_t backup_recheck_full_retry_microseconds = 5'000U;
-
 void schedule_backup_recheck(const std::shared_ptr<GroupRecord>& group,
     std::uint64_t delay_microseconds,
-    BackupRecheck reason = BackupRecheck::response_deadline,
-    unsigned full_retries = 0U) noexcept;
+    BackupRecheck reason = BackupRecheck::response_deadline) noexcept;
 
 // Runs the Backup failover decision without new application data. When the
 // active member has missed its response deadline or an active probe reaches
@@ -1803,18 +1802,16 @@ void recheck_backup_group_impl(const std::shared_ptr<GroupRecord>& group,
 struct BackupRecheckContext
     : std::enable_shared_from_this<BackupRecheckContext> {
     BackupRecheckContext(std::weak_ptr<GroupRecord> target, BackupRecheck why,
-        std::uint64_t slot_token, unsigned retries = 0U) noexcept
+        std::uint64_t slot_token) noexcept
         : group(std::move(target))
         , reason(why)
         , token(slot_token)
-        , full_retries(retries)
     {
     }
 
     std::weak_ptr<GroupRecord> group;
     BackupRecheck reason;
     std::uint64_t token = 0;
-    unsigned full_retries = 0U;
     // A one-shot service deadline is independent of ordinary timer and
     // executor capacity. Never keep the scheduler alive through its task.
     std::weak_ptr<RuntimeScheduler> scheduler;
@@ -1843,6 +1840,45 @@ void run_backup_recheck(void* context) noexcept
         recheck->group.lock(), recheck->reason, recheck->token);
 }
 
+void run_coalesced_backup_recheck(void* context) noexcept
+{
+    const auto* work = static_cast<const BackupRecheckCoalescedWork*>(context);
+    const auto group = work->group.lock();
+    if (group == nullptr) {
+        return;
+    }
+    for (;;) {
+        std::uint8_t mask = 0;
+        std::uint64_t response_token = 0;
+        std::uint64_t probe_token = 0;
+        {
+            std::lock_guard lock(group->mutex);
+            if (group->closed) {
+                group->backup_recheck_coalesced_mask = 0;
+                return;
+            }
+            mask = std::exchange(
+                group->backup_recheck_coalesced_mask, std::uint8_t {0});
+            response_token = group->backup_recheck_coalesced_response_token;
+            probe_token = group->backup_recheck_coalesced_probe_token;
+        }
+        if (mask == 0U) {
+            return;
+        }
+        if ((mask & backup_recheck_bit_join) != 0U) {
+            recheck_backup_group_impl(group, BackupRecheck::join);
+        }
+        if ((mask & backup_recheck_bit_response) != 0U) {
+            recheck_backup_group_impl(
+                group, BackupRecheck::response_deadline, response_token);
+        }
+        if ((mask & backup_recheck_bit_probe) != 0U) {
+            recheck_backup_group_impl(
+                group, BackupRecheck::probe_deadline, probe_token);
+        }
+    }
+}
+
 void dispatch_backup_recheck(void* context) noexcept
 {
     // Scheduler shards must not block on group or member locks. Move the
@@ -1860,21 +1896,20 @@ void dispatch_backup_recheck(void* context) noexcept
     }
     RuntimeWorkExecutor::SubmitStatus submit_status =
         RuntimeWorkExecutor::SubmitStatus::stopped;
+    std::shared_ptr<RuntimeWorkExecutor> executor;
     try {
+        executor = acquire_runtime_work_executor();
 #ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
         if (consume_injected_full(
                 peer_auth_test::backup_recheck_inject_executor_full)) {
             submit_status = RuntimeWorkExecutor::SubmitStatus::full;
         } else
 #endif
-        {
-            const auto executor = acquire_runtime_work_executor();
             if (executor != nullptr) {
-                submit_status = executor->submit({
-                    .function = run_backup_recheck,
-                    .context = recheck->shared_from_this(),
-                });
-            }
+            submit_status = executor->submit({
+                .function = run_backup_recheck,
+                .context = recheck->shared_from_this(),
+            });
         }
     } catch (...) {
         submit_status = RuntimeWorkExecutor::SubmitStatus::stopped;
@@ -1882,25 +1917,71 @@ void dispatch_backup_recheck(void* context) noexcept
     if (submit_status == RuntimeWorkExecutor::SubmitStatus::accepted) {
         return;
     }
-    {
-        std::lock_guard lock(group->mutex);
-        clear_backup_recheck_pending_locked(
-            *group, recheck->reason, recheck->token);
-    }
     if (submit_status == RuntimeWorkExecutor::SubmitStatus::full
-        && recheck->full_retries < maximum_backup_recheck_full_retries) {
+        && executor != nullptr) {
+        // Ordinary executor queue saturation (including sustained floods)
+        // falls back to the group's pre-allocated intrusive coalesced node so
+        // Backup failover/probe wakeups are never dropped and receive fair 1:1
+        // worker turns without retrying on a bounded timer cap.
+        const auto& work = group->backup_recheck_coalesced_work;
+        if (work != nullptr) {
+            {
+                std::lock_guard lock(group->mutex);
+                if (group->closed) {
+                    clear_backup_recheck_pending_locked(
+                        *group, recheck->reason, recheck->token);
+                    return;
+                }
+                if (recheck->reason == BackupRecheck::join) {
+                    group->backup_recheck_coalesced_mask |=
+                        backup_recheck_bit_join;
+                } else if (recheck->reason == BackupRecheck::probe_deadline) {
+                    group->backup_recheck_coalesced_mask |=
+                        backup_recheck_bit_probe;
+                    group->backup_recheck_coalesced_probe_token =
+                        std::max(group->backup_recheck_coalesced_probe_token,
+                            recheck->token);
+                } else {
+                    group->backup_recheck_coalesced_mask |=
+                        backup_recheck_bit_response;
+                    group->backup_recheck_coalesced_response_token =
+                        std::max(group->backup_recheck_coalesced_response_token,
+                            recheck->token);
+                }
+            }
+            if (executor->submit_coalesced(work->coalesced,
+                    {
+                        .function = run_coalesced_backup_recheck,
+                        .context = work,
+                    })
+                == RuntimeWorkExecutor::SubmitStatus::accepted) {
+                bool cancel = false;
+                {
+                    std::lock_guard lock(group->mutex);
+                    cancel = group->closed;
+                }
+                if (cancel) {
+                    (void)executor->cancel_coalesced(work->coalesced);
+                    std::lock_guard lock(group->mutex);
+                    group->backup_recheck_coalesced_mask = 0;
+                    clear_backup_recheck_pending_locked(
+                        *group, recheck->reason, recheck->token);
+                }
 #ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
-        peer_auth_test::backup_recheck_full_retry_count.fetch_add(
-            1U, std::memory_order_relaxed);
+                peer_auth_test::backup_recheck_full_retry_count.fetch_add(
+                    1U, std::memory_order_relaxed);
 #endif
-        schedule_backup_recheck(group, backup_recheck_full_retry_microseconds,
-            recheck->reason, recheck->full_retries + 1U);
+                return;
+            }
+        }
     }
+    std::lock_guard lock(group->mutex);
+    clear_backup_recheck_pending_locked(
+        *group, recheck->reason, recheck->token);
 }
 
 void schedule_backup_recheck(const std::shared_ptr<GroupRecord>& group,
-    std::uint64_t delay_microseconds, BackupRecheck reason,
-    unsigned full_retries) noexcept
+    std::uint64_t delay_microseconds, BackupRecheck reason) noexcept
 {
     const auto deadline = std::chrono::steady_clock::now()
         + std::chrono::microseconds {delay_microseconds};
@@ -1937,8 +2018,8 @@ void schedule_backup_recheck(const std::shared_ptr<GroupRecord>& group,
         const auto scheduler = acquire_runtime_scheduler();
         if (scheduler && acquire_runtime_work_executor()) {
             const auto affinity = static_cast<std::uint64_t>(group->handle);
-            auto context = std::make_shared<BackupRecheckContext>(
-                group, reason, token, full_retries);
+            auto context =
+                std::make_shared<BackupRecheckContext>(group, reason, token);
             const RuntimeScheduler::Task task {
                 .function = dispatch_backup_recheck, .context = context};
             auto status = RuntimeScheduler::SubmitStatus::full;
@@ -1954,8 +2035,7 @@ void schedule_backup_recheck(const std::shared_ptr<GroupRecord>& group,
                 return;
             if (status == RuntimeScheduler::SubmitStatus::full) {
                 // Keep the original pending flag, token and absolute deadline.
-                // Coalesce later requests as usual, including while a full
-                // executor is waiting for its bounded 5 ms retry.
+                // Coalesce later requests as usual.
                 const auto reserved =
                     scheduler->reserve_service(affinity, task);
                 if (reserved.status

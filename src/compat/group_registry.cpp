@@ -5,6 +5,7 @@
 #include "compat/group_send_coordinator.hpp"
 #include "compat/message_io.hpp"
 #include "compat/runtime_scheduler_service.hpp"
+#include "compat/runtime_work_executor_service.hpp"
 
 #include "compat/error_state.hpp"
 #include "compat/readiness.hpp"
@@ -20,6 +21,19 @@
 
 namespace robotweax::srt::compat {
 namespace {
+
+[[nodiscard]] std::shared_ptr<GroupRecord> make_group_record(
+    SRT_GROUP_TYPE type)
+{
+    auto record = std::make_shared<GroupRecord>();
+    record->type = type;
+    if (type == SRT_GTYPE_BACKUP) {
+        record->backup_recheck_coalesced_work =
+            std::make_shared<BackupRecheckCoalescedWork>();
+        record->backup_recheck_coalesced_work->group = record;
+    }
+    return record;
+}
 
 [[nodiscard]] SRT_SOCKSTATUS aggregate_state(
     const GroupRecord& group) noexcept
@@ -244,11 +258,10 @@ int32_t GroupRegistry::reserve_live_member(SRTSOCKET listener,
     if (!prepared)
         return ROBOTWEAX_SRT_PRIVATE_AG1_RESOURCE;
     try {
-        auto receive = std::make_shared<GroupRecord>();
+        auto receive = make_group_record(SRT_GTYPE_BACKUP);
         receive->live_ag1_receive = true;
         receive->live_ag1_receive_capacity_packets = std::clamp<std::uint32_t>(
             receive_capacity_packets, 1U, 0x3fff'ffffU);
-        receive->type = SRT_GTYPE_BACKUP;
         receive->handle = snapshot.listener_group_socket;
         receive->generation = snapshot.group_generation;
         receive->initial_sequence = initial_sequence;
@@ -471,7 +484,7 @@ SRTSOCKET GroupRegistry::create(SRT_GROUP_TYPE type) noexcept
     }
 
     try {
-        auto record = std::make_shared<GroupRecord>();
+        auto record = make_group_record(type);
         record->category = group_category_of(type);
         if (record->category == GroupCategory::dispatch) {
             record->dispatch = std::make_unique<DispatchGroupState>();
@@ -493,7 +506,6 @@ SRTSOCKET GroupRegistry::create(SRT_GROUP_TYPE type) noexcept
             return SRT_INVALID_SOCK;
         }
         record->handle = candidate;
-        record->type = type;
         record->generation = next_generation_++;
         record->initial_sequence = *initial_sequence;
         record->next_send_sequence = record->initial_sequence;
@@ -1769,9 +1781,8 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
         if (candidate == SRT_INVALID_SOCK) {
             return false;
         }
-        auto prepared = std::make_shared<GroupRecord>();
+        auto prepared = make_group_record(type);
         prepared->handle = candidate;
-        prepared->type = type;
         prepared->generation = next_generation_++;
         prepared->initial_sequence = initial_sequence;
         prepared->next_send_sequence = initial_sequence;
@@ -2313,14 +2324,22 @@ void GroupRegistry::release_empty_mirror(
     if (retired != nullptr) {
         std::shared_ptr<GroupSendCoordinator> coordinator;
         std::shared_ptr<DatagramChannel> transmit_channel;
+        std::shared_ptr<BackupRecheckCoalescedWork> coalesced_work;
         {
             std::lock_guard record_lock(retired->mutex);
+            retired->backup_recheck_coalesced_mask = 0;
+            coalesced_work = retired->backup_recheck_coalesced_work;
             (void)retired->member_native_options.set_passphrase({});
             retired->member_native_options = {};
             if (retired->dispatch != nullptr) {
                 coordinator = std::move(retired->dispatch->coordinator);
                 transmit_channel =
                     std::move(retired->dispatch->transmit_channel);
+            }
+        }
+        if (coalesced_work != nullptr) {
+            if (const auto executor = existing_runtime_work_executor()) {
+                (void)executor->cancel_coalesced(coalesced_work->coalesced);
             }
         }
         if (coordinator != nullptr) {
@@ -2836,6 +2855,7 @@ void GroupRegistry::close(SRTSOCKET group) noexcept
     // Never acquire it while holding GroupRecord::mutex.
     if (coordinator)
         coordinator->close();
+    std::shared_ptr<BackupRecheckCoalescedWork> coalesced_work;
     {
         // Mark closure under the metadata lock only. A group send blocked in
         // its readiness wait holds `send_mutex`; taking it here would wait
@@ -2846,6 +2866,8 @@ void GroupRegistry::close(SRTSOCKET group) noexcept
             return;
         }
         record->closed = true;
+        record->backup_recheck_coalesced_mask = 0;
+        coalesced_work = record->backup_recheck_coalesced_work;
         if (record->retained_receive != nullptr) {
             record->retained_receive->close();
             record->retained_receive.reset();
@@ -2867,6 +2889,11 @@ void GroupRegistry::close(SRTSOCKET group) noexcept
             record->dispatch->owner_runtime.reset();
             ingress_group_id = record->dispatch->ingress_group_id;
             record->dispatch->joined = false;
+        }
+    }
+    if (coalesced_work != nullptr) {
+        if (const auto executor = existing_runtime_work_executor()) {
+            (void)executor->cancel_coalesced(coalesced_work->coalesced);
         }
     }
     if (receive_channel != nullptr) {

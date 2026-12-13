@@ -10,6 +10,7 @@
 
 #include "compat/group_replay_buffer.hpp"
 #include "compat/readiness.hpp"
+#include "compat/runtime_work_executor.hpp"
 #include "compat/statistics.hpp"
 #include "robotweax/srt/socket_options.hpp"
 #include "robotweax/srt/connection_group.hpp"
@@ -160,6 +161,15 @@ struct DispatchGroupState {
 namespace ag1 {
 struct CallerConfiguration;
 }
+struct GroupRecord;
+
+struct BackupRecheckCoalescedWork {
+    // Bound to `group` before this node is ever submitted to
+    // RuntimeWorkExecutor so workers read it without extra locking.
+    std::weak_ptr<GroupRecord> group;
+    RuntimeWorkExecutor::CoalescedNode coalesced {};
+};
+
 struct GroupRecord {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     // Protected by option_mutex then mutex when replaced; mutex for reads.
@@ -376,6 +386,13 @@ struct GroupRecord {
     std::uint64_t backup_probe_recheck_token = 0;
     // Admission has its own slot so an old response deadline cannot delay it.
     bool backup_join_recheck_scheduled = false;
+    // Pre-allocated for Backup groups so sustained RuntimeWorkExecutor queue
+    // saturation falls back to single-flight coalesced dispatch without
+    // allocation or dropping pending failover/probe wakeups.
+    std::shared_ptr<BackupRecheckCoalescedWork> backup_recheck_coalesced_work;
+    std::uint8_t backup_recheck_coalesced_mask = 0;
+    std::uint64_t backup_recheck_coalesced_response_token = 0;
+    std::uint64_t backup_recheck_coalesced_probe_token = 0;
     std::vector<GroupMemberSnapshot> members;
 };
 
