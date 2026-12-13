@@ -1332,5 +1332,7 @@ derives public keys, and computes `SHA-256(public_key)` key identifiers
 
 Pass `--format hex` with `--key-out`/`--pub-out` to write lowercase hex files
 instead of raw bytes, and `--force` to overwrite an existing output file.
+The public output must be a different file from the private input or output,
+even with `--force`.
 These files work directly with `robotweax_srt_udp_bridge --peer-auth`; see
 [UDP/SRT bridge](udp-srt-bridge.md#optional-experimental-p-256-peer-authentication).

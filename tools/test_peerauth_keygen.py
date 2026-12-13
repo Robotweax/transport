@@ -133,6 +133,38 @@ def main() -> None:
         )
         assert key_path.read_bytes() == raw_key
 
+        # Reject aliases before either output is written, even with --force.
+        unused = root / "unused.key"
+        subdir = root / "subdir"
+        subdir.mkdir()
+        for flags in ([], ["--force"]):
+            result = run_cli(
+                binary,
+                ["generate", "--key-out", str(unused),
+                 "--pub-out", str(subdir / ".." / unused.name), *flags],
+                expect_ok=False,
+            )
+            assert "distinct files" in result.stderr
+            assert not unused.exists()
+
+        hardlink = root / "alias.key"
+        os.link(key_path, hardlink)
+        aliases = [key_path, hardlink]
+        if os.name == "posix":
+            link = root / "link.key"
+            link.symlink_to(key_path)
+            aliases.append(link)
+        for alias in aliases:
+            for command, option in (("generate", "--key-out"), ("derive", "--key-file")):
+                result = run_cli(
+                    binary,
+                    [command, option, str(key_path), "--pub-out", str(alias), "--force"],
+                    expect_ok=False,
+                )
+                assert "distinct files" in result.stderr
+                assert key_path.read_bytes() == raw_key
+        hardlink.unlink()
+
         # --force overwrites and keeps mode 0600.
         out2 = json.loads(
             run_cli(

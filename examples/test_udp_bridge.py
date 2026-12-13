@@ -572,6 +572,18 @@ def run_peer_auth_bridge(demo: Path, keygen: Path) -> None:
             )
             assert rejected.returncode == 1, (extra, rejected.stdout, rejected.stderr)
 
+        # A listener has no callback to narrow its pins on the accepted child.
+        rejected = subprocess.run(
+            [str(demo), "receive", "--udp-port", str(free_port(set())),
+             "--srt-mode", "listener", "--srt-port", str(free_port(set())),
+             "--peer-auth", "passwordless", "--peer-auth-key-file", str(sender_key),
+             "--peer-auth-trusted-file", str(caller_multi_trusted)],
+            capture_output=True, text=True, timeout=5,
+        )
+        assert rejected.returncode == 1, rejected.stderr
+        assert "passwordless listeners require exactly one trusted peer key" in rejected.stderr
+        assert "READY" not in rejected.stdout
+
         def run_case(
             mode: str,
             *,

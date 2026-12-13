@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -316,6 +317,31 @@ void write_file_atomic_mode(const std::string& path,
 #endif
 }
 
+// Resolve parent aliases even when the final file does not exist yet.
+// Existing hard links also need a file identity check.
+void require_distinct_paths(
+    const std::string& private_path, const std::string& public_path)
+{
+    if (private_path.empty() || public_path.empty()) {
+        return;
+    }
+    namespace fs = std::filesystem;
+    const auto resolve = [](const fs::path& path) {
+        const auto absolute = fs::absolute(path);
+        if (fs::is_symlink(absolute) && !fs::exists(absolute)) {
+            throw std::runtime_error("cannot use a dangling key file link");
+        }
+        return fs::weakly_canonical(absolute);
+    };
+    const auto key = resolve(private_path);
+    const auto pub = resolve(public_path);
+    if (key == pub
+        || (fs::exists(key) && fs::exists(pub) && fs::equivalent(key, pub))) {
+        throw std::runtime_error(
+            "public and private keys require distinct files");
+    }
+}
+
 enum class FileFormat { raw, hex };
 
 void write_key_material(const std::string& path,
@@ -409,7 +435,9 @@ void usage()
         << "  - --key-out creates mode 0600 files on POSIX and omits "
            "private_key from stdout.\n"
         << "  - Existing output files are never overwritten unless --force "
-           "is supplied.\n";
+           "is supplied.\n"
+        << "  - Public and private keys require distinct files even with "
+           "--force.\n";
 }
 
 [[nodiscard]] FileFormat parse_format(std::string_view value)
@@ -451,6 +479,11 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
     std::array<std::byte, 32> scalar {};
     ScopedBytesErase erase_scalar {scalar};
     std::unique_ptr<P256Key> key;
+    require_distinct_paths(key_out, pub_out);
+    // Never truncate a file created by our own first write, including
+    // case aliases on a case-insensitive volume.
+    const bool replace_public =
+        force && !pub_out.empty() && std::filesystem::exists(pub_out);
     bool generated = false;
     for (int attempt = 0; attempt < 64; ++attempt) {
         const Error rng_error = provider.random_bytes(scalar);
@@ -488,7 +521,7 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
         write_key_material(key_out, scalar, format, true, force);
     }
     if (!pub_out.empty()) {
-        write_key_material(pub_out, public_key, format, false, force);
+        write_key_material(pub_out, public_key, format, false, replace_public);
     }
 
     const std::optional<std::span<const std::byte, 32>> stdout_private =
@@ -529,6 +562,7 @@ int cmd_derive(int argc, char** argv, CryptoProvider& provider)
         throw std::runtime_error(
             "derive requires exactly one of --key-file or --key-env");
     }
+    require_distinct_paths(key_file, pub_out);
 
     std::array<std::byte, 32> scalar {};
     ScopedBytesErase erase_scalar {scalar};

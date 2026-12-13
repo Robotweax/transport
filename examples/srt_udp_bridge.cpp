@@ -239,6 +239,8 @@ void usage()
         << "  --peer-auth-trusted-file PATH  1..16 pinned peer P-256 public "
            "keys\n"
         << "                       (64*N raw bytes or 128-hex lines)\n"
+        << "                       Passwordless listeners require exactly one "
+           "pin.\n"
         << srt_demo::arq_first_help
         << "  --packet-filter CONFIG  Request/configure a FEC filter\n"
         << "  --payload-format FMT ts|rtp (default ts; rtp enables RFC 2250 "
@@ -784,6 +786,11 @@ void configure(SRTSOCKET socket, const Configuration& c)
         }
         const std::vector<unsigned char> trusted =
             load_peer_auth_trusted_keys(c.peer_auth_trusted_file);
+        if (c.listener && c.peer_auth == PeerAuthMode::passwordless
+            && trusted.size() != 64U) {
+            throw std::runtime_error(
+                "passwordless listeners require exactly one trusted peer key");
+        }
         if (srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_TRUSTED,
                 trusted.data(), static_cast<int>(trusted.size()))
             == SRT_ERROR) {

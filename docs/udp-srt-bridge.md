@@ -214,7 +214,8 @@ sessions (Rendezvous is unsupported):
   from local memory immediately after `srt_setsockflag`.
 - Pinned peer public keys: provide `--peer-auth-trusted-file PATH` containing
   1..16 P-256 public keys (`64*N` raw bytes, or lines of 128 hex characters
-  with blank lines and `#` comments ignored).
+  with blank lines and `#` comments ignored). Passwordless listeners require
+  exactly one pinned key. Passwordless callers can use up to 16 pins for rollover.
 - On establishment, `CONNECTED` reports `peer_auth=hybrid-psk|passwordless` and
   `peer_key=<128 lowercase hex>` read from `SRTO_ROBOTWEAX_PEERAUTH_PEER`.
 
