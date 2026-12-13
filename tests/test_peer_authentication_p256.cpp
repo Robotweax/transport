@@ -44,8 +44,12 @@ std::unique_ptr<P256Key> import(std::span<const std::byte, 32> value)
 {
     std::unique_ptr<P256Key> key;
     const auto error = default_crypto_provider().import_p256_key(value, key);
+#if defined(ROBOTWEAX_SRT_EXPECT_CRYPTO_BACKEND)                               \
+    && ROBOTWEAX_SRT_EXPECT_CRYPTO_BACKEND == 3
+    // Mbed TLS (3) is symmetric-only; OpenSSL (1) and BCrypt (2) must fail.
     SKIP_UNLESS(error != Error::unsupported,
-        "P-256 provider not implemented on this backend yet");
+        "P-256 provider not implemented on this backend");
+#endif
     REQUIRE_EQ(error, Error::none);
     REQUIRE(key != nullptr);
     return key;

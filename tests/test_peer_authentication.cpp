@@ -911,8 +911,12 @@ TEST(peer_auth_crypto_session_kek_cap_and_cached_retries)
     std::unique_ptr<P256Key> caller_key, listener_key;
     const auto imported =
         caller_provider.import_p256_key(caller_scalar, caller_key);
+#if defined(ROBOTWEAX_SRT_EXPECT_CRYPTO_BACKEND)                               \
+    && ROBOTWEAX_SRT_EXPECT_CRYPTO_BACKEND == 3
+    // Mbed TLS (3) is symmetric-only; OpenSSL (1) and BCrypt (2) must fail.
     SKIP_UNLESS(imported != Error::unsupported,
-        "P-256 provider not implemented on this backend yet");
+        "P-256 provider not implemented on this backend");
+#endif
     REQUIRE_EQ(imported, Error::none);
     REQUIRE_EQ(listener_provider.import_p256_key(listener_scalar, listener_key),
         Error::none);
