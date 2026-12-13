@@ -38,6 +38,13 @@ struct GroupReceiveReadiness {
     SRT_MSGCTRL* control) noexcept;
 // Run the Backup response-deadline decision without new application data.
 void recheck_backup_group(const std::shared_ptr<GroupRecord>& group) noexcept;
+#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
+// Test hook: the same decision, but wait for a background recheck or group
+// send that owns send_mutex instead of re-arming and returning without it.
+// The caller must not hold send_mutex.
+void recheck_backup_group_waiting_for_send_lock(
+    const std::shared_ptr<GroupRecord>& group) noexcept;
+#endif
 // Catch up a newly connected Backup member without an application write.
 void schedule_backup_join_recheck(
     const std::shared_ptr<GroupRecord>& group) noexcept;
