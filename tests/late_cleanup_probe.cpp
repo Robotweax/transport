@@ -64,6 +64,19 @@ extern "C" int late_cleanup_probe(const char* mode)
     } else {
         const auto socket = srt_create_socket();
         require(socket != SRT_INVALID_SOCK);
+        if (std::strcmp(mode, "listener") == 0) {
+            // Listening starts the shared executor. Closing the socket leaves
+            // its workers for the owner's process-exit cleanup.
+            sockaddr_in address {};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            require(
+                srt_bind(socket, reinterpret_cast<const sockaddr*>(&address),
+                    sizeof(address))
+                == 0);
+            require(srt_listen(socket, 1) == 0);
+            require(srt_getsockstate(socket) == SRTS_LISTENING);
+        }
         int version = 0;
         int size = sizeof(version);
         require(srt_getsockflag(socket, SRTO_VERSION, &version, &size) == 0);

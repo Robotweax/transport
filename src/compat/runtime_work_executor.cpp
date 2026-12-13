@@ -21,6 +21,7 @@ struct RuntimeWorkExecutor::State {
     explicit State(Configuration requested)
         : configuration(requested)
         , entries(requested.queue_capacity)
+        , worker_exited(requested.worker_count, 0U)
     {
         workers.reserve(requested.worker_count);
     }
@@ -42,6 +43,9 @@ struct RuntimeWorkExecutor::State {
     Configuration configuration;
     std::vector<Task> entries;
     std::vector<std::thread> workers;
+    // Indexed like workers; set once a worker's count has been retired,
+    // either by its own exit path or by the stop() that joined it.
+    std::vector<unsigned char> worker_exited;
     mutable ::robotweax::srt::compat::lks::Mutex<> mutex;
     ::robotweax::srt::compat::lks::Mutex<> lifecycle_mutex;
     ::robotweax::srt::compat::lks::ConditionVariable ready;
@@ -80,7 +84,7 @@ bool RuntimeWorkExecutor::start() noexcept
     if (state == nullptr) {
         return false;
     }
-    std::lock_guard lifecycle_lock(state->lifecycle_mutex);
+    std::unique_lock lifecycle_lock(state->lifecycle_mutex);
     {
         std::lock_guard lock(state->mutex);
         if (state->start_attempted || state->stop_requested
@@ -103,11 +107,12 @@ bool RuntimeWorkExecutor::start() noexcept
                 state->workers.emplace_back([state, index] {
                     name_current_thread("rwx-worker-", index);
                     mark_runtime_cleanup_worker_thread();
-                    run(state);
+                    run(state, index);
                 });
             } catch (...) {
                 {
                     std::lock_guard lock(state->mutex);
+                    state->worker_exited[index] = 1U;
                     --state->active_workers;
                     if (state->active_workers == 0U) {
                         state->stopped.notify_all();
@@ -123,12 +128,10 @@ bool RuntimeWorkExecutor::start() noexcept
             state->accepting = false;
             state->stop_requested = true;
         }
-        state->ready.notify_all();
-        for (auto& worker : state->workers) {
-            if (worker.joinable()) {
-                worker.join();
-            }
-        }
+        // stop() acquires the lifecycle lock and reconciles every joined
+        // worker, including those that missed their normal exit path.
+        lifecycle_lock.unlock();
+        stop();
         return false;
     }
 }
@@ -250,14 +253,31 @@ void RuntimeWorkExecutor::stop() noexcept
     }
     state->ready.notify_all();
     const std::thread::id current = std::this_thread::get_id();
-    for (auto& worker : workers) {
+    for (std::size_t index = 0; index < workers.size(); ++index) {
+        auto& worker = workers[index];
         if (!worker.joinable()) {
             continue;
         }
         if (worker.get_id() == current) {
             worker.detach();
-        } else {
-            worker.join();
+            continue;
+        }
+        worker.join();
+        // The joined thread can no longer run. If it ended without reaching
+        // its exit path, as when ExitProcess terminates every other thread
+        // before DLL process detach, retire its count here: no one else will,
+        // and the wait below (and any overlapping stop()) depends on it.
+        bool last_worker = false;
+        {
+            std::lock_guard lock(state->mutex);
+            if (state->worker_exited[index] == 0U) {
+                state->worker_exited[index] = 1U;
+                --state->active_workers;
+                last_worker = state->active_workers == 0U;
+            }
+        }
+        if (last_worker) {
+            state->stopped.notify_all();
         }
     }
     if (current_executor_state == state.get()) {
@@ -315,7 +335,8 @@ RuntimeWorkExecutor::Snapshot RuntimeWorkExecutor::snapshot() const noexcept
     };
 }
 
-void RuntimeWorkExecutor::run(std::shared_ptr<State> state) noexcept
+void RuntimeWorkExecutor::run(
+    std::shared_ptr<State> state, std::size_t index) noexcept
 {
     struct CurrentWorkerScope {
         const void* previous;
@@ -340,6 +361,7 @@ void RuntimeWorkExecutor::run(std::shared_ptr<State> state) noexcept
             });
             if (state->size == 0U && state->coalesced_head == nullptr) {
                 if (state->stop_requested) {
+                    state->worker_exited[index] = 1U;
                     --state->active_workers;
                     const bool last_worker = state->active_workers == 0U;
                     lock.unlock();

@@ -6,6 +6,12 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Windows: `srt_cleanup()` no longer hangs during process exit, for example
+  when a static destructor calls it in a DLL that links the library
+  statically. `ExitProcess` ends the runtime work executor's threads before
+  DLL process detach, and 0.4.0 then waited forever for them to report their
+  exit. A Live listener hung at exit this way. A blocking caller was not
+  affected, because it never starts that executor.
 - Live: the TSBPD drift tracer discards a backlog window when both its full
   span and its latter half show compressed arrivals. A discarded window breaks
   the sequence of evidence for the next correction. After a receiver stall

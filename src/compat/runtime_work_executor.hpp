@@ -72,7 +72,7 @@ public:
 private:
     struct State;
 
-    static void run(std::shared_ptr<State> state) noexcept;
+    static void run(std::shared_ptr<State> state, std::size_t index) noexcept;
 
     std::shared_ptr<State> state_;
 };

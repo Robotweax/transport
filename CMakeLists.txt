@@ -1523,8 +1523,11 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         tests/late_cleanup_main.cpp tests/late_cleanup_probe.cpp)
     target_link_libraries(robotweax_srt_late_cleanup_tests PRIVATE RobotweaxSRT::srt)
     target_compile_features(robotweax_srt_late_cleanup_tests PRIVATE cxx_std_20)
+    if(WIN32)
+        target_link_libraries(robotweax_srt_late_cleanup_tests PRIVATE ws2_32)
+    endif()
     set(ROBOTWEAX_SRT_LATE_CLEANUP_MODES
-        socket startup-only retained epoll group restart explicit
+        socket listener startup-only retained epoll group restart explicit
         implicit-socket implicit-group implicit-epoll)
     foreach(mode IN LISTS ROBOTWEAX_SRT_LATE_CLEANUP_MODES)
         add_test(NAME robotweax_srt_late_cleanup_${mode}

@@ -1,12 +1,19 @@
 #include "compat/runtime_work_executor.hpp"
 #include "test.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <memory>
 #include <mutex>
 #include <thread>
+
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
+#endif
 
 using namespace robotweax::srt::compat;
 
@@ -63,6 +70,27 @@ void stop_from_work(void* context) noexcept
     }
     stop.changed.notify_all();
 }
+
+#if defined(_WIN32) || defined(__APPLE__)
+// Ends the calling worker thread without returning to the executor loop, the
+// way ExitProcess ends every other thread before DLL process detach: the
+// thread handle is signaled, but the worker exit path never runs. ExitThread
+// and Darwin's pthread_exit do not unwind through the noexcept frames.
+[[noreturn]] void end_worker_thread_without_epilogue(void* context) noexcept
+{
+    auto& gate = *static_cast<WorkGate*>(context);
+    {
+        std::lock_guard lock(gate.mutex);
+        gate.started = true;
+    }
+    gate.changed.notify_all();
+#if defined(_WIN32)
+    ExitThread(0);
+#else
+    pthread_exit(nullptr);
+#endif
+}
+#endif
 
 void release_work_gate(const std::shared_ptr<WorkGate>& gate)
 {
@@ -395,4 +423,69 @@ TEST(runtime_work_executor_overlapping_stops_preserve_accepted_coalesced_work)
     REQUIRE_EQ(final_snapshot.queued, 0U);
     REQUIRE_EQ(final_snapshot.coalesced_queued, 0U);
     REQUIRE_EQ(coalesced_counter->value, 1U);
+}
+
+TEST(runtime_work_executor_stop_returns_after_worker_ended_without_exit_path)
+{
+#if !defined(_WIN32) && !defined(__APPLE__)
+    SKIP_UNLESS(false,
+        "needs a thread exit that does not unwind (Windows ExitThread or "
+        "Darwin pthread_exit)");
+#else
+    auto executor = std::make_shared<RuntimeWorkExecutor>(
+        RuntimeWorkExecutor::Configuration {
+            .worker_count = 2U,
+            .queue_capacity = 2U,
+        });
+    REQUIRE(executor->start());
+
+    // One worker disappears mid-task; the other stays healthy and must still
+    // leave through its ordinary exit path.
+    const auto ended = std::make_shared<WorkGate>();
+    REQUIRE_EQ(executor->submit({
+                   .function = end_worker_thread_without_epilogue,
+                   .context = ended,
+               }),
+        RuntimeWorkExecutor::SubmitStatus::accepted);
+    {
+        std::unique_lock lock(ended->mutex);
+        REQUIRE(
+            ended->changed.wait_for(lock, std::chrono::seconds {5}, [&ended] {
+                return ended->started;
+            }));
+    }
+
+    struct StopResult {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool returned = false;
+    };
+    const auto result = std::make_shared<StopResult>();
+    std::thread stopper([executor, result] {
+        executor->stop();
+        {
+            std::lock_guard lock(result->mutex);
+            result->returned = true;
+        }
+        result->changed.notify_all();
+    });
+    bool returned = false;
+    {
+        std::unique_lock lock(result->mutex);
+        returned =
+            result->changed.wait_for(lock, std::chrono::seconds {5}, [&result] {
+                return result->returned;
+            });
+    }
+    if (!returned) {
+        // stop() is waiting for a worker that no longer exists. Leave the
+        // stopper (it owns its references) so the failure is reported.
+        stopper.detach();
+    }
+    REQUIRE(returned);
+    stopper.join();
+    REQUIRE(!executor->snapshot().accepting);
+    // A repeated stop after reconciliation must not wait either.
+    executor->stop();
+#endif
 }
