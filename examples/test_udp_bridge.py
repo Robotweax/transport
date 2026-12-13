@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from contextlib import ExitStack
 import errno
+import json
 import os
 from pathlib import Path
 import queue
@@ -13,6 +14,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -504,13 +506,210 @@ def run_rtp_bridge(demo: Path, ts_pkts: int, payload_size: int,
             close_peers(peers)
 
 
+def run_peer_auth_bridge(demo: Path, keygen: Path) -> None:
+    def gen_pair(root: Path, name: str, fmt: str = "raw") -> tuple[Path, Path, dict[str, str]]:
+        key_path = root / f"{name}.key"
+        pub_path = root / f"{name}.pub"
+        res = subprocess.run(
+            [str(keygen), "generate", "--format", fmt,
+             "--key-out", str(key_path), "--pub-out", str(pub_path), "--json"],
+            capture_output=True, text=True, timeout=15, check=True,
+        )
+        return key_path, pub_path, json.loads(res.stdout)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        sender_key, sender_pub, sender_meta = gen_pair(root, "sender", "raw")
+        recv_key, recv_pub, recv_meta = gen_pair(root, "receiver", "raw")
+        _, _, decoy_meta = gen_pair(root, "decoy", "raw")
+        # Hex private key + multi-pin trusted file with comments (2 pins on caller
+        # preserves hitless relay listener-key rollover).
+        sender_hex_key_out = json.loads(
+            subprocess.run(
+                [str(keygen), "generate", "--json"],
+                capture_output=True, text=True, timeout=15, check=True,
+            ).stdout
+        )
+        caller_multi_trusted = root / "caller_trusted.hex"
+        caller_multi_trusted.write_text(
+            "# Pinned listener keys (decoy + active)\n"
+            f"{decoy_meta['public_key']}\n\n"
+            f"{recv_meta['public_key']}  # active listener\n",
+            encoding="ascii",
+        )
+        listener_single_trusted = root / "listener_trusted.hex"
+        listener_single_trusted.write_text(
+            f"# Pinned caller key\n{sender_hex_key_out['public_key']}\n",
+            encoding="ascii",
+        )
+
+        # CLI validation rejections for --peer-auth flags.
+        for extra in (
+            ["--peer-auth", "invalid"],
+            ["--peer-auth-key-file", str(sender_key)],
+            ["--peer-auth", "hybrid-psk", "--peer-auth-key-file", str(sender_key),
+             "--peer-auth-trusted-file", str(recv_pub)],
+            ["--peer-auth", "passwordless", "--passphrase-env", "ROBOTWEAX_PA_SECRET",
+             "--peer-auth-key-file", str(sender_key),
+             "--peer-auth-trusted-file", str(recv_pub)],
+            ["--peer-auth", "hybrid-psk", "--passphrase-env", "ROBOTWEAX_PA_SECRET",
+             "--peer-auth-key-file", str(sender_key)],
+            ["--peer-auth", "hybrid-psk", "--passphrase-env", "ROBOTWEAX_PA_SECRET",
+             "--peer-auth-key-file", str(sender_key),
+             "--peer-auth-key-env", "ROBOTWEAX_PA_KEY",
+             "--peer-auth-trusted-file", str(recv_pub)],
+            ["--peer-auth", "passwordless", "--srt-mode", "rendezvous",
+             "--srt-local-port", "9001", "--peer-auth-key-file", str(sender_key),
+             "--peer-auth-trusted-file", str(recv_pub)],
+        ):
+            env = os.environ.copy()
+            env["ROBOTWEAX_PA_SECRET"] = "peer-auth-bridge-secret"
+            env["ROBOTWEAX_PA_KEY"] = sender_hex_key_out["private_key"]
+            rejected = subprocess.run(
+                [str(demo), "send", "--udp-port", str(free_port(set())),
+                 "--srt-port", "9000", *extra],
+                capture_output=True, text=True, timeout=5, env=env,
+            )
+            assert rejected.returncode == 1, (extra, rejected.stdout, rejected.stderr)
+
+        # A listener has no callback to narrow its pins on the accepted child.
+        rejected = subprocess.run(
+            [str(demo), "receive", "--udp-port", str(free_port(set())),
+             "--srt-mode", "listener", "--srt-port", str(free_port(set())),
+             "--peer-auth", "passwordless", "--peer-auth-key-file", str(sender_key),
+             "--peer-auth-trusted-file", str(caller_multi_trusted)],
+            capture_output=True, text=True, timeout=5,
+        )
+        assert rejected.returncode == 1, rejected.stderr
+        assert "passwordless listeners require exactly one trusted peer key" in rejected.stderr
+        assert "READY" not in rejected.stdout
+
+        def run_case(
+            mode: str,
+            *,
+            reverse: bool = False,
+            use_env_key_for_sender: bool = False,
+            wrong_passphrase: bool = False,
+            untrusted_peer: bool = False,
+        ) -> None:
+            env_sender = os.environ.copy()
+            env_recv = os.environ.copy()
+            secret_var = "ROBOTWEAX_BRIDGE_PA_SECRET"
+            key_var = "ROBOTWEAX_BRIDGE_PA_KEY"
+            env_sender[secret_var] = "bridge-peerauth-passphrase-1"
+            env_recv[secret_var] = (
+                "bridge-peerauth-passphrase-2"
+                if wrong_passphrase
+                else "bridge-peerauth-passphrase-1"
+            )
+            env_sender[key_var] = sender_hex_key_out["private_key"]
+
+            peers: list[Peer] = []
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sink, \
+                    socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as source, \
+                    ExitStack() as reservations:
+                sink.bind(("127.0.0.1", 0))
+                sink.settimeout(5)
+                output_port = int(sink.getsockname()[1])
+                input_res = reserve_port(reservations)
+                srt_res = reserve_port(reservations)
+                input_port = input_res.getsockname()[1]
+                srt_port = srt_res.getsockname()[1]
+
+                common = [
+                    "--srt-host", "127.0.0.1", "--srt-port", str(srt_port),
+                    "--latency-ms", "40", "--stats-interval-ms", "200",
+                    "--input-idle-ms", "400", "--connect-timeout-ms", "3000",
+                    "--peer-auth", mode,
+                ]
+                if mode == "hybrid-psk":
+                    common += ["--passphrase-env", secret_var]
+
+                if use_env_key_for_sender:
+                    sender_cred = [
+                        "--peer-auth-key-env", key_var,
+                        "--peer-auth-trusted-file", str(caller_multi_trusted),
+                    ]
+                    sender_pub_hex = sender_hex_key_out["public_key"]
+                    recv_trusted = root / "decoy.pub" if untrusted_peer else listener_single_trusted
+                else:
+                    sender_cred = [
+                        "--peer-auth-key-file", str(sender_key),
+                        "--peer-auth-trusted-file", str(recv_pub),
+                    ]
+                    sender_pub_hex = sender_meta["public_key"]
+                    recv_trusted = root / "decoy.pub" if untrusted_peer else sender_pub
+                recv_cred = [
+                    "--peer-auth-key-file", str(recv_key),
+                    "--peer-auth-trusted-file", str(recv_trusted),
+                ]
+
+                sender_cmd = [
+                    str(demo), "send", "--udp-port", str(input_port),
+                    "--srt-mode", "listener" if reverse else "caller",
+                    *common, *sender_cred,
+                ]
+                recv_cmd = [
+                    str(demo), "receive", "--udp-port", str(output_port),
+                    "--srt-mode", "caller" if reverse else "listener",
+                    *common, *recv_cred,
+                ]
+                try:
+                    input_res.close()
+                    if reverse:
+                        srt_res.close()
+                    sender = Peer(sender_cmd, env_sender)
+                    peers.append(sender)
+                    sender.wait_for("INPUT RESERVED")
+                    sender.wait_for("READY" if reverse else "CONNECTING")
+                    if not reverse:
+                        srt_res.close()
+                    receiver = Peer(recv_cmd, env_recv)
+                    peers.append(receiver)
+                    if wrong_passphrase or untrusted_peer:
+                        if not reverse:
+                            receiver.wait_for("READY")
+                        caller = receiver if reverse else sender
+                        if caller.process.wait(timeout=8) == 0:
+                            raise AssertionError("unauthenticated peer-auth peer was not rejected")
+                        return
+                    s_conn = sender.wait_for("CONNECTED")
+                    r_conn = receiver.wait_for("CONNECTED")
+                    assert f"peer_auth={mode}" in s_conn.split(), s_conn
+                    assert f"peer_auth={mode}" in r_conn.split(), r_conn
+                    assert f"peer_key={recv_meta['public_key']}" in s_conn.split(), s_conn
+                    assert f"peer_key={sender_pub_hex}" in r_conn.split(), r_conn
+                    for index in range(12):
+                        pkt = (b"\x47" + bytes([index]) * 187) * 7
+                        source.sendto(pkt, ("127.0.0.1", input_port))
+                        actual = sink.recv(65536)
+                        if actual != pkt:
+                            raise AssertionError(f"peer-auth payload mismatch at {index}")
+                finally:
+                    close_peers(peers)
+
+        run_case("hybrid-psk", reverse=False)
+        run_case("hybrid-psk", reverse=True)
+        run_case("passwordless", reverse=False, use_env_key_for_sender=True)
+        run_case("hybrid-psk", reverse=False, wrong_passphrase=True)
+        run_case("passwordless", reverse=False, use_env_key_for_sender=True, untrusted_peer=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--demo", type=Path, required=True)
+    parser.add_argument("--keygen", type=Path)
     parser.add_argument("--arq-first-only", action="store_true")
     parser.add_argument("--rtp-only", action="store_true")
+    parser.add_argument("--peer-auth-only", action="store_true")
     args = parser.parse_args()
     demo = args.demo.resolve()
+    if args.peer_auth_only:
+        if args.keygen is None:
+            raise SystemExit("--peer-auth-only requires --keygen")
+        run_peer_auth_bridge(demo, args.keygen.resolve())
+        print("PASS peer-auth bridge: hybrid-psk, passwordless, multi-pin hex, key-env, wrong passphrase & untrusted key rejection")
+        return
     if args.rtp_only:
         run_rtp_bridge(demo, ts_pkts=7, payload_size=1328, dont_fragment=True)
         run_rtp_bridge(demo, ts_pkts=6, payload_size=1140, dont_fragment=False)

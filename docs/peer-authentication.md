@@ -1306,3 +1306,33 @@ For another Robotweax build supporting SESSIONAUTH, also pass
 installed library. Compare `peer_authentication_wire` stdout byte-for-byte,
 or check it against `tests/peer_authentication_peer/legacy-wire.sha256`.
 The recorded digest comes from the pre-feature main snapshot above.
+
+## P-256 key generation and key-ID helper
+
+When built with `ROBOTWEAX_SRT_BUILD_TOOLS=ON` and
+`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON` (on OpenSSL or Windows BCrypt),
+the `robotweax_srt_peer_auth_keygen` CLI helper generates P-256 key pairs,
+derives public keys, and computes `SHA-256(public_key)` key identifiers
+(`SRTO_ROBOTWEAX_PEERAUTH_OFFERED`):
+
+```sh
+# Generate 32-byte raw private key (mode 0600 on POSIX) and 64-byte public key.
+# Private key bytes are omitted from stdout when --key-out is supplied.
+./build-peerauth/robotweax_srt_peer_auth_keygen generate \
+  --key-out caller.key --pub-out caller.pub --json
+
+# Derive public key and 32-byte SHA-256 key_id from an existing key file or env var:
+./build-peerauth/robotweax_srt_peer_auth_keygen derive \
+  --key-file caller.key --json
+
+# Validate a 64-byte raw or 128-hex P-256 public key and compute its key_id:
+./build-peerauth/robotweax_srt_peer_auth_keygen key-id \
+  --pub-file caller.pub --json
+```
+
+Pass `--format hex` with `--key-out`/`--pub-out` to write lowercase hex files
+instead of raw bytes, and `--force` to overwrite an existing output file.
+The public output must be a different file from the private input or output,
+even with `--force`.
+These files work directly with `robotweax_srt_udp_bridge --peer-auth`; see
+[UDP/SRT bridge](udp-srt-bridge.md#optional-experimental-p-256-peer-authentication).
