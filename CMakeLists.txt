@@ -2051,6 +2051,19 @@ if(ROBOTWEAX_SRT_BUILD_BENCHMARKS)
     target_compile_features(robotweax_srt_fec_benchmark
         PRIVATE cxx_std_20)
 
+    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
+        add_executable(robotweax_srt_peer_auth_p256_benchmark
+            benchmarks/peer_auth_p256_benchmark.cpp)
+        target_link_libraries(robotweax_srt_peer_auth_p256_benchmark
+            PRIVATE RobotweaxSRT::srt)
+        target_include_directories(robotweax_srt_peer_auth_p256_benchmark
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_compile_definitions(robotweax_srt_peer_auth_p256_benchmark
+            PRIVATE ROBOTWEAX_SRT_EXPECT_CRYPTO_BACKEND=${ROBOTWEAX_SRT_CRYPTO_BACKEND_ID})
+        target_compile_features(robotweax_srt_peer_auth_p256_benchmark
+            PRIVATE cxx_std_20)
+    endif()
+
     add_executable(robotweax_srt_scalability_peer
         benchmarks/scalability_peer.cpp)
     target_link_libraries(robotweax_srt_scalability_peer

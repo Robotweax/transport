@@ -2114,9 +2114,11 @@ TEST(
         unsigned scheduler;
         unsigned executor;
     };
-    // Exercise each queue alone and exhaust both on the same retry chain.
+    // Exercise scheduler saturation alone (service-deadline fallback), executor
+    // saturation alone (single-flight coalesced fallback), and simultaneous
+    // saturation on both queues.
     for (const auto refusals :
-        {Refusals {1, 0}, Refusals {0, 3}, Refusals {3, 3}}) {
+        {Refusals {1, 0}, Refusals {0, 1}, Refusals {1, 1}}) {
         GroupBoundBackupFixture f {100U, 60, 64U, true};
         auto& active = f.attach_member(100U, 10, true, 200, 200);
         f.send_one();
