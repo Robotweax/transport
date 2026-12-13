@@ -2666,12 +2666,17 @@ jobs:
             -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON \
             -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON \
             -DROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES=ON \
-            -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF \
-            -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
-            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
+            -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
+            -DROBOTWEAX_SRT_BUILD_TOOLS=ON \
+            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=ON
           cmake --build build-experimental \
             --parallel ${{ runner.os == 'macOS' && '3' || '4' }} \
             --target robotweax_srt_tests \
+            robotweax_srt_peer_auth_p256_benchmark \
+            robotweax_srt_peer_auth_keygen \
+            robotweax_srt_multicast \
+            robotweax_srt_multicast_test \
+            robotweax_srt_udp_bridge \
             robotweax_srt_ag1_configuration_tests \
             robotweax_srt_ag1_profile_tests \
             robotweax_srt_ag1_privacy_tests \
@@ -2685,6 +2690,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/experimental-evidence"
+          ./build-experimental/robotweax_srt_peer_auth_p256_benchmark --iterations 200
           ctest --test-dir build-experimental -C Release \
             --no-tests=error --output-on-failure \
             -R "acp1|peer_auth|parallel_listener_setup"
@@ -3083,16 +3089,17 @@ jobs:
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
             -DROBOTWEAX_SRT_BUILD_TESTS=ON \
-            -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
-            -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF \
-            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
+            -DROBOTWEAX_SRT_BUILD_TOOLS=ON \
+            -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
+            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=ON
           cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt
           cmake --install bcrypt-peerauth --config Release --prefix bcrypt-peerauth-stage
           if grep -a -q "minimum_refresh_rate_override" bcrypt-peerauth-stage/lib/*.lib; then
             echo "Installed bcrypt-peerauth static archive leaked test-only refresh floor override" >&2
             exit 1
           fi
-          cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt_tests
+          cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt_tests robotweax_srt_peer_auth_p256_benchmark robotweax_srt_peer_auth_keygen robotweax_srt_udp_bridge
+          ./bcrypt-peerauth/Release/robotweax_srt_peer_auth_p256_benchmark.exe --iterations 200
           ctest --test-dir bcrypt-peerauth -C Release --no-tests=error --output-on-failure \
             -R "^robotweax_srt_(peer_auth_|acp1_|parallel_listener_setup_)"
       - name: Static x64 BCrypt, differential comparison, and installed consumer

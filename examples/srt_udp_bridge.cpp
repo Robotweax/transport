@@ -6,18 +6,21 @@
 #include "demo_fec.hpp"
 
 #include <array>
+#include <cctype>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #if !defined(_WIN32)
 #include <arpa/inet.h>
@@ -153,6 +156,8 @@ private:
     SYSSOCKET value_;
 };
 
+enum class PeerAuthMode { off, hybrid_psk, passwordless };
+
 struct Configuration {
     bool sender = false;
     bool listener = false;
@@ -177,6 +182,10 @@ struct Configuration {
     int stats_interval_ms = 1000;
     int input_idle_ms = 2000;
     std::string passphrase_env;
+    PeerAuthMode peer_auth = PeerAuthMode::off;
+    std::string peer_auth_key_file;
+    std::string peer_auth_key_env;
+    std::string peer_auth_trusted_file;
     std::string stream_id;
     std::string packet_filter;
 };
@@ -219,6 +228,19 @@ void usage()
            "(default 2000)\n"
         << "  --passphrase-env VAR AES-CTR, 256-bit key; read passphrase from "
            "VAR\n"
+        << "  --peer-auth MODE     Experimental P-256 peer auth (AES-GCM + "
+           "ACP1):\n"
+        << "                       hybrid-psk (requires --passphrase-env) or "
+           "passwordless\n"
+        << "  --peer-auth-key-file PATH  Local P-256 private key (32 B raw or "
+           "64 hex)\n"
+        << "  --peer-auth-key-env VAR    Read local P-256 private key hex from "
+           "VAR\n"
+        << "  --peer-auth-trusted-file PATH  1..16 pinned peer P-256 public "
+           "keys\n"
+        << "                       (64*N raw bytes or 128-hex lines)\n"
+        << "                       Passwordless listeners require exactly one "
+           "pin.\n"
         << srt_demo::arq_first_help
         << "  --packet-filter CONFIG  Request/configure a FEC filter\n"
         << "  --payload-format FMT ts|rtp (default ts; rtp enables RFC 2250 "
@@ -332,6 +354,33 @@ void usage()
                     "--passphrase-env requires a variable name");
             }
             c.passphrase_env = value;
+        } else if (option == "--peer-auth") {
+            if (value == "hybrid-psk") {
+                c.peer_auth = PeerAuthMode::hybrid_psk;
+            } else if (value == "passwordless") {
+                c.peer_auth = PeerAuthMode::passwordless;
+            } else {
+                throw std::runtime_error(
+                    "--peer-auth must be hybrid-psk or passwordless");
+            }
+        } else if (option == "--peer-auth-key-file") {
+            if (value.empty()) {
+                throw std::runtime_error(
+                    "--peer-auth-key-file requires a path");
+            }
+            c.peer_auth_key_file = value;
+        } else if (option == "--peer-auth-key-env") {
+            if (value.empty()) {
+                throw std::runtime_error(
+                    "--peer-auth-key-env requires a variable name");
+            }
+            c.peer_auth_key_env = value;
+        } else if (option == "--peer-auth-trusted-file") {
+            if (value.empty()) {
+                throw std::runtime_error(
+                    "--peer-auth-trusted-file requires a path");
+            }
+            c.peer_auth_trusted_file = value;
         } else if (option == "--stream-id") {
             c.stream_id = value;
         } else if (option == "--packet-filter") {
@@ -397,6 +446,39 @@ void usage()
     if (c.srt_bind_host.empty()) {
         c.srt_bind_host = "0.0.0.0";
     }
+    const bool any_peer_auth_cred = !c.peer_auth_key_file.empty()
+        || !c.peer_auth_key_env.empty() || !c.peer_auth_trusted_file.empty();
+    if (c.peer_auth == PeerAuthMode::off) {
+        if (any_peer_auth_cred) {
+            throw std::runtime_error(
+                "--peer-auth-key-file, --peer-auth-key-env and "
+                "--peer-auth-trusted-file require --peer-auth");
+        }
+    } else {
+        if (c.rendezvous) {
+            throw std::runtime_error(
+                "--peer-auth is unsupported in rendezvous mode");
+        }
+        if (c.peer_auth_key_file.empty() == c.peer_auth_key_env.empty()) {
+            throw std::runtime_error(
+                "--peer-auth requires exactly one of --peer-auth-key-file or "
+                "--peer-auth-key-env");
+        }
+        if (c.peer_auth_trusted_file.empty()) {
+            throw std::runtime_error(
+                "--peer-auth requires --peer-auth-trusted-file");
+        }
+        if (c.peer_auth == PeerAuthMode::hybrid_psk
+            && c.passphrase_env.empty()) {
+            throw std::runtime_error(
+                "--peer-auth hybrid-psk requires --passphrase-env");
+        }
+        if (c.peer_auth == PeerAuthMode::passwordless
+            && !c.passphrase_env.empty()) {
+            throw std::runtime_error(
+                "--peer-auth passwordless forbids --passphrase-env");
+        }
+    }
     return c;
 }
 
@@ -425,6 +507,200 @@ void option(SRTSOCKET socket, SRT_SOCKOPT name, const T& value)
         srt_error("srt_setsockflag");
     }
 }
+
+[[nodiscard]] std::string to_hex_lower(
+    const unsigned char* bytes, std::size_t size)
+{
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string out;
+    out.resize(size * 2U);
+    for (std::size_t i = 0; i < size; ++i) {
+        out[i * 2U] = digits[(bytes[i] >> 4U) & 0x0fU];
+        out[i * 2U + 1U] = digits[bytes[i] & 0x0fU];
+    }
+    return out;
+}
+
+#ifdef ENABLE_AEAD_API_PREVIEW
+void wipe_memory(void* data, std::size_t size) noexcept
+{
+    auto* bytes = static_cast<volatile unsigned char*>(data);
+    for (std::size_t i = 0; i < size; ++i) {
+        bytes[i] = 0U;
+    }
+}
+
+[[nodiscard]] std::optional<unsigned char> parse_hex_nibble(char ch) noexcept
+{
+    if (ch >= '0' && ch <= '9') {
+        return static_cast<unsigned char>(ch - '0');
+    }
+    if (ch >= 'a' && ch <= 'f') {
+        return static_cast<unsigned char>(10 + (ch - 'a'));
+    }
+    if (ch >= 'A' && ch <= 'F') {
+        return static_cast<unsigned char>(10 + (ch - 'A'));
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] std::string_view trim_ascii_whitespace(
+    std::string_view text) noexcept
+{
+    while (!text.empty()
+        && std::isspace(static_cast<unsigned char>(text.front())) != 0) {
+        text.remove_prefix(1U);
+    }
+    while (!text.empty()
+        && std::isspace(static_cast<unsigned char>(text.back())) != 0) {
+        text.remove_suffix(1U);
+    }
+    return text;
+}
+
+[[nodiscard]] bool decode_hex_bytes(
+    std::string_view text, unsigned char* out, std::size_t out_size) noexcept
+{
+    const std::string_view trimmed = trim_ascii_whitespace(text);
+    if (trimmed.size() != out_size * 2U) {
+        return false;
+    }
+    for (std::size_t i = 0; i < out_size; ++i) {
+        const auto hi = parse_hex_nibble(trimmed[i * 2U]);
+        const auto lo = parse_hex_nibble(trimmed[i * 2U + 1U]);
+        if (!hi || !lo) {
+            wipe_memory(out, out_size);
+            return false;
+        }
+        out[i] = static_cast<unsigned char>(((*hi) << 4U) | (*lo));
+    }
+    return true;
+}
+
+[[nodiscard]] std::vector<unsigned char> read_credential_file(
+    const std::string& path, std::size_t max_bytes, const char* label)
+{
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        throw std::runtime_error(
+            std::string {"cannot open "} + label + " file: " + path);
+    }
+    std::vector<unsigned char> data;
+    std::array<char, 512> chunk {};
+    while (input.good()) {
+        input.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        const auto got = static_cast<std::size_t>(input.gcount());
+        if (data.size() + got > max_bytes) {
+            wipe_memory(data.data(), data.size());
+            throw std::runtime_error(
+                std::string {label} + " file exceeds maximum expected size");
+        }
+        for (std::size_t i = 0; i < got; ++i) {
+            data.push_back(static_cast<unsigned char>(chunk[i]));
+        }
+    }
+    if (input.bad()) {
+        wipe_memory(data.data(), data.size());
+        throw std::runtime_error(
+            std::string {"failed reading "} + label + " file: " + path);
+    }
+    return data;
+}
+
+void load_peer_auth_private_key(
+    const Configuration& c, std::array<unsigned char, 32>& key_out)
+{
+    if (!c.peer_auth_key_file.empty()) {
+        std::vector<unsigned char> raw =
+            read_credential_file(c.peer_auth_key_file, 256U, "peer-auth key");
+        struct EraseVec {
+            std::vector<unsigned char>& v;
+            ~EraseVec()
+            {
+                if (!v.empty()) {
+                    wipe_memory(v.data(), v.size());
+                }
+            }
+        } guard {raw};
+        if (raw.size() == key_out.size()) {
+            for (std::size_t i = 0; i < key_out.size(); ++i) {
+                key_out[i] = raw[i];
+            }
+            return;
+        }
+        const std::string_view text {
+            reinterpret_cast<const char*>(raw.data()), raw.size()};
+        if (!decode_hex_bytes(text, key_out.data(), key_out.size())) {
+            throw std::runtime_error(
+                "invalid peer-auth private key file (expected 32 raw bytes or "
+                "64 hex characters)");
+        }
+        return;
+    }
+
+    const char* raw_env = std::getenv(c.peer_auth_key_env.c_str());
+    if (raw_env == nullptr
+        || !decode_hex_bytes(
+            std::string_view {raw_env}, key_out.data(), key_out.size())) {
+        throw std::runtime_error(
+            "peer-auth key environment variable must contain 64 hex "
+            "characters");
+    }
+}
+
+[[nodiscard]] std::vector<unsigned char> load_peer_auth_trusted_keys(
+    const std::string& path)
+{
+    const std::vector<unsigned char> raw =
+        read_credential_file(path, 8192U, "peer-auth trusted keys");
+    if (raw.empty()) {
+        throw std::runtime_error("peer-auth trusted keys file is empty");
+    }
+
+    // Check hex-line format first (1..16 lines of 128 hex chars, ignoring
+    // empty lines and # comments). Fall back to concatenated 64-byte raw keys.
+    std::vector<unsigned char> decoded_hex;
+    bool valid_hex_file = true;
+    const std::string_view all_text {
+        reinterpret_cast<const char*>(raw.data()), raw.size()};
+    std::size_t pos = 0U;
+    while (pos < all_text.size()) {
+        const std::size_t end = all_text.find('\n', pos);
+        std::string_view line = end == std::string_view::npos
+            ? all_text.substr(pos)
+            : all_text.substr(pos, end - pos);
+        pos = end == std::string_view::npos ? all_text.size() : end + 1U;
+        const std::size_t hash = line.find('#');
+        if (hash != std::string_view::npos) {
+            line = line.substr(0U, hash);
+        }
+        line = trim_ascii_whitespace(line);
+        if (line.empty()) {
+            continue;
+        }
+        std::array<unsigned char, 64> key {};
+        if (!decode_hex_bytes(line, key.data(), key.size())) {
+            valid_hex_file = false;
+            break;
+        }
+        decoded_hex.insert(decoded_hex.end(), key.begin(), key.end());
+    }
+    if (valid_hex_file && !decoded_hex.empty()) {
+        if (decoded_hex.size() > 16U * 64U) {
+            throw std::runtime_error(
+                "peer-auth trusted keys file may contain at most 16 keys");
+        }
+        return decoded_hex;
+    }
+
+    if (raw.size() % 64U == 0U && raw.size() <= 16U * 64U) {
+        return raw;
+    }
+    throw std::runtime_error(
+        "invalid peer-auth trusted keys file (expected 1..16 64-byte raw keys "
+        "or 128-hex lines)");
+}
+#endif
 
 void configure(SRTSOCKET socket, const Configuration& c)
 {
@@ -475,10 +751,58 @@ void configure(SRTSOCKET socket, const Configuration& c)
         }
         option(socket, SRTO_PBKEYLEN, 32);
     }
-#ifdef ENABLE_AEAD_API_PREVIEW
-    // This demo selects CTR explicitly even in an extension-enabled build.
-    option(socket, SRTO_CRYPTOMODE, 1);
+    if (c.peer_auth != PeerAuthMode::off) {
+#ifndef ENABLE_AEAD_API_PREVIEW
+        throw std::runtime_error(
+            "--peer-auth requires an AES-GCM (ENABLE_AEAD_API_PREVIEW) and "
+            "experimental PEERAUTH build");
+#else
+        option(socket, SRTO_ENFORCEDENCRYPTION, true);
+        option(socket, SRTO_CRYPTOMODE, std::int32_t {2});
+        option(socket, SRTO_PBKEYLEN, std::int32_t {32});
+        if (c.peer_auth == PeerAuthMode::hybrid_psk) {
+            option(socket, SRTO_ROBOTWEAX_SESSIONAUTH, true);
+        }
+        option(socket, SRTO_ROBOTWEAX_PEERAUTH_POLICY,
+            std::int32_t {ROBOTWEAX_SRT_EXTENSION_REQUIRED});
+        const std::int32_t mode = c.peer_auth == PeerAuthMode::hybrid_psk
+            ? std::int32_t {ROBOTWEAX_SRT_PEERAUTH_MODE_HYBRID_PSK}
+            : std::int32_t {ROBOTWEAX_SRT_PEERAUTH_MODE_PASSWORDLESS};
+        option(socket, SRTO_ROBOTWEAX_PEERAUTH_MODE, mode);
+        std::array<unsigned char, 32> private_key {};
+        struct EraseKey {
+            std::array<unsigned char, 32>& k;
+            ~EraseKey()
+            {
+                wipe_memory(k.data(), k.size());
+            }
+        } key_guard {private_key};
+        load_peer_auth_private_key(c, private_key);
+        if (srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_KEY,
+                private_key.data(), static_cast<int>(private_key.size()))
+            == SRT_ERROR) {
+            // Never include private key bytes in diagnostics.
+            throw std::runtime_error("cannot configure peer-auth private key");
+        }
+        const std::vector<unsigned char> trusted =
+            load_peer_auth_trusted_keys(c.peer_auth_trusted_file);
+        if (c.listener && c.peer_auth == PeerAuthMode::passwordless
+            && trusted.size() != 64U) {
+            throw std::runtime_error(
+                "passwordless listeners require exactly one trusted peer key");
+        }
+        if (srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_TRUSTED,
+                trusted.data(), static_cast<int>(trusted.size()))
+            == SRT_ERROR) {
+            srt_error("peer-auth trusted keys");
+        }
 #endif
+    } else {
+#ifdef ENABLE_AEAD_API_PREVIEW
+        // This demo selects CTR explicitly even in an extension-enabled build.
+        option(socket, SRTO_CRYPTOMODE, 1);
+#endif
+    }
 }
 
 [[nodiscard]] SRTSOCKET accept_connection(SRTSOCKET listener)
@@ -686,6 +1010,20 @@ void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
     std::cout << "CONNECTED direction=" << (sender ? "UDP->SRT" : "SRT->UDP")
               << " generation=" << history.generation
               << " arq_first=" << (c.arq_first ? "on" : "off");
+    if (c.peer_auth != PeerAuthMode::off) {
+        std::cout << " peer_auth="
+                  << (c.peer_auth == PeerAuthMode::hybrid_psk ? "hybrid-psk"
+                                                              : "passwordless");
+        std::array<unsigned char, 64> peer_key {};
+        int peer_key_size = static_cast<int>(peer_key.size());
+        if (srt_getsockflag(srt, SRTO_ROBOTWEAX_PEERAUTH_PEER, peer_key.data(),
+                &peer_key_size)
+                == 0
+            && peer_key_size == static_cast<int>(peer_key.size())) {
+            std::cout << " peer_key="
+                      << to_hex_lower(peer_key.data(), peer_key.size());
+        }
+    }
     if (history.disconnected) {
         std::cout << " recovery_ms="
                   << std::chrono::duration_cast<std::chrono::milliseconds>(

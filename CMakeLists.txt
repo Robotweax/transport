@@ -1819,6 +1819,19 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
                 --demo $<TARGET_FILE:robotweax_srt_udp_bridge> --arq-first-only)
         set_tests_properties(robotweax_srt_udp_bridge_arqfirst
             PROPERTIES TIMEOUT 30 LABELS "example;integration")
+        if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH
+                AND ROBOTWEAX_SRT_BUILD_TOOLS
+                AND NOT ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
+            add_test(NAME robotweax_srt_peer_auth_udp_bridge_tests
+                COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_udp_bridge.py
+                    --demo $<TARGET_FILE:robotweax_srt_udp_bridge>
+                    --keygen $<TARGET_FILE:robotweax_srt_peer_auth_keygen>
+                    --peer-auth-only)
+            set_tests_properties(robotweax_srt_peer_auth_udp_bridge_tests
+                PROPERTIES TIMEOUT 60
+                LABELS "example;integration;encryption;experimental;peerauth")
+        endif()
         foreach(message_demo_scenario IN ITEMS
                 caller-listener
                 rendezvous)
@@ -2054,6 +2067,19 @@ if(ROBOTWEAX_SRT_BUILD_BENCHMARKS)
     target_compile_features(robotweax_srt_fec_benchmark
         PRIVATE cxx_std_20)
 
+    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
+        add_executable(robotweax_srt_peer_auth_p256_benchmark
+            benchmarks/peer_auth_p256_benchmark.cpp)
+        target_link_libraries(robotweax_srt_peer_auth_p256_benchmark
+            PRIVATE RobotweaxSRT::srt)
+        target_include_directories(robotweax_srt_peer_auth_p256_benchmark
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_compile_definitions(robotweax_srt_peer_auth_p256_benchmark
+            PRIVATE ROBOTWEAX_SRT_EXPECT_CRYPTO_BACKEND=${ROBOTWEAX_SRT_CRYPTO_BACKEND_ID})
+        target_compile_features(robotweax_srt_peer_auth_p256_benchmark
+            PRIVATE cxx_std_20)
+    endif()
+
     add_executable(robotweax_srt_scalability_peer
         benchmarks/scalability_peer.cpp)
     target_link_libraries(robotweax_srt_scalability_peer
@@ -2173,6 +2199,27 @@ if(ROBOTWEAX_SRT_BUILD_TOOLS)
     target_link_libraries(
         robotweax_srt_group_peer PRIVATE RobotweaxSRT::srt)
     target_compile_features(robotweax_srt_group_peer PRIVATE cxx_std_17)
+
+    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
+        add_executable(robotweax_srt_peer_auth_keygen tools/peerauth_keygen.cpp)
+        target_link_libraries(
+            robotweax_srt_peer_auth_keygen PRIVATE RobotweaxSRT::srt)
+        target_compile_features(
+            robotweax_srt_peer_auth_keygen PRIVATE cxx_std_20)
+        set_target_properties(robotweax_srt_peer_auth_keygen PROPERTIES
+            CXX_EXTENSIONS OFF)
+        if(ROBOTWEAX_SRT_BUILD_TESTS
+                AND Python3_Interpreter_FOUND
+                AND NOT ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
+            add_test(NAME robotweax_srt_peer_auth_keygen_tests
+                COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_peerauth_keygen.py
+                    --binary $<TARGET_FILE:robotweax_srt_peer_auth_keygen>)
+            set_tests_properties(robotweax_srt_peer_auth_keygen_tests
+                PROPERTIES TIMEOUT 30
+                LABELS "encryption;experimental;peerauth;tool")
+        endif()
+    endif()
 
     if(ROBOTWEAX_SRT_BUILD_TESTS AND Python3_Interpreter_FOUND AND UNIX)
         add_test(NAME robotweax_srt_group_peer_version_syntax
