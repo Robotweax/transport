@@ -1786,15 +1786,23 @@ TEST(m2_gate1_backup_stale_callback_idle_freshness_and_keepalive_recovery)
         rev_before = f.record->send_authority_revision;
     }
 
-    // Both paths cleanly ACK immediately (t ~ 0 ms) and drain.
-    f.ack(active, 105U);
-    f.ack(probe, 105U);
-    REQUIRE(probe.runtime->response_health().send_buffer_empty);
+    // Hold send_mutex while delivering the immediate ACKs and across the 90 ms
+    // stability timeout so the scheduled probe-deadline callback is delayed
+    // into the stale window (now - last_authenticated_peer_control > 90 ms)
+    // instead of racing the small gap between probe_since and f.ack(probe).
+    {
+        std::unique_lock delay_callback(f.record->send_mutex);
+        f.ack(active, 105U);
+        f.ack(probe, 105U);
+        REQUIRE(probe.runtime->response_health().send_buffer_empty);
+        std::this_thread::sleep_for(std::chrono::milliseconds {120});
+    }
 
-    // Stay silent past 90 ms stability timeout + slack (~150 ms).
-    // Empty buffer alone MUST NOT allow promotion because last_authenticated_peer_control
-    // is > 90 ms old.
-    std::this_thread::sleep_for(std::chrono::milliseconds {150});
+    // Run a synchronous recheck and allow any re-armed background callback to
+    // execute while the probe is idle and stale. Empty buffer alone MUST NOT
+    // allow promotion because last_authenticated_peer_control is > 90 ms old.
+    recheck_backup(f.record);
+    std::this_thread::sleep_for(std::chrono::milliseconds {30});
     {
         std::lock_guard lock(f.record->mutex);
         REQUIRE_EQ(f.record->active_send_member, active.socket);

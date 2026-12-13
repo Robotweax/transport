@@ -5409,14 +5409,20 @@ TEST(compat_backup_group_sole_later_joiner_reports_abandoned_prefix)
         attach_group_runtime(f.group, srt_create_socket(), 1002U, 10, &f.clock);
     REQUIRE_EQ(srt_close(f.first), 0);
     REQUIRE_EQ(srt_send(f.group, "c", 1), 1);
-    deliver_lite_ack(later, SequenceNumber {1003U});
-    // The later member's ACK confirms its own message, but cannot move the
-    // cold-join ISN past the retained prefix before it is abandoned.
-    REQUIRE_EQ(f.describe().initial_sequence, 1000U);
     {
-        std::lock_guard lock(f.record->mutex);
-        REQUIRE_EQ(f.record->replay_acknowledged_sequence, 1000U);
-        REQUIRE_EQ(f.record->statistics.total.sender_loss.packets, 0U);
+        // Hold send_mutex while checking the pre-abandonment state so the
+        // background Backup join recheck scheduled by srt_close(f.first)
+        // cannot run sole-survivor abandonment before these assertions.
+        std::lock_guard send_lock(f.record->send_mutex);
+        deliver_lite_ack(later, SequenceNumber {1003U});
+        // The later member's ACK confirms its own message, but cannot move the
+        // cold-join ISN past the retained prefix before it is abandoned.
+        REQUIRE_EQ(f.describe().initial_sequence, 1000U);
+        {
+            std::lock_guard lock(f.record->mutex);
+            REQUIRE_EQ(f.record->replay_acknowledged_sequence, 1000U);
+            REQUIRE_EQ(f.record->statistics.total.sender_loss.packets, 0U);
+        }
     }
 
     REQUIRE_EQ(srt_send(f.group, "d", 1), 1);
