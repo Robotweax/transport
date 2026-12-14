@@ -1100,19 +1100,91 @@ int GroupRegistry::get_io_option(
         return SRT_ERROR;
 #endif
     }
-    if (option == SRTO_ROBOTWEAX_PEERAUTH_PEER) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-        std::array<std::byte, 64> peer_key {};
-        bool known = false;
+    if (option == SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS) {
+        ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1 status {};
         {
             std::lock_guard lock(record->mutex);
             if (record->closed) {
                 set_last_error(SRT_EINVSOCK);
                 return SRT_ERROR;
             }
-            known = record->peer_auth_peer_known && record->opened;
-            if (known)
-                peer_key = record->peer_auth_peer;
+            if (record->type != SRT_GTYPE_BACKUP) {
+                set_last_error(SRT_EINVOP);
+                return SRT_ERROR;
+            }
+            if (*value_size < static_cast<int>(sizeof(status))) {
+                set_last_error(SRT_EINVPARAM);
+                return SRT_ERROR;
+            }
+            status.struct_size = static_cast<std::uint32_t>(sizeof(status));
+            status.abi_version = ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_VERSION;
+            status.zero_loss_failover_covered =
+                record->backup_zero_loss_failover_covered() ? 1U : 0U;
+            status.last_discard_reason = record->last_discard_reason;
+            status.replay_confirmed_position =
+                record->replay_confirmed_position;
+            status.replay_abandoned_position =
+                record->replay_abandoned_position;
+            status.replay_copies_discarded_packets =
+                record->replay_copies_discarded_packets;
+            status.replay_copies_discarded_ranges =
+                record->replay_copies_discarded_ranges;
+            status.last_discarded_range_start =
+                record->last_discarded_range_start;
+            status.last_discarded_range_end = record->last_discarded_range_end;
+        }
+        std::memcpy(value, &status, sizeof(status));
+        *value_size = static_cast<int>(sizeof(status));
+        return 0;
+    }
+    if (option == SRTO_ROBOTWEAX_PEERAUTH_PEER) {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        std::array<std::byte, 64> peer_key {};
+        bool known = false;
+        bool is_listener_mirror = false;
+        std::vector<SRTSOCKET> handles;
+        {
+            std::lock_guard lock(record->mutex);
+            if (record->closed) {
+                set_last_error(SRT_EINVSOCK);
+                return SRT_ERROR;
+            }
+            is_listener_mirror = record->mirror_listener != SRT_INVALID_SOCK;
+            if (is_listener_mirror) {
+                known = record->peer_auth_peer_known && record->opened;
+                if (known)
+                    peer_key = record->peer_auth_peer;
+            } else if (record->opened) {
+                try {
+                    handles.reserve(record->members.size());
+                    for (const auto& member : record->members)
+                        handles.push_back(member.public_data.id);
+                } catch (...) {
+                    set_last_error(SRT_ENOBUF);
+                    return SRT_ERROR;
+                }
+            }
+        }
+        if (!is_listener_mirror) {
+            bool distinct = false;
+            for (const auto handle : handles) {
+                const auto member = SocketRegistry::instance().find(handle);
+                if (!member)
+                    continue;
+                std::lock_guard lock(member->mutex);
+                if (member->state != SRTS_CONNECTED
+                    || !member->has_authenticated_peer)
+                    continue;
+                if (!known) {
+                    peer_key = member->authenticated_peer;
+                    known = true;
+                } else if (peer_key != member->authenticated_peer) {
+                    distinct = true;
+                    break;
+                }
+            }
+            if (distinct)
+                known = false;
         }
         if (!known) {
             set_last_error(SRT_EINVOP);
@@ -1370,7 +1442,8 @@ int GroupRegistry::set_io_option(SRTSOCKET group, SRT_SOCKOPT option,
             record->minimum_stability_timeout_milliseconds = parsed;
             return 0;
         }
-        if (option == SRTO_ROBOTWEAX_MCAST_STATS) {
+        if (option == SRTO_ROBOTWEAX_MCAST_STATS
+            || option == SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS) {
             set_last_error(SRT_EINVOP);
             return SRT_ERROR;
         }
@@ -1506,8 +1579,10 @@ int GroupRegistry::set_io_option(SRTSOCKET group, SRT_SOCKOPT option,
         record->member_public_options = configured.public_options;
         record->member_native_options = configured.native_options;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-        record->group_bound_peer_auth =
-            record->member_native_options.peer_authentication_required();
+        if (option == SRTO_ROBOTWEAX_PEERAUTH_POLICY) {
+            record->group_bound_peer_auth =
+                record->member_native_options.peer_authentication_required();
+        }
 #endif
         const auto& options = record->member_public_options;
         if (record->dispatch != nullptr && record->dispatch->sender
@@ -1731,11 +1806,10 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
                     extensions.has_value() && extensions->peer_auth_group_bound;
                 if (record->group_bound_peer_auth != peer_auth_group_bound)
                     return false;
-                if (peer_auth_group_bound
-                    && (!record->peer_auth_key_id_bound
-                        || !std::equal(record->peer_auth_key_id.begin(),
-                            record->peer_auth_key_id.end(),
-                            extensions->peer_auth_key_id.begin())))
+                if (peer_auth_group_bound && record->peer_auth_key_id_bound
+                    && !std::equal(record->peer_auth_key_id.begin(),
+                        record->peer_auth_key_id.end(),
+                        extensions->peer_auth_key_id.begin()))
                     return false;
 #endif
                 if (record->member_native_options.experimental_acp1()
@@ -1751,13 +1825,17 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
                 // so unread packets put it behind that handshake sequence.
                 // A delayed handshake can also arrive after the mirror has
                 // consumed packets beyond its starting sequence. Keep both
-                // directions within an unambiguous wrap-aware window.
+                // directions within an unambiguous wrap-aware window once a
+                // verified member has initialized the receive frontier.
                 constexpr std::int32_t maximum_join_lag =
                     static_cast<std::int32_t>(SequenceNumber::half_range / 2U);
                 const auto offset =
                     SequenceNumber {initial_sequence}.distance_from(
                         SequenceNumber {record->next_receive_sequence});
-                if (record->type != type || offset <= -maximum_join_lag) {
+                const bool check_join_lag = !record->group_bound_peer_auth
+                    || record->receive_sequence_initialized;
+                if (record->type != type
+                    || (check_join_lag && offset <= -maximum_join_lag)) {
                     return false;
                 }
 #ifdef ENABLE_MAXREXMITBW
@@ -1802,9 +1880,11 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
         prepared->member_native_options.forget_peer_authentication_key();
         (void)prepared->member_native_options.set_passphrase({});
         if (extensions.has_value() && extensions->peer_auth_group_bound) {
+            // Defer binding peer_auth_key_id until the first member finishes
+            // M3 cryptographic verification and commits so an unauthenticated
+            // M1 cannot lock a mirror to an unverified principal.
             prepared->group_bound_peer_auth = true;
-            prepared->peer_auth_key_id_bound = true;
-            prepared->peer_auth_key_id = extensions->peer_auth_key_id;
+            prepared->peer_auth_key_id_bound = false;
         }
 #endif
         prepared->peer_idle_timeout_milliseconds =
@@ -2425,6 +2505,35 @@ bool GroupRegistry::add_member(SRTSOCKET group, SRTSOCKET socket,
     return true;
 }
 
+bool GroupRegistry::claim_group_accept_publication(
+    SRTSOCKET group, std::uint64_t group_generation) noexcept
+{
+    const auto record = find(group);
+    if (record == nullptr) {
+        return false;
+    }
+    std::lock_guard lock(record->mutex);
+    if (record->closed || record->generation != group_generation
+        || record->accept_published) {
+        return false;
+    }
+    record->accept_published = true;
+    return true;
+}
+
+void GroupRegistry::release_group_accept_publication(
+    SRTSOCKET group, std::uint64_t group_generation) noexcept
+{
+    const auto record = find(group);
+    if (record == nullptr) {
+        return;
+    }
+    std::lock_guard lock(record->mutex);
+    if (!record->closed && record->generation == group_generation) {
+        record->accept_published = false;
+    }
+}
+
 void GroupRegistry::mark_opened(
     SRTSOCKET group, std::uint64_t group_generation) noexcept
 {
@@ -2456,8 +2565,11 @@ bool GroupRegistry::commit_group_bound_member(SRTSOCKET group,
     {
         std::lock_guard lock(record->mutex);
         if (record->closed || record->generation != group_generation
-            || !record->group_bound_peer_auth || !record->peer_auth_key_id_bound
-            || !std::equal(record->peer_auth_key_id.begin(),
+            || !record->group_bound_peer_auth) {
+            return false;
+        }
+        if (record->peer_auth_key_id_bound
+            && !std::equal(record->peer_auth_key_id.begin(),
                 record->peer_auth_key_id.end(), verified_key_id.begin())) {
             return false;
         }
@@ -2482,6 +2594,11 @@ bool GroupRegistry::commit_group_bound_member(SRTSOCKET group,
             committed_receive_floor =
                 distance > 0 ? frontier.value() : isn.value();
         }
+        if (!record->peer_auth_key_id_bound) {
+            std::copy(verified_key_id.begin(), verified_key_id.end(),
+                record->peer_auth_key_id.begin());
+            record->peer_auth_key_id_bound = true;
+        }
         std::copy(verified_peer_public_key.begin(),
             verified_peer_public_key.end(), record->peer_auth_peer.begin());
         record->peer_auth_peer_known = true;
@@ -2494,6 +2611,39 @@ bool GroupRegistry::commit_group_bound_member(SRTSOCKET group,
         ReadinessSignal::notify(*record->readiness_source);
     }
     return true;
+}
+
+void GroupRegistry::rollback_group_bound_member_commit(SRTSOCKET group,
+    std::uint64_t group_generation, SRTSOCKET member_socket,
+    std::uint64_t member_generation) noexcept
+{
+    const auto record = find(group);
+    if (record == nullptr) {
+        return;
+    }
+    std::lock_guard lock(record->mutex);
+    if (record->closed || record->generation != group_generation
+        || !record->group_bound_peer_auth) {
+        return;
+    }
+    const auto member = find_member(*record, member_socket, member_generation);
+    if (member != record->members.end()) {
+        member->deferred_pending = true;
+    }
+    const bool any_committed = std::any_of(
+        record->members.begin(), record->members.end(), [](const auto& entry) {
+            return !entry.deferred_pending;
+        });
+    if (!any_committed) {
+        record->opened = false;
+        record->accept_published = false;
+        record->receive_sequence_initialized = false;
+        record->peer_auth_key_id_bound = false;
+        record->peer_auth_key_id = {};
+        record->peer_auth_peer_known = false;
+        record->peer_auth_peer = {};
+    }
+    advance_version(record->snapshot_version);
 }
 
 void GroupRegistry::record_caller_group_peer_key(SRTSOCKET group,

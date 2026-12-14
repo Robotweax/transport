@@ -5364,6 +5364,17 @@ struct BackupReplayJoinFixture {
         }
     }
 
+    [[nodiscard]] ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1 replay_status() const
+    {
+        ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1 status {};
+        int size = static_cast<int>(sizeof(status));
+        REQUIRE_EQ(srt_getsockflag(group, SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS,
+                       &status, &size),
+            0);
+        REQUIRE_EQ(size, static_cast<int>(sizeof(status)));
+        return status;
+    }
+
     [[nodiscard]] GroupRegistry::ConnectDescription describe() const
     {
         GroupRegistry::ConnectDescription result;
@@ -5407,6 +5418,16 @@ TEST(compat_backup_group_join_replays_suffix_after_eviction_during_handshake)
     SRT_TRACEBSTATS statistics {};
     REQUIRE_EQ(srt_bstats(f.group, &statistics, 0), 0);
     REQUIRE_EQ(statistics.pktSndLossTotal, 1);
+    const auto status = f.replay_status();
+    REQUIRE_EQ(status.zero_loss_failover_covered, 0U);
+    REQUIRE_EQ(status.replay_confirmed_position, 0U);
+    REQUIRE_EQ(status.replay_abandoned_position, 1U);
+    REQUIRE_EQ(status.replay_copies_discarded_packets, 1U);
+    REQUIRE_EQ(status.replay_copies_discarded_ranges, 1U);
+    REQUIRE_EQ(status.last_discarded_range_start, 0U);
+    REQUIRE_EQ(status.last_discarded_range_end, 1U);
+    REQUIRE_EQ(status.last_discard_reason,
+        ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION);
     REQUIRE_EQ(f.describe().initial_sequence, 1001U);
     REQUIRE_EQ(srt_close(f.first), 0);
     const auto replacement = f.attach(joining);
@@ -5527,6 +5548,46 @@ TEST(compat_backup_group_sole_later_joiner_reports_abandoned_prefix)
     SRT_TRACEBSTATS statistics {};
     REQUIRE_EQ(srt_bstats(f.group, &statistics, 0), 0);
     REQUIRE_EQ(statistics.pktSndLossTotal, 2);
+    const auto status = f.replay_status();
+    REQUIRE_EQ(status.last_discard_reason,
+        ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_SOLE_SURVIVOR_AHEAD);
+    REQUIRE_EQ(status.replay_copies_discarded_packets, 2U);
+    REQUIRE_EQ(status.replay_copies_discarded_ranges, 1U);
+    REQUIRE_EQ(status.replay_abandoned_position, 2U);
+    REQUIRE_EQ(status.replay_confirmed_position, 3U);
+    REQUIRE_EQ(status.zero_loss_failover_covered, 1U);
+}
+
+TEST(compat_backup_replay_status_tracks_storage_failure_and_recovery)
+{
+    BackupReplayJoinFixture f;
+    {
+        std::lock_guard send_lock(f.record->send_mutex);
+        std::lock_guard lock(f.record->mutex);
+        f.record->replay_history = GroupReplayBuffer(2U, 8U);
+    }
+    REQUIRE_EQ(srt_send(f.group, "a", 1), 1);
+    deliver_lite_ack(f.active, SequenceNumber {1001U});
+    REQUIRE_EQ(srt_send(f.group, "b", 1), 1);
+    REQUIRE_EQ(srt_send(f.group, "xyz", 3), 3);
+    const auto status = f.replay_status();
+    REQUIRE_EQ(status.last_discard_reason,
+        ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_STORAGE_FAILURE);
+    REQUIRE_EQ(status.replay_confirmed_position, 1U);
+    REQUIRE_EQ(status.replay_abandoned_position, 3U);
+    REQUIRE_EQ(status.last_discarded_range_start, 1U);
+    REQUIRE_EQ(status.last_discarded_range_end, 3U);
+    REQUIRE_EQ(status.replay_copies_discarded_packets, 2U);
+    REQUIRE_EQ(status.zero_loss_failover_covered, 0U);
+
+    REQUIRE_EQ(srt_send(f.group, "d", 1), 1);
+    deliver_lite_ack(f.active, SequenceNumber {1004U});
+    REQUIRE_EQ(srt_send(f.group, "e", 1), 1);
+    const auto recovered = f.replay_status();
+    REQUIRE_EQ(recovered.replay_confirmed_position, 4U);
+    REQUIRE_EQ(recovered.zero_loss_failover_covered, 1U);
+    REQUIRE_EQ(recovered.replay_copies_discarded_packets, 2U);
+    REQUIRE_EQ(recovered.replay_copies_discarded_ranges, 1U);
 }
 
 TEST(compat_backup_group_cold_join_replays_without_an_application_send)

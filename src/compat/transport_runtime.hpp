@@ -1031,9 +1031,6 @@ public:
     [[nodiscard]] RuntimeResponseHealth response_health() const noexcept;
     [[nodiscard]] GroupAckTrackingSnapshot group_ack_tracking() const noexcept;
     void prune_group_ack_tracking_before(std::uint64_t local_position) noexcept;
-    void configure_group_bound_backup_member(
-        const std::shared_ptr<GroupRecord>& group, SRTSOCKET member_id,
-        std::uint64_t member_generation, bool caller_committed) noexcept;
     [[nodiscard]] bool caller_committed() const noexcept;
     [[nodiscard]] std::size_t effective_maximum_payload_size() const noexcept
     {

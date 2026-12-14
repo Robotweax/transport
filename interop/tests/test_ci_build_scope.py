@@ -40,6 +40,8 @@ class CiBuildScopeTests(unittest.TestCase):
                 (b"_ZN9robotweax3srt14peer_auth_test32backup_recheck_probe_armed_countE", 0),
                 (b"\x00?backup_recheck_before_delay_armed@peer_auth_test@srt@robotweax@@", 0),
                 (b"minimum_refresh_rate_override", 0),
+                (b"set_front_unauthenticated_bytes_sent_for_testing", 0),
+                (b"configure_group_bound_backup_member", 0),
             ):
                 with self.subTest(target=target, symbol=symbol):
                     result = subprocess.run(

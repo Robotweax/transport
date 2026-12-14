@@ -30,13 +30,15 @@ public:
         std::uint64_t group_generation, bool first_member) noexcept;
     using CommitFloorCallback = bool (*)(const Snapshot& snapshot,
         std::uint32_t member_isn, std::uint32_t& committed_floor) noexcept;
+    using RollbackCommitCallback = void (*)(const Snapshot& snapshot) noexcept;
     using PublishCallback = void (*)(
         const Snapshot& snapshot, std::uint32_t committed_floor) noexcept;
 
     [[nodiscard]] static std::shared_ptr<PreparedGroupMember> prepare(
         const Snapshot& snapshot, std::uint32_t member_isn,
         Clock::time_point expiry, RetireCallback retire,
-        CommitFloorCallback on_commit, PublishCallback on_publish) noexcept;
+        CommitFloorCallback on_commit, PublishCallback on_publish,
+        RollbackCommitCallback on_rollback = nullptr) noexcept;
 
     [[nodiscard]] const Snapshot& snapshot() const noexcept
     {
@@ -96,7 +98,8 @@ private:
 
     PreparedGroupMember(const Snapshot& snapshot, std::uint32_t member_isn,
         Clock::time_point expiry, RetireCallback retire,
-        CommitFloorCallback on_commit, PublishCallback on_publish) noexcept;
+        CommitFloorCallback on_commit, PublishCallback on_publish,
+        RollbackCommitCallback on_rollback) noexcept;
     void expire() noexcept;
     [[nodiscard]] int32_t take_snapshot(Snapshot& result) noexcept;
     [[nodiscard]] bool pending_at(Clock::time_point now) const noexcept;
@@ -107,6 +110,7 @@ private:
     const RetireCallback retire_;
     const CommitFloorCallback on_commit_;
     const PublishCallback on_publish_;
+    const RollbackCommitCallback on_rollback_;
     std::atomic<bool> retired_ {false};
     mutable lks::TimedMutex<lks::Kind::eligibility> leaf_;
     std::atomic<State> state_ {State::pending};

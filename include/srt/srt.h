@@ -348,6 +348,12 @@ typedef enum SRT_SOCKOPT {
      * fail-closed if no valid authenticated commit Full ACK arrives first.
      * Returns SRT_EINVOP without ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH. */
     SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT = 0x01000029,
+    /** Read-only ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1 snapshot on Backup
+     * groups; no clear-on-read. Reports sender-side replay abandonment
+     * telemetry ("replay copies discarded, delivery unknown") and whether
+     * zero-loss failover coverage currently holds. Returns SRT_EINVOP on
+     * non-Backup groups and standalone sockets. */
+    SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS = 0x0100002a,
 #ifdef ENABLE_AEAD_API_PREVIEW
     SRTO_CRYPTOMODE = 62,
 #endif
@@ -691,6 +697,28 @@ typedef struct ROBOTWEAX_SRT_GroupSendStateV1_ {
     uint64_t probe_age_microseconds;
     uint32_t reserved[2];
 } ROBOTWEAX_SRT_GROUP_SEND_STATE_V1;
+
+/* Read-only snapshot of Backup group sender replay retention and abandonment
+ * ("replay copies discarded, delivery unknown"). */
+#define ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_VERSION 1u
+#define ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_NONE 0u
+#define ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION 1u
+#define ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_SOLE_SURVIVOR_AHEAD 2u
+#define ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_STORAGE_FAILURE 3u
+
+typedef struct ROBOTWEAX_SRT_GroupReplayStatusV1_ {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    uint32_t zero_loss_failover_covered;
+    uint32_t last_discard_reason;
+    uint64_t replay_confirmed_position;
+    uint64_t replay_abandoned_position;
+    uint64_t replay_copies_discarded_packets;
+    uint64_t replay_copies_discarded_ranges;
+    uint64_t last_discarded_range_start;
+    uint64_t last_discarded_range_end;
+    uint32_t reserved[2];
+} ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1;
 
 enum CodeMajor {
     MJ_UNKNOWN = -1,
