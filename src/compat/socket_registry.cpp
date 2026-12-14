@@ -603,16 +603,16 @@ void shutdown_record(
     }
     const auto wait_for_break_callbacks = [&] {
         if (break_callback)
-            break_callback->cancel_and_wait();
+            break_callback->wait_or_cancel();
         if (retiring_break_callback)
             retiring_break_callback->cancel_and_wait();
     };
     if (wait_only) {
-        wait_for_break_callbacks();
         if (connect_handshake_operation != nullptr
             && !connect_handshake_operation->running_on_current_thread()) {
             connect_handshake_operation->wait();
         }
+        wait_for_break_callbacks();
         return;
     }
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
@@ -637,6 +637,12 @@ void shutdown_record(
     if (startup)
         startup->close();
 #endif
+    if (connect_handshake_operation != nullptr) {
+        connect_handshake_operation->close();
+        if (!connect_handshake_operation->running_on_current_thread()) {
+            connect_handshake_operation->wait();
+        }
+    }
     wait_for_break_callbacks();
     publish_group_state(record, broken_connection);
     // A closed socket is no longer a member, even while its runtime lingers.
@@ -685,12 +691,6 @@ void shutdown_record(
         listener_runtime->close();
         GroupRegistry::instance().forget_listener(
             static_cast<SRTSOCKET>(protocol_socket_id));
-    }
-    if (connect_handshake_operation != nullptr) {
-        connect_handshake_operation->close();
-        if (!connect_handshake_operation->running_on_current_thread()) {
-            connect_handshake_operation->wait();
-        }
     }
     if (connect_worker.joinable()) {
         if (connect_worker.get_id()

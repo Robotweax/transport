@@ -2349,9 +2349,16 @@ ReliabilityProcessResult ReliabilitySession::receive(
         observe_tsbpd_drift(packet.control.timestamp, now_microseconds, false);
         return result;
     case ControlType::congestion_warning:
-    case ControlType::shutdown:
     case ControlType::peer_error:
         if (!is_zero_word_payload(packet.payload)) {
+            result.error = Error::invalid_control_payload;
+            return result;
+        }
+        break;
+    case ControlType::shutdown:
+        // SRT 1.4/1.5 sends a 4-byte zero word; Haivision SRT 1.6.0 (PR #2747)
+        // sends a 4-byte SRT_CLOSE_REASON word.
+        if (packet.payload.size() != sizeof(std::uint32_t)) {
             result.error = Error::invalid_control_payload;
             return result;
         }

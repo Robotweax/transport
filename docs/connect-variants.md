@@ -78,11 +78,17 @@ are occupied by pending handshakes or running callbacks, `srt_connect` returns
 `SRT_ERROR` with `SRT_ENOBUF`; no completion callback is promised for that rejected
 start. Close the failed socket and retry later with a new socket.
 
-Accepted callbacks never queue behind other callbacks and never fall back to
+Reserved handshake callbacks never queue behind other callbacks and never fall back to
 running on a protocol shard or an extra unbounded thread. This preserves progress
 when a callback closes another admitted socket and waits for its callback. A
 callback that starts additional connections must handle admission failure.
 Connections without completion callbacks do not reserve a worker.
+
+A late-installed failure callback or an established connection's break callback
+can queue when all workers are busy. Closing the socket waits for a committed
+callback. If a callback worker closes another socket whose notification is
+still queued, it runs that notification on the closing worker before returning
+from `srt_close`. Applications should allow for nested callbacks.
 
 Workers are retained until final cleanup, including idle workers, so application
 thread-local destruction cannot bypass the thread bound. Do not rely on a distinct
