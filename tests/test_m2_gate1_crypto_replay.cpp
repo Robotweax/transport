@@ -347,6 +347,103 @@ struct GroupBoundBackupMember {
     Acp1CryptoPair crypto;
 };
 
+struct ProbeWakeupSnapshot {
+    std::uint64_t armed = 0;
+    std::uint64_t fired = 0;
+    std::uint64_t busy = 0;
+    std::uint64_t probe_busy = 0;
+    std::uint64_t stale_reject = 0;
+
+    static ProbeWakeupSnapshot capture() noexcept
+    {
+        return {
+            .armed = peer_auth_test::backup_recheck_probe_armed_count.load(
+                std::memory_order_relaxed),
+            .fired = peer_auth_test::backup_recheck_probe_fired_count.load(
+                std::memory_order_relaxed),
+            .busy = peer_auth_test::backup_recheck_busy_rearm_count.load(
+                std::memory_order_relaxed),
+            .probe_busy =
+                peer_auth_test::backup_recheck_probe_busy_rearm_count.load(
+                    std::memory_order_relaxed),
+            .stale_reject =
+                peer_auth_test::backup_recheck_probe_stale_reject_count.load(
+                    std::memory_order_relaxed),
+        };
+    }
+};
+
+void require_probe_wakeup_condition(bool ok, const char* reason,
+    const std::shared_ptr<GroupRecord>& record,
+    const GroupBoundBackupMember& probe, const ProbeWakeupSnapshot& before,
+    std::chrono::steady_clock::time_point probe_started,
+    std::chrono::steady_clock::time_point keepalive_at,
+    std::chrono::steady_clock::time_point wait_started,
+    std::int32_t probe_timeout_ms, const char* file, int line)
+{
+    if (ok) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const auto after = ProbeWakeupSnapshot::capture();
+    const auto health = probe.runtime->response_health();
+    const auto to_ms = [](std::chrono::steady_clock::duration d) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
+    };
+    SRTSOCKET active_member = SRT_INVALID_SOCK;
+    SRTSOCKET probe_member = SRT_INVALID_SOCK;
+    bool probe_scheduled = false;
+    bool clean_ack_observed = false;
+    std::uint64_t probe_since_us = 0;
+    std::uint64_t probe_token = 0;
+    std::chrono::steady_clock::time_point probe_deadline {};
+    {
+        std::lock_guard lock(record->mutex);
+        active_member = record->active_send_member;
+        probe_member = record->probe_send_member;
+        probe_scheduled = record->backup_probe_recheck_scheduled;
+        clean_ack_observed = record->probe_clean_ack_observed;
+        probe_since_us = record->probe_send_since_microseconds;
+        probe_token = record->backup_probe_recheck_token;
+        probe_deadline = record->backup_probe_recheck_deadline;
+    }
+    const std::uint64_t auth_age_us =
+        health.last_authenticated_peer_control_known
+            && health.now_microseconds
+                >= health.last_authenticated_peer_control_microseconds
+        ? health.now_microseconds
+            - health.last_authenticated_peer_control_microseconds
+        : 0U;
+    const std::uint64_t probe_age_us = health.now_microseconds >= probe_since_us
+        ? health.now_microseconds - probe_since_us
+        : 0U;
+    const auto deadline_remaining_ms =
+        probe_deadline != std::chrono::steady_clock::time_point {}
+        ? to_ms(probe_deadline - now)
+        : 0LL;
+    std::ostringstream message;
+    message << file << ':' << line << ": " << reason
+            << "; elapsed_since_start_ms=" << to_ms(now - probe_started)
+            << " elapsed_since_keepalive_ms=" << to_ms(now - keepalive_at)
+            << " elapsed_wait_ms=" << to_ms(now - wait_started)
+            << " probe_timeout_ms=" << probe_timeout_ms
+            << " probe_age_us=" << probe_age_us << " auth_ctrl_known="
+            << (health.last_authenticated_peer_control_known ? 1 : 0)
+            << " auth_age_us=" << auth_age_us << " probe_token=" << probe_token
+            << " deadline_remaining_ms=" << deadline_remaining_ms
+            << " armed_delta=" << (after.armed - before.armed)
+            << " fired_delta=" << (after.fired - before.fired)
+            << " probe_busy_delta=" << (after.probe_busy - before.probe_busy)
+            << " busy_delta=" << (after.busy - before.busy)
+            << " stale_reject_delta="
+            << (after.stale_reject - before.stale_reject)
+            << " probe_scheduled=" << (probe_scheduled ? 1 : 0)
+            << " clean_ack=" << (clean_ack_observed ? 1 : 0)
+            << " active=" << active_member << " probe=" << probe_member
+            << " expected_probe=" << probe.socket;
+    throw std::runtime_error(message.str());
+}
+
 struct GroupBoundBackupFixture {
     SRTSOCKET group = SRT_INVALID_SOCK;
     std::shared_ptr<GroupRecord> record;
@@ -533,125 +630,138 @@ struct GroupBoundBackupFixture {
         std::chrono::steady_clock::time_point deadline;
     };
 
-    // The scheduler adds a grace interval. Check the probe's own clock too,
-    // since control received after stability expiry can arm a new 1 ms wakeup.
-    PendingProbe keepalive_before_deadline(
-        GroupBoundBackupMember& probe, std::int32_t timeout_ms)
+    PendingProbe armed_probe_deadline(GroupBoundBackupMember& probe,
+        std::int32_t timeout_ms, const ProbeWakeupSnapshot& before,
+        std::chrono::steady_clock::time_point probe_started)
     {
-        const auto start = probe.runtime->response_health().now_microseconds;
-        std::uint64_t expiry;
+        const auto now = std::chrono::steady_clock::now();
+        bool probe_matches = false;
+        bool scheduled = false;
+        PendingProbe armed {};
         {
             std::lock_guard lock(record->mutex);
-            REQUIRE_EQ(record->probe_send_member, probe.socket);
+            probe_matches = record->probe_send_member == probe.socket;
+            scheduled = record->backup_probe_recheck_scheduled;
+            armed = {record->backup_probe_recheck_token,
+                record->backup_probe_recheck_deadline};
+        }
+        require_probe_wakeup_condition(probe_matches,
+            "armed_probe_deadline: probe not active", record, probe, before,
+            probe_started, now, now, timeout_ms, __FILE__, __LINE__);
+        require_probe_wakeup_condition(scheduled,
+            "armed_probe_deadline: probe recheck not scheduled", record, probe,
+            before, probe_started, now, now, timeout_ms, __FILE__, __LINE__);
+        return armed;
+    }
+
+    // The scheduler adds a grace interval. Check the probe's own clock too,
+    // since control received after stability expiry can arm a new 1 ms wakeup.
+    // When send_mutex is already held by the caller, a clock tick past the
+    // armed deadline after a pre-expiry keepalive is expected contention, not
+    // a precondition violation.
+    PendingProbe keepalive_before_deadline(GroupBoundBackupMember& probe,
+        std::int32_t timeout_ms, const ProbeWakeupSnapshot& before,
+        std::chrono::steady_clock::time_point probe_started,
+        bool send_mutex_held)
+    {
+        const auto start = probe.runtime->response_health().now_microseconds;
+        const auto pre_now = std::chrono::steady_clock::now();
+        std::uint64_t expiry = 0;
+        bool pre_probe_matches = false;
+        bool pre_scheduled = false;
+        PendingProbe pre_armed {};
+        {
+            std::lock_guard lock(record->mutex);
+            pre_probe_matches = record->probe_send_member == probe.socket;
             expiry = record->probe_send_since_microseconds
                 + static_cast<std::uint64_t>(timeout_ms) * 1'000U;
-            REQUIRE(start < expiry);
-            REQUIRE(record->backup_probe_recheck_scheduled);
-            REQUIRE(std::chrono::steady_clock::now()
-                < record->backup_probe_recheck_deadline);
+            pre_scheduled = record->backup_probe_recheck_scheduled;
+            pre_armed = {record->backup_probe_recheck_token,
+                record->backup_probe_recheck_deadline};
         }
+        require_probe_wakeup_condition(pre_probe_matches,
+            "keepalive_before_deadline: probe not active before keepalive",
+            record, probe, before, probe_started, pre_now, pre_now, timeout_ms,
+            __FILE__, __LINE__);
+        require_probe_wakeup_condition(start < expiry,
+            "keepalive_before_deadline: probe clock already reached expiry "
+            "before keepalive",
+            record, probe, before, probe_started, pre_now, pre_now, timeout_ms,
+            __FILE__, __LINE__);
+        require_probe_wakeup_condition(pre_scheduled,
+            "keepalive_before_deadline: probe recheck not armed before "
+            "keepalive",
+            record, probe, before, probe_started, pre_now, pre_now, timeout_ms,
+            __FILE__, __LINE__);
+        require_probe_wakeup_condition(pre_now < pre_armed.deadline,
+            "keepalive_before_deadline: steady_clock already reached armed "
+            "deadline before keepalive",
+            record, probe, before, probe_started, pre_now, pre_now, timeout_ms,
+            __FILE__, __LINE__);
+
         keepalive(probe);
+        const auto post_now = std::chrono::steady_clock::now();
         const auto health = probe.runtime->response_health();
-        REQUIRE(health.last_authenticated_peer_control_known);
-        REQUIRE(health.last_authenticated_peer_control_microseconds >= start);
-        REQUIRE(health.last_authenticated_peer_control_microseconds < expiry);
-        std::lock_guard lock(record->mutex);
-        REQUIRE_EQ(record->probe_send_member, probe.socket);
-        REQUIRE(record->backup_probe_recheck_scheduled);
-        REQUIRE(std::chrono::steady_clock::now()
-            < record->backup_probe_recheck_deadline);
-        return {record->backup_probe_recheck_token,
-            record->backup_probe_recheck_deadline};
+        const auto probe_busy_now =
+            peer_auth_test::backup_recheck_probe_busy_rearm_count.load(
+                std::memory_order_relaxed);
+        bool post_probe_matches = false;
+        bool post_scheduled = false;
+        PendingProbe post_armed {};
+        {
+            std::lock_guard lock(record->mutex);
+            post_probe_matches = record->probe_send_member == probe.socket;
+            post_scheduled = record->backup_probe_recheck_scheduled;
+            post_armed = {record->backup_probe_recheck_token,
+                record->backup_probe_recheck_deadline};
+        }
+        require_probe_wakeup_condition(
+            health.last_authenticated_peer_control_known,
+            "keepalive_before_deadline: authenticated peer control not "
+            "recorded",
+            record, probe, before, probe_started, post_now, post_now,
+            timeout_ms, __FILE__, __LINE__);
+        require_probe_wakeup_condition(
+            health.last_authenticated_peer_control_microseconds >= start,
+            "keepalive_before_deadline: authenticated control timestamp "
+            "predates keepalive",
+            record, probe, before, probe_started, post_now, post_now,
+            timeout_ms, __FILE__, __LINE__);
+        require_probe_wakeup_condition(
+            health.last_authenticated_peer_control_microseconds < expiry,
+            "keepalive_before_deadline: keepalive arrived at or after "
+            "stability expiry",
+            record, probe, before, probe_started, post_now, post_now,
+            timeout_ms, __FILE__, __LINE__);
+        require_probe_wakeup_condition(post_probe_matches,
+            "keepalive_before_deadline: probe no longer active after keepalive",
+            record, probe, before, probe_started, post_now, post_now,
+            timeout_ms, __FILE__, __LINE__);
+        require_probe_wakeup_condition(post_scheduled,
+            "keepalive_before_deadline: probe recheck not scheduled after "
+            "keepalive",
+            record, probe, before, probe_started, post_now, post_now,
+            timeout_ms, __FILE__, __LINE__);
+        if (send_mutex_held) {
+            // If the pre-deadline timer already contended on send_mutex and
+            // re-armed a later retry while keepalive() returned, hand back the
+            // original pre-keepalive token/deadline so the contention check
+            // observes that re-arm directly.
+            if (probe_busy_now > before.probe_busy
+                && post_armed.token > pre_armed.token
+                && post_armed.deadline > pre_armed.deadline) {
+                return pre_armed;
+            }
+            return post_armed;
+        }
+        require_probe_wakeup_condition(post_now < post_armed.deadline,
+            "keepalive_before_deadline: steady_clock reached armed deadline "
+            "after keepalive",
+            record, probe, before, probe_started, post_now, post_now,
+            timeout_ms, __FILE__, __LINE__);
+        return post_armed;
     }
 };
-
-struct ProbeWakeupSnapshot {
-    std::uint64_t armed = 0;
-    std::uint64_t fired = 0;
-    std::uint64_t busy = 0;
-    std::uint64_t probe_busy = 0;
-    std::uint64_t stale_reject = 0;
-
-    static ProbeWakeupSnapshot capture() noexcept
-    {
-        return {
-            .armed = peer_auth_test::backup_recheck_probe_armed_count.load(
-                std::memory_order_relaxed),
-            .fired = peer_auth_test::backup_recheck_probe_fired_count.load(
-                std::memory_order_relaxed),
-            .busy = peer_auth_test::backup_recheck_busy_rearm_count.load(
-                std::memory_order_relaxed),
-            .probe_busy =
-                peer_auth_test::backup_recheck_probe_busy_rearm_count.load(
-                    std::memory_order_relaxed),
-            .stale_reject =
-                peer_auth_test::backup_recheck_probe_stale_reject_count.load(
-                    std::memory_order_relaxed),
-        };
-    }
-};
-
-void require_probe_wakeup_condition(bool ok, const char* reason,
-    const std::shared_ptr<GroupRecord>& record,
-    const GroupBoundBackupMember& probe, const ProbeWakeupSnapshot& before,
-    std::chrono::steady_clock::time_point probe_started,
-    std::chrono::steady_clock::time_point keepalive_at,
-    std::chrono::steady_clock::time_point wait_started,
-    std::int32_t probe_timeout_ms, const char* file, int line)
-{
-    if (ok) {
-        return;
-    }
-    const auto now = std::chrono::steady_clock::now();
-    const auto after = ProbeWakeupSnapshot::capture();
-    const auto health = probe.runtime->response_health();
-    const auto to_ms = [](std::chrono::steady_clock::duration d) {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
-    };
-    SRTSOCKET active_member = SRT_INVALID_SOCK;
-    SRTSOCKET probe_member = SRT_INVALID_SOCK;
-    bool probe_scheduled = false;
-    bool clean_ack_observed = false;
-    std::uint64_t probe_since_us = 0;
-    {
-        std::lock_guard lock(record->mutex);
-        active_member = record->active_send_member;
-        probe_member = record->probe_send_member;
-        probe_scheduled = record->backup_probe_recheck_scheduled;
-        clean_ack_observed = record->probe_clean_ack_observed;
-        probe_since_us = record->probe_send_since_microseconds;
-    }
-    const std::uint64_t auth_age_us =
-        health.last_authenticated_peer_control_known
-            && health.now_microseconds
-                >= health.last_authenticated_peer_control_microseconds
-        ? health.now_microseconds
-            - health.last_authenticated_peer_control_microseconds
-        : 0U;
-    const std::uint64_t probe_age_us = health.now_microseconds >= probe_since_us
-        ? health.now_microseconds - probe_since_us
-        : 0U;
-    std::ostringstream message;
-    message << file << ':' << line << ": " << reason
-            << "; elapsed_since_start_ms=" << to_ms(now - probe_started)
-            << " elapsed_since_keepalive_ms=" << to_ms(now - keepalive_at)
-            << " elapsed_wait_ms=" << to_ms(now - wait_started)
-            << " probe_timeout_ms=" << probe_timeout_ms
-            << " probe_age_us=" << probe_age_us << " auth_ctrl_known="
-            << (health.last_authenticated_peer_control_known ? 1 : 0)
-            << " auth_age_us=" << auth_age_us
-            << " armed_delta=" << (after.armed - before.armed)
-            << " fired_delta=" << (after.fired - before.fired)
-            << " probe_busy_delta=" << (after.probe_busy - before.probe_busy)
-            << " busy_delta=" << (after.busy - before.busy)
-            << " stale_reject_delta="
-            << (after.stale_reject - before.stale_reject)
-            << " probe_scheduled=" << (probe_scheduled ? 1 : 0)
-            << " clean_ack=" << (clean_ack_observed ? 1 : 0)
-            << " active=" << active_member << " probe=" << probe_member
-            << " expected_probe=" << probe.socket;
-    throw std::runtime_error(message.str());
-}
 
 } // namespace
 
@@ -2023,8 +2133,9 @@ TEST(m2_gate1_backup_probe_deadline_send_mutex_contention_never_loses_wakeup)
     // ~35 ms with a 120 ms timeout and 80 ms hold) without allowing any
     // post-deadline control packet to mask a lost busy-lock wakeup.
     constexpr std::int32_t probe_timeout_ms = 1'000;
+    constexpr auto pre_deadline_margin = std::chrono::milliseconds {550};
     GroupBoundBackupFixture f {100U, 60, 64U, true};
-    auto& active = f.attach_member(100U, 10, true, 60, 60);
+    auto& active = f.attach_member(100U, 10, true, 2'000, 2'000);
     f.send_one();
     auto& probe =
         f.attach_member(100U, 20, true, probe_timeout_ms, probe_timeout_ms);
@@ -2044,16 +2155,26 @@ TEST(m2_gate1_backup_probe_deadline_send_mutex_contention_never_loses_wakeup)
     f.ack(active, 105U);
     f.ack(probe, 105U);
 
+    // Anchor the contention phase from the armed probe deadline rather than a
+    // fixed post-setup sleep, so slow setup (e.g. under TSan) shrinks the wait
+    // instead of pushing the pre-deadline keepalive past the armed deadline.
+    const auto initial_snapshot = ProbeWakeupSnapshot::capture();
+    const auto armed = f.armed_probe_deadline(
+        probe, probe_timeout_ms, initial_snapshot, probe_started);
+    const auto refresh_at = armed.deadline - pre_deadline_margin;
+    if (std::chrono::steady_clock::now() < refresh_at) {
+        std::this_thread::sleep_until(refresh_at);
+    }
+
     // Hold the send lock from the refresh through the pending deadline,
     // so the scheduled callback must take the contention path.
-    std::this_thread::sleep_for(std::chrono::milliseconds {450});
     const auto before = ProbeWakeupSnapshot::capture();
     bool rearmed = false;
     std::chrono::steady_clock::time_point keepalive_at;
     {
         std::unique_lock contend_send_lock(f.record->send_mutex);
-        const auto pending =
-            f.keepalive_before_deadline(probe, probe_timeout_ms);
+        const auto pending = f.keepalive_before_deadline(
+            probe, probe_timeout_ms, before, probe_started, true);
         keepalive_at = std::chrono::steady_clock::now();
         const auto contend_limit =
             std::chrono::steady_clock::now() + std::chrono::seconds {3};
@@ -2292,9 +2413,10 @@ TEST(
     // saturation on both queues.
     for (const auto refusals :
         {Refusals {1, 0}, Refusals {0, 1}, Refusals {1, 1}}) {
-        constexpr std::int32_t probe_timeout_ms = 250;
+        constexpr std::int32_t probe_timeout_ms = 400;
+        constexpr auto pre_deadline_margin = std::chrono::milliseconds {200};
         GroupBoundBackupFixture f {100U, 60, 64U, true};
-        auto& active = f.attach_member(100U, 10, true, 500, 500);
+        auto& active = f.attach_member(100U, 10, true, 800, 800);
         f.send_one();
         f.ack(active, 101U);
         auto& probe =
@@ -2306,8 +2428,8 @@ TEST(
         peer_auth_test::ScopedBackupRecheckFullInjection inject(
             refusals.scheduler, refusals.executor);
 
-        // Start the probe (arming probe_deadline at 250 ms, ahead of active's
-        // 500 ms response_deadline), cleanly ACK both paths, then stop DATA
+        // Start the probe (arming probe_deadline at 400 ms, ahead of active's
+        // 800 ms response_deadline), cleanly ACK both paths, then stop DATA
         // completely. Refresh once before the deadline. Repeated KEEPALIVEs
         // after expiry could accidentally rescue a lost scheduler wakeup.
         const auto probe_started = std::chrono::steady_clock::now();
@@ -2315,9 +2437,16 @@ TEST(
         f.ack(active, 102U);
         f.ack(probe, 102U);
 
-        std::this_thread::sleep_for(std::chrono::milliseconds {125});
+        const auto initial_snapshot = ProbeWakeupSnapshot::capture();
+        const auto armed = f.armed_probe_deadline(
+            probe, probe_timeout_ms, initial_snapshot, probe_started);
+        const auto refresh_at = armed.deadline - pre_deadline_margin;
+        if (std::chrono::steady_clock::now() < refresh_at) {
+            std::this_thread::sleep_until(refresh_at);
+        }
         const auto before = ProbeWakeupSnapshot::capture();
-        f.keepalive_before_deadline(probe, probe_timeout_ms);
+        f.keepalive_before_deadline(
+            probe, probe_timeout_ms, before, probe_started, false);
         const auto keepalive_at = std::chrono::steady_clock::now();
         bool promoted = false;
         const auto wait_limit = keepalive_at + std::chrono::seconds {3};
