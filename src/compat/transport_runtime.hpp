@@ -1054,9 +1054,7 @@ private:
     friend struct ConnectionRuntimeTestAccess;
     friend struct KeyRotationTestAccess;
     friend struct PeerAuthenticationRuntimeTestAccess;
-#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
     friend struct M2Gate1RuntimeTestAccess;
-#endif
     friend struct M2GroupBoundTestAccess;
     friend struct MulticastIngressTestAccess;
     friend class GroupRuntimeAdmission;

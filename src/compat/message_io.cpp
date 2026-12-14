@@ -695,7 +695,7 @@ void acknowledge_group_bound_backup_replay(
                 SequenceNumber {group->initial_sequence}.advanced(
                     static_cast<std::uint32_t>(active_join_pos));
             group->replay_history.acknowledge_before(abandoned_seq);
-            if (const auto event = group->note_group_bound_replay_abandonment(
+            if (const auto event = group->note_backup_replay_abandonment(
                     active_join_pos,
                     ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_SOLE_SURVIVOR_AHEAD)) {
                 abandonment_emitter.record(event);
@@ -902,7 +902,14 @@ void acknowledge_backup_replay(std::span<const GroupIoMember> members,
             const auto prior_messages = group->replay_history.size();
             const auto prior_bytes = group->replay_history.buffered_bytes();
             group->replay_history.acknowledge_before(join);
-            group->note_backup_replay_abandonment(join,
+            const auto join_position =
+                std::max(group->replay_confirmed_position,
+                    group->replay_abandoned_position)
+                + static_cast<std::uint64_t>(join.distance_from(acknowledged));
+            abandonment_emitter.record(group->note_backup_replay_abandonment(
+                join_position,
+                ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_SOLE_SURVIVOR_AHEAD));
+            group->note_backup_sender_loss(
                 prior_messages - group->replay_history.size(),
                 prior_bytes - group->replay_history.buffered_bytes());
             acknowledged = join;
@@ -916,6 +923,12 @@ void acknowledge_backup_replay(std::span<const GroupIoMember> members,
             acknowledged.advanced(static_cast<std::uint32_t>(common_progress));
         group->replay_history.acknowledge_before(acknowledged);
         const auto replay_first = group->replay_history.first_sequence();
+        // common_progress is relative to the effective replay boundary,
+        // including any abandoned prefix or a sole survivor's later ISN.
+        group->replay_confirmed_position =
+            std::max(group->replay_confirmed_position,
+                group->replay_abandoned_position)
+            + static_cast<std::uint64_t>(common_progress);
         group->replay_acknowledged_sequence = acknowledged.value();
         group->replay_abandoned_before.reset();
         group->replay_first_sequence = replay_first
@@ -2827,56 +2840,40 @@ int send_group_message_implementation(
                                     .ttl_milliseconds = local_control.msgttl,
                                     .in_order = local_control.inorder != 0,
                                 });
-                        if (appended
-                            != GroupReplayBuffer::AppendResult::success) {
-                            // The message has already been accepted by a member. Keep
-                            // normal delivery intact, but make future failover fail
-                            // closed if this missing range is still required.
-                            group->replay_history.clear();
-                            if (group->group_bound_peer_auth) {
-                                if (const auto event = group
-                                        ->note_group_bound_replay_abandonment(
-                                            group->next_send_position,
-                                            ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_STORAGE_FAILURE)) {
-                                    abandonment_emitter.record(event);
-                                    group_bound_evicted_prune_position =
-                                        group->next_send_position;
-                                }
+                        const bool storage_failed = appended
+                            != GroupReplayBuffer::AppendResult::success;
+                        if (storage_failed
+                            || group->replay_history.size() <= prior_messages) {
+                            auto end_position = group->next_send_position;
+                            if (storage_failed) {
+                                // Already accepted by a member, but no replay copy survives.
+                                group->replay_history.clear();
                             } else {
-                                group->note_backup_replay_abandonment(
-                                    next_sequence, prior_messages + 1U,
-                                    prior_bytes + bytes.size());
+                                const auto retained =
+                                    next_sequence.distance_from(*group
+                                            ->replay_history.first_sequence());
+                                if (retained >= 0
+                                    && static_cast<std::uint64_t>(retained)
+                                        <= end_position) {
+                                    end_position -=
+                                        static_cast<std::uint64_t>(retained);
+                                }
                             }
-                        } else if (group->replay_history.size()
-                            <= prior_messages) {
-                            const SequenceNumber evicted_boundary =
-                                *group->replay_history.first_sequence();
-                            if (group->group_bound_peer_auth) {
-                                const std::int32_t lag =
-                                    next_sequence.distance_from(
-                                        evicted_boundary);
-                                const std::uint64_t abandoned_end_pos = lag >= 0
-                                        && static_cast<std::uint64_t>(lag)
-                                            <= group->next_send_position
-                                    ? group->next_send_position
-                                        - static_cast<std::uint64_t>(lag)
-                                    : group->next_send_position;
-                                if (const auto event = group
-                                        ->note_group_bound_replay_abandonment(
-                                            abandoned_end_pos,
-                                            ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION)) {
-                                    abandonment_emitter.record(event);
-                                    group_bound_evicted_prune_position =
-                                        abandoned_end_pos;
-                                }
-                            } else {
-                                group->note_backup_replay_abandonment(
-                                    evicted_boundary,
-                                    prior_messages + 1U
-                                        - group->replay_history.size(),
+                            const auto event = group->note_backup_replay_abandonment(
+                                end_position,
+                                storage_failed
+                                    ? ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_STORAGE_FAILURE
+                                    : ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION);
+                            abandonment_emitter.record(event);
+                            if (!group->group_bound_peer_auth) {
+                                group->note_backup_sender_loss(prior_messages
+                                        + 1U - group->replay_history.size(),
                                     prior_bytes + bytes.size()
                                         - group->replay_history
                                             .buffered_bytes());
+                            } else if (event) {
+                                group_bound_evicted_prune_position =
+                                    end_position;
                             }
                         }
                         const auto replay_first =

@@ -1065,10 +1065,8 @@ private:
         const KeySlot& slot) noexcept;
 
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
     // Defined only by tests; the library ships no definition.
     friend struct CryptoSessionTestAccess;
-#endif
     bool peer_authentication_ = false;
     bool peer_authentication_passwordless_ = false;
     bool peer_auth_group_bound_ = false;

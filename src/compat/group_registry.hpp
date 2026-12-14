@@ -291,19 +291,18 @@ struct GroupRecord {
     {
         return replay_abandoned_position <= replay_confirmed_position;
     }
-    void note_backup_replay_abandonment(SequenceNumber boundary,
+    // Preserve ordinary Backup's legacy message/byte loss statistics
+    // separately from the packet positions reported by replay status.
+    void note_backup_sender_loss(
         std::size_t messages, std::size_t bytes) noexcept
     {
-        replay_abandoned_before = boundary;
         statistics.total.sender_loss.add(messages, bytes);
         statistics.interval.sender_loss.add(messages, bytes);
     }
-    // Authorized abandonment for GROUP_BOUND Backup groups: advances the
-    // separate abandonment frontier without touching replay_confirmed_* and
-    // records sender discard telemetry ("replay copies discarded, delivery
-    // unknown") exactly once per discarded range.
+    // Both Backup profiles record each discarded range once. Discarding
+    // replay copies never advances the receiver-confirmed position.
     [[nodiscard]] std::optional<ReplayAbandonmentEvent>
-    note_group_bound_replay_abandonment(
+    note_backup_replay_abandonment(
         std::uint64_t abandoned_end_position, std::uint32_t reason) noexcept
     {
         const std::uint64_t effective_floor =
