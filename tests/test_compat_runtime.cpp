@@ -10223,11 +10223,11 @@ TEST(compat_runtime_rejects_malformed_controls_without_refreshing_liveness)
         .now_function = injected_now,
         .now_context = &now,
     }};
-    const std::array<std::byte, 4> malformed_padding {std::byte {1}};
+    const std::array<std::byte, 8> malformed_padding {std::byte {1}};
 
-    for (const ControlType type : {ControlType::acknowledgement_of_ack,
-             ControlType::keepalive, ControlType::congestion_warning,
-             ControlType::shutdown, ControlType::peer_error}) {
+    for (const ControlType type :
+        {ControlType::acknowledgement_of_ack, ControlType::keepalive,
+            ControlType::congestion_warning, ControlType::peer_error}) {
         for (const std::size_t payload_size : {0U, 1U, 2U, 3U, 4U}) {
             PacketView packet;
             packet.kind = PacketKind::control;
@@ -10240,6 +10240,17 @@ TEST(compat_runtime_rejects_malformed_controls_without_refreshing_liveness)
             REQUIRE_EQ(
                 runtime.response_health().last_response_microseconds, 0U);
         }
+    }
+    for (const std::size_t payload_size : {0U, 1U, 2U, 3U, 8U}) {
+        PacketView packet;
+        packet.kind = PacketKind::control;
+        packet.control.type = ControlType::shutdown;
+        packet.payload = std::span {malformed_padding}.first(payload_size);
+        now = 4'000;
+        runtime.process_packet(packet, peer);
+        REQUIRE(!runtime.broken());
+        REQUIRE(!runtime.peer_closed());
+        REQUIRE_EQ(runtime.response_health().last_response_microseconds, 0U);
     }
 
     std::array<std::byte, 8> drop_payload {};
@@ -10259,6 +10270,46 @@ TEST(compat_runtime_rejects_malformed_controls_without_refreshing_liveness)
     now = 5'110'001;
     (void)runtime.poll();
     REQUIRE(runtime.broken());
+}
+
+TEST(compat_runtime_accepts_zero_and_close_reason_shutdown_payloads)
+{
+    const std::array<std::byte, 4> zero_word {};
+    const std::array<std::byte, 4> cls_internal {
+        std::byte {0}, std::byte {0}, std::byte {0}, std::byte {1}};
+    const std::array<std::byte, 4> cls_api {
+        std::byte {0}, std::byte {0}, std::byte {0}, std::byte {7}};
+    const std::array<std::span<const std::byte>, 3> valid_payloads {
+        std::span<const std::byte> {zero_word},
+        std::span<const std::byte> {cls_internal},
+        std::span<const std::byte> {cls_api},
+    };
+
+    for (const auto payload : valid_payloads) {
+        const auto channel = std::make_shared<DatagramChannel>();
+        const Ipv4Endpoint peer {
+            .address = {198, 51, 100, 43},
+            .port = 12'003,
+        };
+        std::uint64_t now = 1'000;
+        ConnectionRuntime runtime {{
+            .channel = channel,
+            .peer = peer,
+            .peer_socket_id = 903,
+            .initial_sequence = SequenceNumber {3'200},
+            .origin = ConnectionRuntime::Clock::now(),
+            .peer_idle_timeout_milliseconds = 5'000,
+            .now_function = injected_now,
+            .now_context = &now,
+        }};
+        PacketView shutdown;
+        shutdown.kind = PacketKind::control;
+        shutdown.control.type = ControlType::shutdown;
+        shutdown.payload = payload;
+        runtime.process_packet(shutdown, peer);
+        REQUIRE(runtime.peer_closed());
+        REQUIRE(runtime.broken());
+    }
 }
 
 TEST(compat_runtime_encrypted_drop_controls_preserve_large_skips_and_validation)

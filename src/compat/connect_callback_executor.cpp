@@ -28,6 +28,7 @@ struct ConnectCallbackExecutor::State {
         : maximum_workers(limit)
     {
     }
+    static inline thread_local State* current = nullptr;
     const std::size_t maximum_workers;
     ::robotweax::srt::compat::lks::Mutex<> mutex;
     std::list<std::shared_ptr<Worker>> workers;
@@ -108,19 +109,59 @@ void ConnectCallbackExecutor::prepare_deferred()
         throw std::runtime_error("callback worker unavailable");
 }
 
-void ConnectCallbackExecutor::submit_deferred(
+bool ConnectCallbackExecutor::submit_deferred(
     std::list<Task>& prepared) noexcept
 {
     std::lock_guard lock(state_->mutex);
-    if (!prepared.empty() && !submit_locked(prepared.front())
-        && !state_->stopping)
-        state_->pending.splice(state_->pending.end(), prepared);
+    bool accepted = false;
+    if (!prepared.empty()) {
+        if (submit_locked(prepared.front())) {
+            accepted = true;
+        } else if (!state_->stopping) {
+            state_->pending.splice(state_->pending.end(), prepared);
+            accepted = true;
+        }
+    }
     prepared.clear();
+    return accepted;
+}
+
+void ConnectCallbackExecutor::run_pending_on_worker(
+    const void* context) noexcept
+{
+    const auto state = state_;
+    if (State::current != state.get())
+        return;
+
+    Task task;
+    {
+        std::lock_guard lock(state->mutex);
+        // Claim only this dependency. Dequeue under the same lock as run()
+        // so a worker returning to the pool cannot also deliver it.
+        for (auto it = state->pending.begin(); it != state->pending.end();
+            ++it) {
+            if (it->context.get() == context) {
+                task = std::move(*it);
+                state->pending.erase(it);
+                break;
+            }
+        }
+    }
+    if (!task.function)
+        return;
+
+    const auto saved = last_error();
+    clear_last_error();
+    task.function(task.context.get(), task.error_code);
+    set_last_error(saved.code, saved.system_error);
+    std::lock_guard lock(state->mutex);
+    ++state->completed;
 }
 
 void ConnectCallbackExecutor::run(
     std::shared_ptr<State> state, std::shared_ptr<Worker> worker) noexcept
 {
+    State::current = state.get();
     name_current_thread("rwx-callback");
     mark_runtime_cleanup_worker_thread();
     std::unique_lock lock(state->mutex);
@@ -158,6 +199,7 @@ void ConnectCallbackExecutor::run(
         if (worker->task.function == nullptr)
             break;
     }
+    State::current = nullptr;
     if (!worker->joining) {
         // Match the existing callback-worker self-retirement. Never join a
         // retiring thread on the protocol shard or under this mutex: user
@@ -219,6 +261,8 @@ struct ConnectionBreakCallback::Invocation {
     lks::Mutex<> mutex;
     lks::ConditionVariable completed;
     std::thread::id thread;
+    bool submitted = false;
+    bool done = false;
     bool cancelled = false;
 
     static void run(void* context, int) noexcept
@@ -227,8 +271,11 @@ struct ConnectionBreakCallback::Invocation {
         int error = 0;
         {
             std::lock_guard lock(self.mutex);
-            if (self.cancelled)
+            if (self.cancelled) {
+                self.done = true;
+                self.completed.notify_all();
                 return;
+            }
             self.thread = std::this_thread::get_id();
             error = self.callback.error_code;
         }
@@ -236,6 +283,7 @@ struct ConnectionBreakCallback::Invocation {
         {
             std::lock_guard lock(self.mutex);
             self.thread = {};
+            self.done = true;
         }
         self.completed.notify_all();
         if (self.after_complete != nullptr)
@@ -256,18 +304,30 @@ ConnectionBreakCallback::ConnectionBreakCallback(
     executor_->prepare_deferred();
 }
 
+void ConnectionBreakCallback::submit_locked() noexcept
+{
+    // Publish submission and enqueue atomically with respect to close.
+    invocation_->submitted = true;
+    if (!executor_->submit_deferred(prepared_)) {
+        invocation_->done = true;
+        invocation_->completed.notify_all();
+    }
+}
+
 void ConnectionBreakCallback::notify() noexcept
 {
-    executor_->submit_deferred(prepared_);
+    std::lock_guard lock(invocation_->mutex);
+    if (!invocation_->cancelled && !invocation_->submitted)
+        submit_locked();
 }
 
 void ConnectionBreakCallback::notify_with_error(int error_code) noexcept
 {
-    {
-        std::lock_guard lock(invocation_->mutex);
-        invocation_->callback.error_code = error_code;
-    }
-    executor_->submit_deferred(prepared_);
+    std::lock_guard lock(invocation_->mutex);
+    if (invocation_->cancelled || invocation_->submitted)
+        return;
+    invocation_->callback.error_code = error_code;
+    submit_locked();
 }
 
 bool ConnectionBreakCallback::cancel() noexcept
@@ -291,6 +351,26 @@ void ConnectionBreakCallback::cancel_and_wait() noexcept
         invocation_->completed.wait(lock, [this] {
             return invocation_->thread == std::thread::id {};
         });
+}
+
+void ConnectionBreakCallback::wait_or_cancel() noexcept
+{
+    std::unique_lock lock(invocation_->mutex);
+    if (!invocation_->submitted) {
+        invocation_->cancelled = true;
+        return;
+    }
+    if (!invocation_->done && invocation_->thread == std::thread::id {}) {
+        // Never run application code under the invocation or pool lock.
+        lock.unlock();
+        executor_->run_pending_on_worker(invocation_.get());
+        lock.lock();
+    }
+    if (invocation_->thread != std::this_thread::get_id()) {
+        invocation_->completed.wait(lock, [this] {
+            return invocation_->done;
+        });
+    }
 }
 
 bool ConnectionBreakCallback::running_on_current_thread() const noexcept

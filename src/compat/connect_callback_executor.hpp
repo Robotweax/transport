@@ -35,7 +35,9 @@ public:
     // Reserve delivery storage at connection setup. Terminal notifications
     // may then wait for a worker without blocking the protocol thread.
     void prepare_deferred();
-    void submit_deferred(std::list<Task>& prepared) noexcept;
+    [[nodiscard]] bool submit_deferred(std::list<Task>& prepared) noexcept;
+    // A worker closing another socket can drain that socket's queued task.
+    void run_pending_on_worker(const void* context) noexcept;
     // Retire admission without waiting for application TLS destructors.
     // The owner must subsequently stop/join outside runtime lifecycle locks.
     void request_stop() noexcept;
@@ -63,12 +65,17 @@ public:
     void notify_with_error(int error_code) noexcept;
     // Cancel a queued invocation and report whether user code is still running.
     [[nodiscard]] bool cancel() noexcept;
-    // External close joins running user code without holding the socket lock.
+    // External callback replacement joins running user code without holding
+    // the socket lock.
     void cancel_and_wait() noexcept;
+    // External socket close cancels an unsubmitted callback, or waits for an
+    // already-committed terminal failure/break callback to finish running.
+    void wait_or_cancel() noexcept;
     [[nodiscard]] bool running() const noexcept;
     [[nodiscard]] bool running_on_current_thread() const noexcept;
 
 private:
+    void submit_locked() noexcept;
     struct Invocation;
     std::shared_ptr<Invocation> invocation_;
     std::shared_ptr<ConnectCallbackExecutor> executor_;
