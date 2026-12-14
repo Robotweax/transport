@@ -35,6 +35,11 @@ is disabled by default on listeners. See the [release notes](docs/release-notes-
 | Default encryption | AES-CTR |
 | Optional encryption extension | AES-GCM, explicit build-time opt-in |
 
+The table describes 0.4.0. Fresh [development builds](docs/building.md)
+include AES-GCM and experimental ACP1 by default. OpenSSL and BCrypt builds
+also include experimental peer authentication. ACP1 and peer authentication
+remain off on new sockets.
+
 The project version, shared-library ABI, compatible API version, wire
 handshake, and encryption profile are separate version axes. In particular,
 `srt_getversion()` reports the compatible SRT API target, not the Robotweax
@@ -191,8 +196,10 @@ The default build provides compatible AES-CTR behavior. Configure
 `SRTO_PASSPHRASE`, `SRTO_PBKEYLEN`, and related rotation options before
 connection establishment.
 
-Robotweax Transport 0.2.0 also releases an explicit AES-GCM extension. It is enabled
-with the historical build flag `ENABLE_AEAD_API_PREVIEW`:
+Development builds include AES-GCM by default. New sockets use AUTO, so
+two default peers with encryption configured use CTR. An AUTO listener can
+accept a GCM caller. To pin GCM support explicitly, use the historical flag
+`ENABLE_AEAD_API_PREVIEW`.
 
 ```sh
 cmake -S . -B build-gcm \
@@ -205,7 +212,7 @@ ctest --test-dir build-gcm --output-on-failure
 The flag name is retained for source and build compatibility; AES-GCM is a
 released, version-pinned Robotweax 0.2 extension. A GCM-enabled installed CMake
 target propagates the required compile definition to consumers. Do not mix
-headers or binaries from default and GCM-enabled builds.
+headers or binaries from minimal and GCM-enabled builds.
 
 See [Encryption and key rotation](docs/encryption.md) for configuration,
 negotiation, payload budgets, and supported combinations.
@@ -257,9 +264,9 @@ issue.
 Third-party attributions are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 Robotweax Transport is distributed under the terms in [LICENSE](LICENSE).
 
-The development tree also contains a default-off
+Development builds include the
 [experimental ACP1 prototype](docs/experimental-acp1.md) for authenticated
-runtime controls. It requires explicit build and socket opt-in on both peers
+runtime controls by default. It requires socket opt-in on both peers
 and is outside the supported security and interoperability profiles.
 
 Haivision created, open-sourced, and maintains the SRT protocol. SRT is a registered trademark of Haivision Systems Inc. [SRT Alliance trademark terms](https://srtalliance.org/membership-terms/).

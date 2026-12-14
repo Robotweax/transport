@@ -26,6 +26,27 @@ def preparation_script() -> str:
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"),
                      "reference preparation runs in POSIX bash")
 class CiBuildScopeTests(unittest.TestCase):
+    def test_installed_archive_hook_filters(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        for target in ("exp-stage-symbols.txt", "bcrypt-peerauth-stage/lib/*.lib"):
+            patterns = [
+                line.split('"')[1] for line in workflow.splitlines()
+                if target in line and "grep " in line and '-Eq "' in line
+            ]
+            self.assertEqual(len(patterns), 1, target)
+            for symbol, expected in (
+                (b"_ZN9robotweax3srt6compat12_GLOBAL__N_120backup_recheck_delayEv", 1),
+                (b"?backup_recheck_delay@compat@srt@robotweax@@", 1),
+                (b"_ZN9robotweax3srt14peer_auth_test32backup_recheck_probe_armed_countE", 0),
+                (b"\x00?backup_recheck_before_delay_armed@peer_auth_test@srt@robotweax@@", 0),
+                (b"minimum_refresh_rate_override", 0),
+            ):
+                with self.subTest(target=target, symbol=symbol):
+                    result = subprocess.run(
+                        ["grep", "-a", "-Eq", patterns[0]], input=symbol + b"\n", check=False
+                    )
+                    self.assertEqual(result.returncode, expected)
+
     def test_mbedtls_backend_builds_and_runs_the_fork_probe(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         body = workflow.split("  mbedtls_backend:\n", 1)[1]
@@ -176,10 +197,26 @@ class CiBuildScopeTests(unittest.TestCase):
         self.assertIn("-DBUILD_SHARED_LIBS=ON", default)
         self.assertNotIn("ENABLE_AEAD_API_PREVIEW", default)
         self.assertNotIn("EXPERIMENTAL", default)
+        self.assertIn("ENABLE_AEAD_API_PREVIEW:BOOL=ON", body)
+        self.assertIn("ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1:BOOL=ON", body)
+        self.assertIn("ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH:BOOL=ON", body)
+        self.assertIn("build-minimal-aead-off", body)
+        self.assertIn("-DENABLE_AEAD_API_PREVIEW=OFF", body)
         self.assertIn("for mode in ON OFF; do", body)
         self.assertIn('"-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=$mode"', body)
         self.assertIn("tests/verify_shared_library_exports.py", body)
         self.assertIn("caller 0 unavailable", body)
+
+    def test_windows_bcrypt_explicitly_builds_peerauth_disabled_shared_peer(self) -> None:
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        body = workflow.split("  windows_bcrypt:\n", 1)[1]
+        body = re.split(r"\n  [a-z_]+:\n", body, maxsplit=1)[0]
+        step = body.split("- name: BCrypt versus OpenSSL PEERAUTH public-API interoperability\n", 1)[1]
+        step = step.split("      - name:", 1)[0]
+        self.assertIn("'shared-bcrypt-off'", step)
+        self.assertIn("'-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=OFF'", step)
+        self.assertIn("'-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=OFF'", step)
+        self.assertIn("installed-bcrypt-peerauth-off", step)
 
     def test_default_off_extensions_are_exercised_by_required_ci_jobs(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()

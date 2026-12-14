@@ -143,9 +143,9 @@ measurement; do not supply production secrets to qualification programs.
 | Capability | `openssl` (default) | `mbedtls` (`3.6.x`) | `bcrypt` (Windows x64 opt-in) |
 | --- | --- | --- | --- |
 | Stock SRT `AES-128/192/256-CTR` & `PBKDF2-HMAC-SHA1` | Supported (`>= 3.0`) | Qualified on Linux/macOS (`3.6.7+`, until Mar 2027) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
-| Optional `AES-GCM` (`ENABLE_AEAD_API_PREVIEW=ON`) | Supported (`>= 3.0`) | Qualified on Linux/macOS (`3.6.7+`) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
-| `SRTO_ROBOTWEAX_SESSIONAUTH` & experimental `ACP1` | Supported (`>= 3.0`) | Supported (`3.6.7+`) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
-| Experimental peer authentication (`P-256`, `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`) | Experimental (`>= 3.0` with EC P-256) | Unsupported (CMake warning; `SRT_EINVOP` at runtime) | Experimental on Windows x64 (CNG `ECDH_P256` / `ECDSA_P256`) |
+| Optional `AES-GCM` (`ENABLE_AEAD_API_PREVIEW`, default `ON`, runtime opt-in) | Supported (`>= 3.0`) | Qualified on Linux/macOS (`3.6.7+`) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
+| `SRTO_ROBOTWEAX_SESSIONAUTH` & `ACP1` (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1`, default `ON`, runtime opt-in) | Supported (`>= 3.0`) | Supported (`3.6.7+`) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
+| Peer authentication (`P-256`, `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH`, runtime opt-in) | Default `ON` (`>= 3.0` with EC P-256; Stage B audit in progress) | Default `OFF` / Unsupported (explicit `ON` warns; `SRT_EINVOP` at runtime) | Default `ON` on Windows x64 (CNG `ECDH_P256` / `ECDSA_P256`; Stage B audit in progress) |
 | Post-quantum peer authentication (`ML-KEM` / `ML-DSA`, planned) | Planned (will require `>= 3.5`) | Not planned (symmetric-only backend) | Not planned (symmetric-only backend) |
 
 Experimental `P-256` peer authentication

@@ -1,11 +1,14 @@
 # Peer authentication (draft contract)
 
-**Status: experimental caller/listener implementation; cryptographic review pending.**
-Every identifier below is provisional and unregistered. **The cryptographic
-design is unreviewed.** Independent cryptographic review is required before
-any support or security claim. Development stays behind the default-off
-[build option](#build-option). Items marked *open* need a decision. Items
-marked *assumption* could not be verified in this repository.
+**Status: candidate caller/listener implementation; Stage B external cryptographic audit in progress.**
+Every identifier below is provisional and unregistered until Stage B audit
+sign-off and the 0.5.0 wire freeze. Independent external implementation review
+is required before production support claims. Peer authentication is compiled by
+default on OpenSSL and Windows BCrypt builds (see [build option](#build-option)),
+while the runtime socket policy (`SRTO_ROBOTWEAX_PEERAUTH_POLICY`) remains `OFF`
+by default so wire output is unchanged unless explicitly opted in. Items marked
+*open* need a decision. Items marked *assumption* could not be verified in this
+repository.
 
 The current private implementation provides the record codec, transcript hashing,
 two-stage key schedule, secret cleanup and a complete three-message proof
@@ -86,22 +89,21 @@ acknowledgements, duplicates M3, and delivers KMREQ before M3. Another relay
 withholds the listener's final key acknowledgement to verify that caller
 publication and application sends remain blocked.
 
-This is an implementation milestone, not a security qualification. Independent
-cryptographic review remains outstanding. The profile remains default-off,
-supported on OpenSSL and Windows BCrypt for P-256 (Mbed TLS remains unsupported),
-and available for unicast and public Broadcast and Backup groups.
-Rendezvous remains unsupported.
+This implementation has completed Stage A-1/A-2 design sign-offs and M1/M2/M3
+qualification, while the Stage B external implementation audit remains in
+progress. The feature is compiled by default on OpenSSL and Windows BCrypt
+(`OFF` by default on Mbed TLS), with runtime `SRTO_ROBOTWEAX_PEERAUTH_POLICY`
+remaining `OFF` by default. It is available for unicast and public Broadcast
+and Backup groups; Rendezvous remains unsupported.
 Caller/listener PEERAUTH authenticates runtime controls with ACP1 by default.
 `Exchange::ready_for_key_exchange()`
 alone is never permission to publish a connection or release DATA.
 
-Build and exercise the experimental components with:
+Build and exercise the peer-authentication components (enabled by default on
+OpenSSL and Windows BCrypt) with:
 
 ```sh
-cmake -S . -B build-peerauth -DCMAKE_BUILD_TYPE=Debug \
-  -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
-  -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
-  -DENABLE_AEAD_API_PREVIEW=ON
+cmake -S . -B build-peerauth -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-peerauth --target robotweax_srt_tests --parallel
 build-peerauth/robotweax_srt_tests --include peer_auth_
 ./tools/python tests/peer_authentication_vectors.py
@@ -182,18 +184,23 @@ Non-goals and limits that remain:
 
 ## Build option
 
-Peer authentication is compiled only with
-`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON` (provisional name, default
-`OFF`), the arrangement ACP1 uses while it is unreviewed.
+Peer authentication is compiled when
+`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON` (provisional option name). It
+defaults to `ON` on OpenSSL and Windows BCrypt builds (when
+`ENABLE_AEAD_API_PREVIEW` and `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1` are
+enabled) and `OFF` on Mbed TLS builds. Runtime activation remains opt-in
+(`SRTO_ROBOTWEAX_PEERAUTH_POLICY` defaults to `OFF`).
 
-- In a build without it, every socket option in this document returns
-  `SRT_EINVOP`, as the ACP1 options do without their gate. The `0x7f16` record
-  is skipped like any unknown record, and no new provider operation or
-  dependency requirement exists. Ordinary builds keep today's Mbed TLS module
-  list and today's wire bytes.
-- It requires `ENABLE_AEAD_API_PREVIEW=ON` (AES-GCM) and
+- In a build configured with `-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=OFF`
+  (or `-DENABLE_AEAD_API_PREVIEW=OFF`), every socket option in this document
+  returns `SRT_EINVOP`, as the ACP1 options do without their gate. The `0x7f16`
+  record is skipped like any unknown record, and no new provider operation or
+  dependency requirement exists. Default Mbed TLS builds keep their symmetric
+  module list unchanged.
+- Enabling it requires `ENABLE_AEAD_API_PREVIEW=ON` (AES-GCM) and
   `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON` (default `0x7f05` runtime-control
-  authentication under `REQUIRED`). Configuration fails otherwise.
+  authentication under `REQUIRED`). Explicit conflicting combinations fail at
+  configure time.
 - The elliptic-curve requirements listed under [Why P-256](#why-p-256) are
   checked at configure time only when the option is on.
 - It is propagated through the installed CMake target and pkg-config `Cflags`,
@@ -238,7 +245,7 @@ material and FEC parity. Missing prerequisites fail connect or listen with
 `SRT_ESECFAIL`; AUTO and AES-CTR are not accepted.
 
 AES-GCM is required because proving who the peer is has little value if the
-payload can then be modified in transit. It has been a released, default-off
+payload can then be modified in transit. It has been a released
 extension since 0.2.0 ([AES-GCM contract](aes-gcm-contract.md)), so this adds
 no unreleased dependency. Peer authentication is consequently limited to the
 transport bundles that contract allows; for example File/Stream with FEC stays
@@ -1112,7 +1119,7 @@ PEERAUTH alone.
   pending setup and clears its secrets.
 - KEKI remains zero. Directional wrapping keys stay fixed for the connection;
   AES traffic keys continue rotating through authenticated KMREQ/KMRSP.
-- The default-off `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH` option gates
+- The backend-dependent `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH` option gates
   the protocol, socket integration and provider interface additions.
 - Exact M1/M2/M3 payloads are retained for transcripts and retries.
 
@@ -1246,7 +1253,7 @@ cryptographic review:
 - A fixed-input encoder probe produces 36 byte-identical legacy handshake
   fixtures across pre-feature main
   `e45d0edd346e5c427d85e4c3b1ac605c81a23397`, this feature-enabled build
-  with policy OFF, and the default-off build. Cases cover both directions,
+  with policy OFF, and the build with peer authentication disabled. Cases cover both directions,
   CONCLUSION/AGREEMENT, SESSIONAUTH v2 on/off, CTR/GCM key-material encoding and
   all three key lengths. This is an encoder comparison with fixed public
   inputs, not a claim that randomized live captures are byte-identical.
