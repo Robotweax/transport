@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -37,6 +38,7 @@ def run_cli(
     args: list[str],
     *,
     env: dict[str, str] | None = None,
+    cwd: Path | None = None,
     expect_ok: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
@@ -45,6 +47,7 @@ def run_cli(
         text=True,
         timeout=15,
         env=env,
+        cwd=str(cwd) if cwd is not None else None,
     )
     if expect_ok and result.returncode != 0:
         raise AssertionError(
@@ -56,6 +59,176 @@ def run_cli(
             f"command unexpectedly succeeded: {args}\nstdout:\n{result.stdout}"
         )
     return result
+
+
+def assert_no_temp_files(directory: Path) -> None:
+    leftovers = [
+        p.name for p in directory.iterdir() if p.name.startswith(".peerauth_keygen.")
+    ]
+    assert not leftovers, f"leftover temporary files in {directory}: {leftovers}"
+
+
+def assert_windows_owner_only_dacl(path: Path) -> None:
+    if os.name != "nt":
+        return
+    from ctypes import wintypes
+
+    TOKEN_QUERY = 0x0008
+    TokenUser = 1
+    SE_FILE_OBJECT = 1
+    OWNER_SECURITY_INFORMATION = 0x00000001
+    DACL_SECURITY_INFORMATION = 0x00000004
+    SE_DACL_PROTECTED = 0x1000
+    AclSizeInformation = 2
+    ACCESS_ALLOWED_ACE_TYPE = 0
+    INHERITED_ACE = 0x10
+
+    class ACL_SIZE_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("AceCount", wintypes.DWORD),
+            ("AclBytesInUse", wintypes.DWORD),
+            ("AclBytesFree", wintypes.DWORD),
+        ]
+
+    class ACE_HEADER(ctypes.Structure):
+        _fields_ = [
+            ("AceType", wintypes.BYTE),
+            ("AceFlags", wintypes.BYTE),
+            ("AceSize", wintypes.WORD),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    advapi32.OpenProcessToken.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.GetSecurityDescriptorControl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.WORD),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetSecurityDescriptorControl.restype = wintypes.BOOL
+    advapi32.GetAclInformation.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    ]
+    advapi32.GetAclInformation.restype = wintypes.BOOL
+    advapi32.GetAce.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetAce.restype = wintypes.BOOL
+    advapi32.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    advapi32.EqualSid.restype = wintypes.BOOL
+
+    token = ctypes.c_void_p()
+    assert advapi32.OpenProcessToken(
+        kernel32.GetCurrentProcess(), TOKEN_QUERY, ctypes.byref(token)
+    ), ctypes.get_last_error()
+    try:
+        needed = wintypes.DWORD(0)
+        advapi32.GetTokenInformation(
+            token, TokenUser, None, 0, ctypes.byref(needed)
+        )
+        assert needed.value > 0
+        token_buf = ctypes.create_string_buffer(needed.value)
+        assert advapi32.GetTokenInformation(
+            token, TokenUser, token_buf, needed, ctypes.byref(needed)
+        ), ctypes.get_last_error()
+        current_user_sid = ctypes.c_void_p.from_buffer(token_buf).value
+        assert current_user_sid
+
+        owner_sid = ctypes.c_void_p()
+        dacl = ctypes.c_void_p()
+        sd = ctypes.c_void_p()
+        rc = advapi32.GetNamedSecurityInfoW(
+            str(path),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            ctypes.byref(owner_sid),
+            None,
+            ctypes.byref(dacl),
+            None,
+            ctypes.byref(sd),
+        )
+        assert rc == 0, f"GetNamedSecurityInfoW({path}) failed: {rc}"
+        try:
+            assert owner_sid.value and advapi32.EqualSid(
+                owner_sid, current_user_sid
+            ), f"owner SID mismatch for {path}"
+
+            control = wintypes.WORD(0)
+            revision = wintypes.DWORD(0)
+            assert advapi32.GetSecurityDescriptorControl(
+                sd, ctypes.byref(control), ctypes.byref(revision)
+            ), ctypes.get_last_error()
+            assert (control.value & SE_DACL_PROTECTED) != 0, (
+                f"expected SE_DACL_PROTECTED on {path}, control=0x{control.value:x}"
+            )
+
+            assert dacl.value, f"missing DACL on {path}"
+            size_info = ACL_SIZE_INFORMATION()
+            assert advapi32.GetAclInformation(
+                dacl,
+                ctypes.byref(size_info),
+                ctypes.sizeof(size_info),
+                AclSizeInformation,
+            ), ctypes.get_last_error()
+            assert size_info.AceCount == 1, (
+                f"expected exactly 1 ACE on {path}, got {size_info.AceCount}"
+            )
+
+            ace_ptr = ctypes.c_void_p()
+            assert advapi32.GetAce(dacl, 0, ctypes.byref(ace_ptr)), (
+                ctypes.get_last_error()
+            )
+            header = ACE_HEADER.from_address(ace_ptr.value)
+            assert header.AceType == ACCESS_ALLOWED_ACE_TYPE, header.AceType
+            assert (header.AceFlags & INHERITED_ACE) == 0, (
+                f"unexpected inherited ACE on {path}: 0x{header.AceFlags:x}"
+            )
+            # ACCESS_ALLOWED_ACE layout: ACE_HEADER (4B) + ACCESS_MASK (4B) + SidStart
+            ace_sid = ctypes.c_void_p(ace_ptr.value + 8)
+            assert advapi32.EqualSid(ace_sid, current_user_sid), (
+                f"ACE SID does not match current user on {path}"
+            )
+        finally:
+            kernel32.LocalFree(sd)
+    finally:
+        kernel32.CloseHandle(token)
 
 
 def parse_kv(stdout: str) -> dict[str, str]:
@@ -124,6 +297,8 @@ def main() -> None:
         if os.name == "posix":
             mode = stat.S_IMODE(key_path.stat().st_mode)
             assert mode == 0o600, oct(mode)
+        assert_windows_owner_only_dacl(key_path)
+        assert_no_temp_files(root)
 
         # Overwrite refused without --force; file unchanged.
         run_cli(
@@ -165,7 +340,9 @@ def main() -> None:
                 assert key_path.read_bytes() == raw_key
         hardlink.unlink()
 
-        # --force overwrites and keeps mode 0600.
+        # --force atomically replaces with a fresh file (new inode on POSIX,
+        # protected owner-only DACL on Windows) and keeps mode 0600.
+        prev_ino = key_path.stat().st_ino if os.name == "posix" else None
         out2 = json.loads(
             run_cli(
                 binary,
@@ -184,6 +361,223 @@ def main() -> None:
         assert key_path.read_bytes() != raw_key
         if os.name == "posix":
             assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+            assert key_path.stat().st_ino != prev_ino
+        assert_windows_owner_only_dacl(key_path)
+        assert_no_temp_files(root)
+
+        # 3b. M-4 / L-6: --force replaces a pre-existing wide-mode / inherited-ACL
+        #     file with a brand-new inode/DACL without exposing the new secret to
+        #     an open reader fd or pre-existing hard link.
+        pre_key = root / "pre_existing.key"
+        sentinel = b"old-secret-placeholder-32-bytes!"
+        pre_key.write_bytes(sentinel)
+        if os.name == "posix":
+            os.chmod(pre_key, 0o644)
+            pre_hardlink = root / "pre_existing_hardlink.key"
+            os.link(pre_key, pre_hardlink)
+            pre_ino = pre_key.stat().st_ino
+            with pre_key.open("rb") as open_reader:
+                out_pre = json.loads(
+                    run_cli(
+                        binary,
+                        ["generate", "--key-out", str(pre_key), "--force", "--json"],
+                    ).stdout
+                )
+                assert "private_key" not in out_pre
+                assert open_reader.read() == sentinel
+            assert pre_hardlink.read_bytes() == sentinel
+            assert pre_key.stat().st_ino != pre_ino
+            assert pre_key.stat().st_nlink == 1
+            assert stat.S_IMODE(pre_key.stat().st_mode) == 0o600
+            pre_hardlink.unlink()
+        else:
+            out_pre = json.loads(
+                run_cli(
+                    binary,
+                    ["generate", "--key-out", str(pre_key), "--force", "--json"],
+                ).stdout
+            )
+            assert "private_key" not in out_pre
+            assert_windows_owner_only_dacl(pre_key)
+        assert pre_key.read_bytes() != sentinel
+        assert len(pre_key.read_bytes()) == 32
+        assert_no_temp_files(root)
+
+        # 3c. L-6 / M-4: refuse symbolic links (both live and dangling) and
+        #     directories on --key-out / --pub-out, even with --force.
+        victim = root / "victim.txt"
+        victim.write_bytes(b"do-not-touch")
+        sym_key = root / "sym_out.key"
+        dangling_key = root / "dangling_out.key"
+        symlink_supported = False
+        if os.name == "posix":
+            sym_key.symlink_to(victim)
+            dangling_key.symlink_to(root / "never_created.target")
+            symlink_supported = True
+        else:
+            try:
+                sym_key.symlink_to(victim)
+                dangling_key.symlink_to(root / "never_created.target")
+                symlink_supported = True
+            except OSError:
+                symlink_supported = False
+        if symlink_supported:
+            run_cli(
+                binary,
+                ["generate", "--key-out", str(sym_key), "--force"],
+                expect_ok=False,
+            )
+            assert victim.read_bytes() == b"do-not-touch"
+            assert sym_key.is_symlink()
+
+            run_cli(
+                binary,
+                ["generate", "--key-out", str(dangling_key), "--force"],
+                expect_ok=False,
+            )
+            assert not (root / "never_created.target").exists()
+
+            never_key = root / "never_written_due_to_sym_pub.key"
+            run_cli(
+                binary,
+                [
+                    "generate",
+                    "--key-out",
+                    str(never_key),
+                    "--pub-out",
+                    str(sym_key),
+                    "--force",
+                ],
+                expect_ok=False,
+            )
+            assert victim.read_bytes() == b"do-not-touch"
+            assert not never_key.exists()
+
+            # Reading through a symlink remains allowed for derive --key-file.
+            mounted_key = root / "mounted_read.key"
+            mounted_key.symlink_to(key_path)
+            derived_sym = json.loads(
+                run_cli(
+                    binary, ["derive", "--key-file", str(mounted_key), "--json"]
+                ).stdout
+            )
+            assert derived_sym["public_key"] == out2["public_key"]
+            assert derived_sym["key_id"] == out2["key_id"]
+            mounted_key.unlink()
+            sym_key.unlink()
+            dangling_key.unlink()
+        assert_no_temp_files(root)
+
+        run_cli(
+            binary,
+            ["generate", "--key-out", str(subdir), "--force"],
+            expect_ok=False,
+        )
+
+        # 3d. L-7: failing --pub-out leaves neither an orphaned private key nor
+        #     leftover temp files, and preserves an existing key intact under --force.
+        orphan_key = root / "orphan_missing_dir.key"
+        run_cli(
+            binary,
+            [
+                "generate",
+                "--key-out",
+                str(orphan_key),
+                "--pub-out",
+                str(root / "no_such_dir" / "peer.pub"),
+                "--force",
+            ],
+            expect_ok=False,
+        )
+        assert not orphan_key.exists()
+        assert_no_temp_files(root)
+
+        existing_pub = root / "existing_pub.pub"
+        existing_pub.write_bytes(b"keep-pub")
+        orphan_key2 = root / "orphan_existing_pub.key"
+        run_cli(
+            binary,
+            [
+                "generate",
+                "--key-out",
+                str(orphan_key2),
+                "--pub-out",
+                str(existing_pub),
+            ],
+            expect_ok=False,
+        )
+        assert not orphan_key2.exists()
+        assert existing_pub.read_bytes() == b"keep-pub"
+        assert_no_temp_files(root)
+
+        saved_key2 = key_path.read_bytes()
+        saved_ino2 = key_path.stat().st_ino if os.name == "posix" else None
+        run_cli(
+            binary,
+            [
+                "generate",
+                "--key-out",
+                str(key_path),
+                "--pub-out",
+                str(subdir),
+                "--force",
+            ],
+            expect_ok=False,
+        )
+        assert key_path.read_bytes() == saved_key2
+        if os.name == "posix":
+            assert key_path.stat().st_ino == saved_ino2
+        assert_no_temp_files(root)
+
+        # Case-insensitive volume collision guard when neither path exists yet.
+        probe_lower = root / "case_probe.tmp"
+        probe_lower.write_bytes(b"x")
+        is_case_insensitive = (root / "CASE_PROBE.TMP").exists()
+        probe_lower.unlink()
+        if is_case_insensitive:
+            case_a = root / "CaseDistinct.key"
+            case_b = root / "casedistinct.key"
+            res_case = run_cli(
+                binary,
+                [
+                    "generate",
+                    "--key-out",
+                    str(case_a),
+                    "--pub-out",
+                    str(case_b),
+                    "--force",
+                ],
+                expect_ok=False,
+            )
+            assert "distinct files" in res_case.stderr
+            assert not case_a.exists()
+            assert not case_b.exists()
+            assert_no_temp_files(root)
+
+        # Bare filenames (empty parent_path -> ".") publish cleanly.
+        bare_dir = root / "bare_cwd"
+        bare_dir.mkdir()
+        bare_out = json.loads(
+            run_cli(
+                binary,
+                [
+                    "generate",
+                    "--key-out",
+                    "bare.key",
+                    "--pub-out",
+                    "bare.pub",
+                    "--json",
+                ],
+                cwd=bare_dir,
+            ).stdout
+        )
+        assert "private_key" not in bare_out
+        assert len((bare_dir / "bare.key").read_bytes()) == 32
+        assert (bare_dir / "bare.pub").read_bytes().hex() == bare_out["public_key"]
+        if os.name == "posix":
+            assert stat.S_IMODE((bare_dir / "bare.key").stat().st_mode) == 0o600
+        assert_windows_owner_only_dacl(bare_dir / "bare.key")
+        assert_no_temp_files(bare_dir)
 
         # 4. derive from raw file reproduces exact public_key and key_id,
         #    never printing private_key.
@@ -214,7 +608,12 @@ def main() -> None:
         )
         assert "private_key" not in out_hex
         assert len(hex_key_path.read_text(encoding="ascii").strip()) == 64
+        assert hex_key_path.read_bytes().endswith(b"\n")
         assert hex_pub_path.read_text(encoding="ascii").strip() == out_hex["public_key"]
+        if os.name == "posix":
+            assert stat.S_IMODE(hex_key_path.stat().st_mode) == 0o600
+        assert_windows_owner_only_dacl(hex_key_path)
+        assert_no_temp_files(root)
         derived_hex = json.loads(
             run_cli(
                 binary,
@@ -303,6 +702,25 @@ def main() -> None:
         run_cli(binary, ["key-id"], expect_ok=False)
         run_cli(binary, ["generate", "--format", "pem"], expect_ok=False)
         run_cli(binary, ["unknown-cmd"], expect_ok=False)
+
+        # Oversized files and directories are rejected by bounded raw OS reads.
+        oversized_key = root / "oversized.key"
+        oversized_key.write_bytes(b"a" * 300)
+        run_cli(
+            binary,
+            ["derive", "--key-file", str(oversized_key)],
+            expect_ok=False,
+        )
+        run_cli(
+            binary,
+            ["derive", "--key-file", str(subdir)],
+            expect_ok=False,
+        )
+        run_cli(
+            binary,
+            ["key-id", "--pub-file", str(subdir)],
+            expect_ok=False,
+        )
 
     print("PASS peer_auth_keygen: generate, derive, key-id, RFC 5903 KATs, permissions, negative rejections")
 

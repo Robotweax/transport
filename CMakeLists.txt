@@ -2215,6 +2215,10 @@ if(ROBOTWEAX_SRT_BUILD_TOOLS)
         add_executable(robotweax_srt_peer_auth_keygen tools/peerauth_keygen.cpp)
         target_link_libraries(
             robotweax_srt_peer_auth_keygen PRIVATE RobotweaxSRT::srt)
+        if(WIN32)
+            target_link_libraries(
+                robotweax_srt_peer_auth_keygen PRIVATE advapi32)
+        endif()
         target_compile_features(
             robotweax_srt_peer_auth_keygen PRIVATE cxx_std_20)
         set_target_properties(robotweax_srt_peer_auth_keygen PROPERTIES
