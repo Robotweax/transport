@@ -737,12 +737,13 @@ struct GroupBoundBackupFixture {
             "keepalive_before_deadline: probe no longer active after keepalive",
             record, probe, before, probe_started, post_now, post_now,
             timeout_ms, __FILE__, __LINE__);
-        require_probe_wakeup_condition(post_scheduled,
-            "keepalive_before_deadline: probe recheck not scheduled after "
-            "keepalive",
-            record, probe, before, probe_started, post_now, post_now,
-            timeout_ms, __FILE__, __LINE__);
         if (send_mutex_held) {
+            // The callback clears the pending flag before scheduling its
+            // retry. If sampled in that gap, let the caller wait for both
+            // contention and a newer scheduled token under the send lock.
+            if (!post_scheduled) {
+                return pre_armed;
+            }
             // If the pre-deadline timer already contended on send_mutex and
             // re-armed a later retry while keepalive() returned, hand back the
             // original pre-keepalive token/deadline so the contention check
@@ -754,6 +755,11 @@ struct GroupBoundBackupFixture {
             }
             return post_armed;
         }
+        require_probe_wakeup_condition(post_scheduled,
+            "keepalive_before_deadline: probe recheck not scheduled after "
+            "keepalive",
+            record, probe, before, probe_started, post_now, post_now,
+            timeout_ms, __FILE__, __LINE__);
         require_probe_wakeup_condition(post_now < post_armed.deadline,
             "keepalive_before_deadline: steady_clock reached armed deadline "
             "after keepalive",
