@@ -416,6 +416,14 @@ struct GroupReceiveDecision {
 struct BackupSendPlan {
     SRTSOCKET probe_member = SRT_INVALID_SOCK;
     std::uint64_t probe_generation = 0;
+    // Member/generation whose deadline was not yet exceeded when
+    // order_backup_members() made its decision. If the clock crosses that
+    // deadline before backup_recheck_delay() re-samples now, arm a 1 ms
+    // recheck so the deadline wakeup is never lost.
+    SRTSOCKET active_deadline_pending_member = SRT_INVALID_SOCK;
+    std::uint64_t active_deadline_pending_generation = 0;
+    SRTSOCKET probe_deadline_pending_member = SRT_INVALID_SOCK;
+    std::uint64_t probe_deadline_pending_generation = 0;
 };
 
 [[nodiscard]] std::uint64_t resolve_backup_join_group_position(
@@ -1067,6 +1075,10 @@ void set_backup_authority_locked(
 
     const bool responsive = backup_member_responsive(active->response_health,
         active_since, backup_stability_timeout(*active));
+    const SRTSOCKET active_pending_id =
+        responsive ? active_id : SRT_INVALID_SOCK;
+    const std::uint64_t active_pending_generation =
+        responsive ? active_generation : 0U;
     // Keep the current authority first even after its response deadline. A
     // locally accepted send is not evidence that another path recovered, so
     // failover and failback both use the same parallel ACK-qualified probe.
@@ -1094,7 +1106,10 @@ void set_backup_authority_locked(
                 && group->probe_send_generation == probe_generation) {
                 clear_backup_probe(*group);
             }
-            return {};
+            return {
+                .active_deadline_pending_member = active_pending_id,
+                .active_deadline_pending_generation = active_pending_generation,
+            };
         }
         probe->response_health = probe->runtime->response_health();
         const std::uint64_t timeout = backup_stability_timeout(*probe);
@@ -1167,13 +1182,19 @@ void set_backup_authority_locked(
                             && member.generation == promoted_generation;
                     });
                 std::rotate(members.begin(), probe, std::next(probe));
-                return {};
+                return {
+                    .active_deadline_pending_member = promoted_id,
+                    .active_deadline_pending_generation = promoted_generation,
+                };
             }
 
             // A concurrent group update invalidated the qualification
             // snapshot. Keep the old active member authoritative for this
             // send; the next call will build a fresh plan.
-            return {};
+            return {
+                .active_deadline_pending_member = active_pending_id,
+                .active_deadline_pending_generation = active_pending_generation,
+            };
         }
 
         // A probe that cannot qualify must not monopolize recovery when
@@ -1204,6 +1225,12 @@ void set_backup_authority_locked(
             return {
                 .probe_member = probe_id,
                 .probe_generation = probe_generation,
+                .active_deadline_pending_member = active_pending_id,
+                .active_deadline_pending_generation = active_pending_generation,
+                .probe_deadline_pending_member =
+                    !elapsed ? probe_id : SRT_INVALID_SOCK,
+                .probe_deadline_pending_generation =
+                    !elapsed ? probe_generation : 0U,
             };
         }
     } else {
@@ -1220,7 +1247,10 @@ void set_backup_authority_locked(
     if (candidate == members.end()) {
         std::lock_guard lock(group->mutex);
         clear_backup_probe(*group);
-        return {};
+        return {
+            .active_deadline_pending_member = active_pending_id,
+            .active_deadline_pending_generation = active_pending_generation,
+        };
     }
     const auto candidate_health = candidate->runtime->response_health();
     std::uint64_t new_probe_start_position = first_position;
@@ -1259,7 +1289,10 @@ void set_backup_authority_locked(
             || group->active_send_generation != active_generation
             || group->probe_send_member != probe_id
             || group->probe_send_generation != probe_generation) {
-            return {};
+            return {
+                .active_deadline_pending_member = active_pending_id,
+                .active_deadline_pending_generation = active_pending_generation,
+            };
         }
         group->probe_send_observed_since_microseconds =
             group_statistics_now_microseconds();
@@ -1286,6 +1319,10 @@ void set_backup_authority_locked(
     return {
         .probe_member = candidate_id,
         .probe_generation = candidate_generation,
+        .active_deadline_pending_member = active_pending_id,
+        .active_deadline_pending_generation = active_pending_generation,
+        .probe_deadline_pending_member = candidate_id,
+        .probe_deadline_pending_generation = candidate_generation,
     };
 }
 
@@ -1556,10 +1593,19 @@ struct BackupRecheckDelays {
 // Pending Backup deadlines measured from now: both the current active member's
 // response deadline (when packets are outstanding) and the active probe's
 // stability deadline (even when the active send buffer is empty).
+//
+// `plan` records which member's deadline had not yet been exceeded when
+// order_backup_members() made its decision. If the clock reaches or crosses
+// that deadline before backup_recheck_delay() re-samples now, arm a minimum
+// 1 ms recheck so neither probe promotion nor active-path failover loses its
+// deadline wakeup.
 [[nodiscard]] BackupRecheckDelays backup_recheck_delay(
-    std::span<GroupIoMember> members,
-    const std::shared_ptr<GroupRecord>& group) noexcept
+    std::span<GroupIoMember> members, const std::shared_ptr<GroupRecord>& group,
+    const BackupSendPlan& plan) noexcept
 {
+#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
+    peer_auth_test::invoke_backup_recheck_before_delay_hook();
+#endif
     SRTSOCKET active_id = SRT_INVALID_SOCK;
     std::uint64_t active_generation = 0;
     std::uint64_t active_since = 0;
@@ -1590,12 +1636,16 @@ struct BackupRecheckDelays {
                     *health.outstanding_since_microseconds});
             const std::uint64_t deadline =
                 reference + backup_stability_timeout(*active);
-            // A missed deadline was already acted on by the caller's own
-            // decision. Otherwise wake one millisecond after it: the decision
-            // uses "exceeded".
+            // Wake one millisecond after the deadline: backup_member_responsive
+            // uses <=, so exact equality (deadline == now) and a clock crossing
+            // after a responsive decision both still need a 1 ms recheck.
             if (deadline > health.now_microseconds) {
                 delays.response_delay =
                     deadline - health.now_microseconds + 1'000U;
+            } else if (active_id == plan.active_deadline_pending_member
+                && active_generation
+                    == plan.active_deadline_pending_generation) {
+                delays.response_delay = 1'000U;
             }
         }
     }
@@ -1613,6 +1663,9 @@ struct BackupRecheckDelays {
                 probe_since + backup_stability_timeout(*probe);
             if (probe_deadline > probe_now) {
                 delays.probe_delay = probe_deadline - probe_now + 1'000U;
+            } else if (probe_id == plan.probe_deadline_pending_member
+                && probe_generation == plan.probe_deadline_pending_generation) {
+                delays.probe_delay = 1'000U;
             }
         }
     }
@@ -1745,7 +1798,7 @@ void recheck_backup_group_impl(const std::shared_ptr<GroupRecord>& group,
             }
             target = SequenceNumber {group->next_send_sequence};
         }
-        const BackupSendPlan plan =
+        BackupSendPlan plan =
             order_backup_members(members.view(), group, target);
         if (plan.probe_member != SRT_INVALID_SOCK) {
             const auto probe = std::find_if(
@@ -1796,12 +1849,14 @@ void recheck_backup_group_impl(const std::shared_ptr<GroupRecord>& group,
                     && group->active_send_member == SRT_INVALID_SOCK
                     && current != group->members.end()) {
                     set_backup_authority_locked(*group, member, now);
+                    plan.active_deadline_pending_member = member.id;
+                    plan.active_deadline_pending_generation = member.generation;
                 }
                 break;
             }
         }
         if (!retry_cold_replay) {
-            delays = backup_recheck_delay(members.view(), group);
+            delays = backup_recheck_delay(members.view(), group, plan);
         }
     } catch (...) {
         return;
@@ -2059,6 +2114,9 @@ void schedule_backup_recheck(const std::shared_ptr<GroupRecord>& group,
                 if (reason == BackupRecheck::probe_deadline) {
                     peer_auth_test::backup_recheck_probe_armed_count.fetch_add(
                         1U, std::memory_order_relaxed);
+                } else if (reason == BackupRecheck::response_deadline) {
+                    peer_auth_test::backup_recheck_response_armed_count
+                        .fetch_add(1U, std::memory_order_relaxed);
                 }
 #endif
                 return;
@@ -2079,6 +2137,9 @@ void schedule_backup_recheck(const std::shared_ptr<GroupRecord>& group,
                             .fetch_add(1U, std::memory_order_relaxed);
                         if (reason == BackupRecheck::probe_deadline) {
                             peer_auth_test::backup_recheck_probe_armed_count
+                                .fetch_add(1U, std::memory_order_relaxed);
+                        } else if (reason == BackupRecheck::response_deadline) {
+                            peer_auth_test::backup_recheck_response_armed_count
                                 .fetch_add(1U, std::memory_order_relaxed);
                         }
 #endif
@@ -2792,8 +2853,18 @@ int send_group_message_implementation(
                         selected->runtime->response_health().now_microseconds;
                     std::lock_guard lock(group->mutex);
                     if (!group->closed && group->generation == generation) {
+                        const bool authority_changed =
+                            group->active_send_member != selected->id
+                            || group->active_send_generation
+                                != selected->generation;
                         set_backup_authority_locked(
                             *group, *selected, selected_now);
+                        if (authority_changed) {
+                            backup_plan.active_deadline_pending_member =
+                                selected->id;
+                            backup_plan.active_deadline_pending_generation =
+                                selected->generation;
+                        }
                     }
                 }
                 for (const auto& member : members) {
@@ -2824,7 +2895,7 @@ int send_group_message_implementation(
             }
             if (group_type == SRT_GTYPE_BACKUP) {
                 const BackupRecheckDelays delays =
-                    backup_recheck_delay(members.view(), group);
+                    backup_recheck_delay(members.view(), group, backup_plan);
                 if (delays.response_delay != 0U) {
                     schedule_backup_recheck(group, delays.response_delay,
                         BackupRecheck::response_deadline);
@@ -2901,7 +2972,7 @@ int send_group_message_implementation(
                 return fail(SRT_ETIMEOUT);
             }
             const BackupRecheckDelays delays =
-                backup_recheck_delay(members.view(), group);
+                backup_recheck_delay(members.view(), group, backup_plan);
             if (delays.response_delay != 0U) {
                 schedule_backup_recheck(group, delays.response_delay,
                     BackupRecheck::response_deadline);

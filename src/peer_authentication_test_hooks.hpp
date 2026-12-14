@@ -6,6 +6,7 @@
 #ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 
 // Test-only overrides for PEERAUTH refresh floors and AES-GCM receive-key
 // failed-open bounds. Only robotweax_srt_tests compiles the overrides. The
@@ -32,12 +33,36 @@ inline std::atomic<std::uint64_t> maximum_peer_auth_kek_wraps_override {0};
 inline std::atomic<std::uint64_t> backup_recheck_busy_rearm_count {0};
 inline std::atomic<std::uint64_t> backup_recheck_response_busy_rearm_count {0};
 inline std::atomic<std::uint64_t> backup_recheck_probe_busy_rearm_count {0};
+inline std::atomic<std::uint64_t> backup_recheck_response_armed_count {0};
 inline std::atomic<std::uint64_t> backup_recheck_probe_armed_count {0};
 inline std::atomic<std::uint64_t> backup_recheck_probe_fired_count {0};
 inline std::atomic<std::uint64_t> backup_recheck_probe_stale_reject_count {0};
 inline std::atomic<std::uint64_t> backup_recheck_full_retry_count {0};
 inline std::atomic<std::uint32_t> backup_recheck_inject_scheduler_full {0};
 inline std::atomic<std::uint32_t> backup_recheck_inject_executor_full {0};
+
+using BackupRecheckBeforeDelayCallback = void (*)(void*) noexcept;
+inline std::atomic<bool> backup_recheck_before_delay_armed {false};
+inline std::mutex backup_recheck_before_delay_mutex;
+inline BackupRecheckBeforeDelayCallback backup_recheck_before_delay_callback =
+    nullptr;
+inline void* backup_recheck_before_delay_context = nullptr;
+
+inline void invoke_backup_recheck_before_delay_hook() noexcept
+{
+    if (!backup_recheck_before_delay_armed.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::lock_guard lock(backup_recheck_before_delay_mutex);
+    const auto callback = backup_recheck_before_delay_callback;
+    void* const context = backup_recheck_before_delay_context;
+    backup_recheck_before_delay_callback = nullptr;
+    backup_recheck_before_delay_context = nullptr;
+    backup_recheck_before_delay_armed.store(false, std::memory_order_release);
+    if (callback != nullptr) {
+        callback(context);
+    }
+}
 
 struct ScopedMinimumRefreshRateOverride {
     std::uint32_t previous = 0;
@@ -130,6 +155,32 @@ struct ScopedBackupRecheckFullInjection {
         const ScopedBackupRecheckFullInjection&) = delete;
     ScopedBackupRecheckFullInjection& operator=(
         const ScopedBackupRecheckFullInjection&) = delete;
+};
+
+struct ScopedBackupRecheckBeforeDelayHook {
+    ScopedBackupRecheckBeforeDelayHook(
+        BackupRecheckBeforeDelayCallback callback, void* context) noexcept
+    {
+        std::lock_guard lock(backup_recheck_before_delay_mutex);
+        backup_recheck_before_delay_callback = callback;
+        backup_recheck_before_delay_context = context;
+        backup_recheck_before_delay_armed.store(
+            callback != nullptr, std::memory_order_release);
+    }
+
+    ~ScopedBackupRecheckBeforeDelayHook() noexcept
+    {
+        std::lock_guard lock(backup_recheck_before_delay_mutex);
+        backup_recheck_before_delay_callback = nullptr;
+        backup_recheck_before_delay_context = nullptr;
+        backup_recheck_before_delay_armed.store(
+            false, std::memory_order_release);
+    }
+
+    ScopedBackupRecheckBeforeDelayHook(
+        const ScopedBackupRecheckBeforeDelayHook&) = delete;
+    ScopedBackupRecheckBeforeDelayHook& operator=(
+        const ScopedBackupRecheckBeforeDelayHook&) = delete;
 };
 
 } // namespace robotweax::srt::peer_auth_test
