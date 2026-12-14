@@ -10,6 +10,7 @@
 #include "compat/message_io.hpp"
 #include "compat/socket_registry.hpp"
 #include "compat/transport_runtime.hpp"
+#include "peer_authentication_test_hooks.hpp"
 #include "robotweax/srt/codec.hpp"
 #include "robotweax/srt/control.hpp"
 #include "robotweax/srt/crypto.hpp"
@@ -370,6 +371,25 @@ struct BackupProbeDecisionFixture {
         REQUIRE_EQ(control.pktseq,
             static_cast<std::int32_t>(initial.advanced(messages).value()));
         ++messages;
+    }
+
+    void recheck()
+    {
+        // A manual response recheck clears the pending flag on entry.
+        // Restore it before the decision can enqueue a wall-clock timer.
+        robotweax::srt::peer_auth_test::ScopedBackupRecheckBeforeDelayHook
+            suppress(
+                [](void* context) noexcept {
+                    auto& fixture =
+                        *static_cast<BackupProbeDecisionFixture*>(context);
+                    suppress_backup_background_rechecks(fixture.record);
+                },
+                this);
+        robotweax::srt::compat::recheck_backup_group(record);
+        std::lock_guard lock(record->mutex);
+        REQUIRE(record->backup_recheck_scheduled);
+        REQUIRE_EQ(record->backup_recheck_token, 0U);
+        REQUIRE_EQ(record->backup_probe_recheck_token, 0U);
     }
 
     void respond(const std::shared_ptr<ConnectionRuntime>& runtime)
@@ -5913,7 +5933,7 @@ TEST(compat_backup_recheck_starts_probe_without_a_new_send)
 
     // Before the deadline the re-check keeps one path.
     fixture.clock.now_microseconds = 1'000U + 19'000U;
-    robotweax::srt::compat::recheck_backup_group(fixture.record);
+    fixture.recheck();
     fixture.expect(fixture.original, SRT_INVALID_SOCK);
     REQUIRE_EQ(fixture.candidate_runtime->response_health().next_send_sequence,
         fixture.initial);
@@ -5921,7 +5941,7 @@ TEST(compat_backup_recheck_starts_probe_without_a_new_send)
     // Past the deadline with the send unanswered, the re-check starts the
     // probe and replays the retained message to it without new data.
     fixture.clock.now_microseconds = 1'000U + 20'001U;
-    robotweax::srt::compat::recheck_backup_group(fixture.record);
+    fixture.recheck();
     fixture.expect(fixture.original, fixture.candidate);
     REQUIRE_EQ(fixture.candidate_runtime->response_health().next_send_sequence,
         fixture.initial.advanced(1U));
@@ -5942,7 +5962,7 @@ TEST(compat_backup_recheck_keeps_one_path_when_sends_are_acknowledged)
     deliver_lite_ack(fixture.original_runtime, fixture.initial.advanced(1U));
     REQUIRE(fixture.original_runtime->response_health().send_buffer_empty);
     fixture.clock.now_microseconds = 200'000;
-    robotweax::srt::compat::recheck_backup_group(fixture.record);
+    fixture.recheck();
     fixture.expect(fixture.original, SRT_INVALID_SOCK);
     REQUIRE_EQ(fixture.candidate_runtime->response_health().next_send_sequence,
         fixture.initial);
