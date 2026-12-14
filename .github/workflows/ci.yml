@@ -515,7 +515,7 @@ jobs:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     # Windows also compiles the Win32 and ARM64 library targets.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 25 || 20 }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 25 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -567,7 +567,7 @@ jobs:
               -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF `
               -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
             if ($LASTEXITCODE -ne 0) { throw "Configure failed for $arch" }
-            cmake --build $buildDir --config Release --parallel 4 --target robotweax_srt
+            cmake --build $buildDir --config Release --parallel 4 --target robotweax_srt '--' '-p:UseMultiToolTask=true' '-p:EnforceProcessCountAcrossBuilds=true' '-p:CL_MPCount=4'
             if ($LASTEXITCODE -ne 0) { throw "Build failed for $arch" }
           }
       - name: Configure
@@ -582,7 +582,8 @@ jobs:
           -DROBOTWEAX_SRT_BUILD_TOOLS=${{ needs.changes.outputs.core_tests }}
       - name: Build
         if: needs.changes.outputs.core_tests == 'true'
-        run: cmake --build build --config Release --parallel ${{ runner.os == 'macOS' && '3' || '4' }}
+        shell: bash
+        run: cmake --build build --config Release --parallel ${{ runner.os == 'macOS' && '3' || '4' }}${{ runner.os == 'Windows' && ' -- -p:UseMultiToolTask=true -p:EnforceProcessCountAcrossBuilds=true -p:CL_MPCount=4' || '' }}
       - name: Build selected public consumers
         if: needs.changes.outputs.core_tests != 'true'
         shell: bash
@@ -632,7 +633,7 @@ jobs:
       matrix:
         os: [ubuntu-26.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 25 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3103,7 +3104,7 @@ jobs:
       matrix:
         mode: [static, shared]
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3122,7 +3123,7 @@ jobs:
             -DROBOTWEAX_SRT_BUILD_TOOLS=ON \
             -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
             -DROBOTWEAX_SRT_BUILD_BENCHMARKS=ON
-          cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt
+          cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt -- -p:UseMultiToolTask=true -p:EnforceProcessCountAcrossBuilds=true -p:CL_MPCount=4
           cmake --install bcrypt-peerauth --config Release --prefix bcrypt-peerauth-stage
           set +e
           # backup_recheck_delay ships in production. Test hooks use peer_auth_test.
@@ -3133,7 +3134,7 @@ jobs:
             echo "Installed bcrypt-peerauth static archive check failed or leaked test hooks (rc=$rc)" >&2
             exit 1
           fi
-          cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt_tests robotweax_srt_peer_auth_p256_benchmark robotweax_srt_peer_auth_keygen robotweax_srt_udp_bridge
+          cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt_tests robotweax_srt_peer_auth_p256_benchmark robotweax_srt_peer_auth_keygen robotweax_srt_udp_bridge -- -p:UseMultiToolTask=true -p:EnforceProcessCountAcrossBuilds=true -p:CL_MPCount=4
           ./bcrypt-peerauth/Release/robotweax_srt_peer_auth_p256_benchmark.exe --iterations 200
           ctest --test-dir bcrypt-peerauth -C Release --no-tests=error --output-on-failure \
             -R "^robotweax_srt_(peer_auth_|acp1_|parallel_listener_setup_)"
@@ -3155,7 +3156,7 @@ jobs:
             '-DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF',
             '-DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF')
           Run cmake @('--build','bcrypt-static','--config','Release','--parallel','4',
-            '--target','robotweax_srt_tests')
+            '--target','robotweax_srt_tests','--','-p:UseMultiToolTask=true','-p:EnforceProcessCountAcrossBuilds=true','-p:CL_MPCount=4')
           Run ./bcrypt-static/Release/robotweax_srt_tests.exe @('provider')
           Run ./bcrypt-static/Release/robotweax_srt_tests.exe @('crypto')
           Run ./bcrypt-static/Release/robotweax_srt_tests.exe @('session_authentication')
@@ -3192,7 +3193,7 @@ jobs:
               '-DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF',
               '-DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF')
             $target = if ($arch -eq 'Win32') { 'robotweax_srt_tests' } else { 'robotweax_srt' }
-            Run cmake @('--build',$buildDir,'--config','Release','--parallel','4','--target',$target)
+            Run cmake @('--build',$buildDir,'--config','Release','--parallel','4','--target',$target,'--','-p:UseMultiToolTask=true','-p:EnforceProcessCountAcrossBuilds=true','-p:CL_MPCount=4')
             if ($arch -eq 'Win32') {
               Run "./$buildDir/Release/robotweax_srt_tests.exe" @('provider')
               Run "./$buildDir/Release/robotweax_srt_tests.exe" @('crypto')
@@ -3232,7 +3233,11 @@ jobs:
             Run cmake $options
             foreach ($config in $configs) {
               $prefix = "$PWD/installed-$backend-$config"
-              Run cmake @('--build',"shared-$backend",'--config',$config,'--parallel','4')
+              $buildArgs = @('--build',"shared-$backend",'--config',$config,'--parallel','4')
+              if ($config -eq 'Release') {
+                $buildArgs += @('--','-p:UseMultiToolTask=true','-p:EnforceProcessCountAcrossBuilds=true','-p:CL_MPCount=4')
+              }
+              Run cmake $buildArgs
               Run cmake @('--install',"shared-$backend",'--config',$config,'--prefix',$prefix)
               $consumerDir = "consumer-$backend-$config"
               $consumerOptions = @('-S','tests/package_consumer','-B',$consumerDir,'-A','x64',
@@ -3291,7 +3296,7 @@ jobs:
             if ($backend -eq 'bcrypt') { $options += '-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON' }
             Run cmake $options
             $prefix = "$PWD/installed-peerauth-$backend"
-            Run cmake @('--build',"shared-peerauth-$backend",'--config','Release','--parallel','4')
+            Run cmake @('--build',"shared-peerauth-$backend",'--config','Release','--parallel','4','--','-p:UseMultiToolTask=true','-p:EnforceProcessCountAcrossBuilds=true','-p:CL_MPCount=4')
             Run cmake @('--install',"shared-peerauth-$backend",'--config','Release','--prefix',$prefix)
             $peerDir = "peerauth-peer-$backend"
             $peerOptions = @('-S','tests/peer_authentication_peer','-B',$peerDir,'-A','x64',
@@ -3309,7 +3314,7 @@ jobs:
             '-DENABLE_AEAD_API_PREVIEW=ON',
             '-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=OFF',
             '-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=OFF')
-          Run cmake @('--build','shared-bcrypt-off','--config','Release','--parallel','4')
+          Run cmake @('--build','shared-bcrypt-off','--config','Release','--parallel','4','--','-p:UseMultiToolTask=true','-p:EnforceProcessCountAcrossBuilds=true','-p:CL_MPCount=4')
           Run cmake @('--install','shared-bcrypt-off','--config','Release','--prefix',"$PWD/installed-bcrypt-peerauth-off")
           Run cmake @('-S','tests/peer_authentication_peer','-B','peerauth-peer-bcrypt-off','-A','x64',
             "-DCMAKE_PREFIX_PATH=$PWD/installed-bcrypt-peerauth-off",
