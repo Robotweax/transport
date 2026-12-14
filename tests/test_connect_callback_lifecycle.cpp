@@ -513,3 +513,363 @@ TEST(
     REQUIRE_EQ(replacement_result, 0);
     REQUIRE_EQ(close_result, 0);
 }
+
+TEST(
+    connect_callback_lifecycle_post_terminal_immediate_close_delivers_all_paths)
+{
+    struct Counter {
+        std::atomic_uint calls = 0;
+        std::atomic_int last_error = 0;
+        static void on_cb(
+            void* opaque, SRTSOCKET, int error, const sockaddr*, int)
+        {
+            auto& c = *static_cast<Counter*>(opaque);
+            c.last_error.store(error);
+            c.calls.fetch_add(1);
+        }
+    };
+
+    REQUIRE_EQ(srt_startup(), 0);
+    const int eid = srt_epoll_create();
+    REQUIRE(eid >= 0);
+
+    // 1. Caller late-installed callback + immediate srt_close() on SRT_EPOLL_ERR (F-01 / CI-T02).
+    {
+        const auto listener = srt_create_socket();
+        const auto addr = bind_callback_test_socket(listener);
+        REQUIRE_EQ(
+            srt_listen_callback(
+                listener,
+                [](void*, SRTSOCKET ns, int, const sockaddr*, const char*) {
+                    std::this_thread::sleep_for(10ms);
+                    srt_setrejectreason(ns, 1042);
+                    return -1;
+                },
+                nullptr),
+            0);
+        REQUIRE_EQ(srt_listen(listener, 16), 0);
+        for (int rep = 0; rep < 100; ++rep) {
+            Counter counter;
+            const auto cli = srt_create_socket();
+            const bool async = false;
+            REQUIRE_EQ(
+                srt_setsockflag(cli, SRTO_RCVSYN, &async, sizeof(async)), 0);
+            REQUIRE_EQ(
+                srt_setsockflag(cli, SRTO_SNDSYN, &async, sizeof(async)), 0);
+            int ev = SRT_EPOLL_OUT | SRT_EPOLL_ERR | SRT_EPOLL_IN;
+            REQUIRE_EQ(srt_epoll_add_usock(eid, cli, &ev), 0);
+            REQUIRE_EQ(
+                srt_connect(cli, reinterpret_cast<const sockaddr*>(&addr),
+                    sizeof(addr)),
+                0);
+            REQUIRE_EQ(srt_connect_callback(cli, Counter::on_cb, &counter), 0);
+            SRT_EPOLL_EVENT evs[4];
+            for (int w = 0; w < 100; ++w) {
+                const int n = srt_epoll_uwait(eid, evs, 4, 20);
+                if (n > 0
+                    && ((evs[0].events & SRT_EPOLL_ERR)
+                        || srt_getsockstate(cli) == SRTS_BROKEN)) {
+                    break;
+                }
+            }
+            (void)srt_epoll_remove_usock(eid, cli);
+            REQUIRE_EQ(srt_close(cli), 0);
+            REQUIRE_EQ(counter.calls.load(), 1U);
+            REQUIRE_EQ(
+                counter.last_error.load(), static_cast<int>(SRT_ECONNREJ));
+        }
+        REQUIRE_EQ(srt_close(listener), 0);
+    }
+
+    // 2. Rendezvous late-installed callback + immediate srt_close() on SRT_EPOLL_ERR (F-01 / CI-T02).
+    {
+        for (int rep = 0; rep < 100; ++rep) {
+            Counter counter;
+            const auto s1 = srt_create_socket();
+            const auto s2 = srt_create_socket();
+            const bool async = false;
+            const bool rendezvous = true;
+            const int file = SRTT_FILE;
+            REQUIRE_EQ(
+                srt_setsockflag(s1, SRTO_RCVSYN, &async, sizeof(async)), 0);
+            REQUIRE_EQ(
+                srt_setsockflag(s1, SRTO_SNDSYN, &async, sizeof(async)), 0);
+            REQUIRE_EQ(srt_setsockflag(s1, SRTO_RENDEZVOUS, &rendezvous,
+                           sizeof(rendezvous)),
+                0);
+            REQUIRE_EQ(
+                srt_setsockflag(s2, SRTO_RCVSYN, &async, sizeof(async)), 0);
+            REQUIRE_EQ(
+                srt_setsockflag(s2, SRTO_SNDSYN, &async, sizeof(async)), 0);
+            REQUIRE_EQ(srt_setsockflag(s2, SRTO_RENDEZVOUS, &rendezvous,
+                           sizeof(rendezvous)),
+                0);
+            REQUIRE_EQ(
+                srt_setsockflag(s2, SRTO_TRANSTYPE, &file, sizeof(file)), 0);
+            const auto a1 = bind_callback_test_socket(s1);
+            const auto a2 = bind_callback_test_socket(s2);
+            int ev = SRT_EPOLL_OUT | SRT_EPOLL_ERR | SRT_EPOLL_IN;
+            REQUIRE_EQ(srt_epoll_add_usock(eid, s1, &ev), 0);
+            REQUIRE_EQ(srt_connect(s1, reinterpret_cast<const sockaddr*>(&a2),
+                           sizeof(a2)),
+                0);
+            REQUIRE_EQ(srt_connect_callback(s1, Counter::on_cb, &counter), 0);
+            REQUIRE_EQ(srt_connect(s2, reinterpret_cast<const sockaddr*>(&a1),
+                           sizeof(a1)),
+                0);
+            SRT_EPOLL_EVENT evs[4];
+            for (int w = 0; w < 100; ++w) {
+                const int n = srt_epoll_uwait(eid, evs, 4, 20);
+                if (n > 0
+                    && ((evs[0].events & SRT_EPOLL_ERR)
+                        || srt_getsockstate(s1) == SRTS_BROKEN)) {
+                    break;
+                }
+            }
+            (void)srt_epoll_remove_usock(eid, s1);
+            REQUIRE_EQ(srt_close(s1), 0);
+            REQUIRE_EQ(srt_close(s2), 0);
+            REQUIRE_EQ(counter.calls.load(), 1U);
+        }
+    }
+
+    // 3. Established-session peer SHUTDOWN (A-T12) + immediate srt_close() on SRT_EPOLL_ERR (F-01 / CI-T02).
+    {
+        const auto listener = srt_create_socket();
+        const auto addr = bind_callback_test_socket(listener);
+        REQUIRE_EQ(srt_listen(listener, 16), 0);
+        for (int rep = 0; rep < 100; ++rep) {
+            Counter counter;
+            const auto cli = srt_create_socket();
+            const bool async = false;
+            REQUIRE_EQ(
+                srt_setsockflag(cli, SRTO_RCVSYN, &async, sizeof(async)), 0);
+            REQUIRE_EQ(
+                srt_setsockflag(cli, SRTO_SNDSYN, &async, sizeof(async)), 0);
+            REQUIRE_EQ(srt_connect_callback(cli, Counter::on_cb, &counter), 0);
+            int ev = SRT_EPOLL_OUT | SRT_EPOLL_ERR | SRT_EPOLL_IN;
+            REQUIRE_EQ(srt_epoll_add_usock(eid, cli, &ev), 0);
+            REQUIRE_EQ(
+                srt_connect(cli, reinterpret_cast<const sockaddr*>(&addr),
+                    sizeof(addr)),
+                0);
+            const auto acc = srt_accept(listener, nullptr, nullptr);
+            REQUIRE(acc != SRT_INVALID_SOCK);
+            REQUIRE(wait_for_connected_state(cli));
+            int err_in = SRT_EPOLL_ERR | SRT_EPOLL_IN;
+            REQUIRE_EQ(srt_epoll_update_usock(eid, cli, &err_in), 0);
+            REQUIRE_EQ(srt_close(acc), 0);
+            SRT_EPOLL_EVENT evs[4];
+            for (int w = 0; w < 100; ++w) {
+                const int n = srt_epoll_uwait(eid, evs, 4, 20);
+                if (n > 0
+                    && ((evs[0].events & SRT_EPOLL_ERR)
+                        || srt_getsockstate(cli) == SRTS_BROKEN)) {
+                    break;
+                }
+            }
+            (void)srt_epoll_remove_usock(eid, cli);
+            REQUIRE_EQ(srt_close(cli), 0);
+            REQUIRE_EQ(counter.calls.load(), 1U);
+            REQUIRE_EQ(
+                counter.last_error.load(), static_cast<int>(SRT_ECONNLOST));
+        }
+        REQUIRE_EQ(srt_close(listener), 0);
+    }
+
+    // 4. Local close while SRTS_CONNECTING with late-installed callback must still suppress (A-T08 / CI-T03).
+    {
+        sockaddr_in blackhole {};
+        blackhole.sin_family = AF_INET;
+        blackhole.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        blackhole.sin_port = htons(9);
+        for (int rep = 0; rep < 100; ++rep) {
+            Counter counter;
+            const auto cli = srt_create_socket();
+            const bool async = false;
+            const int conntimeo = 2000;
+            REQUIRE_EQ(
+                srt_setsockflag(cli, SRTO_RCVSYN, &async, sizeof(async)), 0);
+            REQUIRE_EQ(
+                srt_setsockflag(cli, SRTO_SNDSYN, &async, sizeof(async)), 0);
+            REQUIRE_EQ(srt_setsockflag(
+                           cli, SRTO_CONNTIMEO, &conntimeo, sizeof(conntimeo)),
+                0);
+            REQUIRE_EQ(
+                srt_connect(cli, reinterpret_cast<const sockaddr*>(&blackhole),
+                    sizeof(blackhole)),
+                0);
+            REQUIRE_EQ(srt_connect_callback(cli, Counter::on_cb, &counter), 0);
+            REQUIRE_EQ(srt_close(cli), 0);
+            REQUIRE_EQ(counter.calls.load(), 0U);
+        }
+    }
+
+    REQUIRE_EQ(srt_epoll_release(eid), 0);
+    REQUIRE_EQ(srt_cleanup(), 0);
+}
+
+TEST(connect_callback_lifecycle_rejected_socket_edge_vs_level_epoll)
+{
+    struct Counter {
+        std::atomic_uint calls = 0;
+        static void on_cb(void* opaque, SRTSOCKET, int, const sockaddr*, int)
+        {
+            static_cast<Counter*>(opaque)->calls.fetch_add(1);
+        }
+    };
+
+    REQUIRE_EQ(srt_startup(), 0);
+    const auto listener = srt_create_socket();
+    const auto addr = bind_callback_test_socket(listener);
+    REQUIRE_EQ(srt_listen_callback(
+                   listener,
+                   [](void*, SRTSOCKET ns, int, const sockaddr*, const char*) {
+                       srt_setrejectreason(ns, 1042);
+                       return -1;
+                   },
+                   nullptr),
+        0);
+    REQUIRE_EQ(srt_listen(listener, 16), 0);
+
+    for (const bool edge_triggered : {false, true}) {
+        const int eid = srt_epoll_create();
+        REQUIRE(eid >= 0);
+        for (int rep = 0; rep < 10; ++rep) {
+            Counter counter;
+            const auto cli = srt_create_socket();
+            const bool async = false;
+            REQUIRE_EQ(
+                srt_setsockflag(cli, SRTO_RCVSYN, &async, sizeof(async)), 0);
+            REQUIRE_EQ(
+                srt_setsockflag(cli, SRTO_SNDSYN, &async, sizeof(async)), 0);
+            REQUIRE_EQ(srt_connect_callback(cli, Counter::on_cb, &counter), 0);
+            int ev = SRT_EPOLL_OUT | SRT_EPOLL_ERR | SRT_EPOLL_IN;
+            if (edge_triggered)
+                ev |= SRT_EPOLL_ET;
+            REQUIRE_EQ(srt_epoll_add_usock(eid, cli, &ev), 0);
+            REQUIRE_EQ(
+                srt_connect(cli, reinterpret_cast<const sockaddr*>(&addr),
+                    sizeof(addr)),
+                0);
+
+            int wakeups = 0;
+            const auto first_deadline = std::chrono::steady_clock::now() + 2s;
+            while (std::chrono::steady_clock::now() < first_deadline) {
+                SRT_EPOLL_EVENT evs[4];
+                const int n = srt_epoll_uwait(eid, evs, 4, 25);
+                if (n > 0) {
+                    ++wakeups;
+                    break;
+                }
+            }
+            REQUIRE_EQ(wakeups, 1);
+            REQUIRE_EQ(srt_getsockstate(cli), SRTS_BROKEN);
+            REQUIRE_EQ(srt_getrejectreason(cli), 1042);
+
+            // Poll 4 more times while retaining the rejected socket.
+            for (int poll = 0; poll < 4; ++poll) {
+                std::this_thread::sleep_for(15ms);
+                SRT_EPOLL_EVENT evs[4];
+                const int n = srt_epoll_uwait(eid, evs, 4, 0);
+                if (n > 0)
+                    ++wakeups;
+            }
+            if (edge_triggered)
+                REQUIRE_EQ(wakeups, 1);
+            else
+                REQUIRE_EQ(wakeups, 5);
+            (void)srt_epoll_remove_usock(eid, cli);
+            REQUIRE_EQ(srt_close(cli), 0);
+            REQUIRE_EQ(counter.calls.load(), 1U);
+        }
+        REQUIRE_EQ(srt_epoll_release(eid), 0);
+    }
+
+    REQUIRE_EQ(srt_close(listener), 0);
+    REQUIRE_EQ(srt_cleanup(), 0);
+}
+
+TEST(connect_callback_lifecycle_saturated_worker_closes_queued_break)
+{
+    struct State {
+        SRTSOCKET caller = SRT_INVALID_SOCK;
+        std::atomic_bool release = false;
+        std::atomic_bool close_now = false;
+        std::atomic_bool closed = false;
+        std::atomic_int result = SRT_ERROR;
+        std::atomic_uint calls = 0;
+        std::atomic_uint calls_at_close = 0;
+    };
+    REQUIRE_EQ(srt_startup(), 0);
+    const auto listener = srt_create_socket();
+    const auto addr = bind_callback_test_socket(listener);
+    REQUIRE_EQ(srt_listen(listener, 8), 0);
+    auto state = std::make_shared<State>();
+    state->caller = srt_create_socket();
+    REQUIRE_EQ(srt_connect(state->caller,
+                   reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)),
+        0);
+    const auto peer = srt_accept(listener, nullptr, nullptr);
+    REQUIRE(peer != SRT_INVALID_SOCK);
+    REQUIRE_EQ(srt_connect_callback(
+                   state->caller,
+                   [](void* opaque, SRTSOCKET, int, const sockaddr*, int) {
+                       ++static_cast<State*>(opaque)->calls;
+                   },
+                   state.get()),
+        0);
+
+    const auto executor =
+        robotweax::srt::compat::acquire_connect_callback_executor();
+    // Registration starts a worker that must reach its idle handoff first.
+    REQUIRE(wait_for_callback_test_state([&] {
+        const auto snapshot = executor->snapshot();
+        return snapshot.idle == snapshot.workers;
+    }));
+    // Occupy all 64 slots. Only the closing worker can deliver the break
+    // before the test releases the other 63 workers.
+    bool admitted = true;
+    for (unsigned i = 0; i < 63; ++i) {
+        if (!executor->submit({[](void* opaque, int) noexcept {
+                                   static_cast<State*>(opaque)->release.wait(
+                                       false);
+                               },
+                state, 0})) {
+            admitted = false;
+            break;
+        }
+    }
+    const bool submitted =
+        executor->submit({[](void* opaque, int) noexcept {
+                              auto& s = *static_cast<State*>(opaque);
+                              s.close_now.wait(false);
+                              s.result = srt_close(s.caller);
+                              s.calls_at_close = s.calls.load();
+                              s.closed = true;
+                          },
+            state, 0});
+    const int peer_close = srt_close(peer);
+    const bool broken = wait_for_callback_test_state([&] {
+        return srt_getsockstate(state->caller) == SRTS_BROKEN;
+    });
+    const auto calls_before = state->calls.load();
+    state->close_now = true;
+    state->close_now.notify_all();
+    const bool progressed = submitted && wait_finished(state->closed);
+    // Always release the pool before asserting, including on regression.
+    state->release = true;
+    state->release.notify_all();
+    if (!submitted)
+        (void)srt_close(state->caller);
+    REQUIRE_EQ(srt_close(listener), 0);
+    REQUIRE_EQ(srt_cleanup(), 0);
+    REQUIRE(admitted && submitted);
+    REQUIRE_EQ(peer_close, 0);
+    REQUIRE(broken);
+    REQUIRE_EQ(calls_before, 0U);
+    REQUIRE(progressed);
+    REQUIRE_EQ(state->result.load(), 0);
+    REQUIRE_EQ(state->calls_at_close.load(), 1U);
+    REQUIRE_EQ(state->calls.load(), 1U);
+}

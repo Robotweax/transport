@@ -139,7 +139,7 @@ TEST(
     executor.prepare_deferred();
     std::list<ConnectCallbackExecutor::Task> task {
         {block, terminal, SRT_ECONNLOST}};
-    executor.submit_deferred(task);
+    REQUIRE(executor.submit_deferred(task));
     release(active);
     const bool delivered = entered(terminal);
     release(terminal);

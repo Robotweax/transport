@@ -3784,12 +3784,27 @@ TEST(session_recognizes_peer_shutdown_control)
         .send_capacity_packets = 4,
         .receive_capacity_packets = 4,
     }};
-    const std::array<std::byte, 4> padding{};
     PacketView packet;
     packet.kind = PacketKind::control;
     packet.control.type = ControlType::shutdown;
-    packet.payload = padding;
-    REQUIRE(session.receive(packet, 100));
+
+    // Legacy 4-byte zero word (SRT 1.4/1.5) and 4-byte SRT_CLOSE_REASON words
+    // sent by Haivision SRT 1.6.0-dev (PR #2747: INTERNAL=1, OVERFLOW=5, API=7).
+    for (const std::array<std::byte, 4> payload : {
+             std::array<std::byte, 4> {
+                 std::byte {0}, std::byte {0}, std::byte {0}, std::byte {0}},
+             std::array<std::byte, 4> {
+                 std::byte {0}, std::byte {0}, std::byte {0}, std::byte {1}},
+             std::array<std::byte, 4> {
+                 std::byte {0}, std::byte {0}, std::byte {0}, std::byte {5}},
+             std::array<std::byte, 4> {
+                 std::byte {0}, std::byte {0}, std::byte {0}, std::byte {7}},
+             std::array<std::byte, 4> {
+                 std::byte {1}, std::byte {0}, std::byte {0}, std::byte {0}},
+         }) {
+        packet.payload = payload;
+        REQUIRE(session.receive(packet, 100));
+    }
 }
 
 TEST(dynamic_socket_options_change_livecc_rate_without_recreating_session)
