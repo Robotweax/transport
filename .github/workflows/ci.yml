@@ -1308,6 +1308,31 @@ jobs:
             robotweax_srt_compatible_header_test
           ctest --test-dir build-default-shared -C Release \
             -L shared-library --no-tests=error --output-on-failure --timeout 120
+          grep -Fqx 'ENABLE_AEAD_API_PREVIEW:BOOL=ON' build-default-shared/CMakeCache.txt
+          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1:BOOL=ON' build-default-shared/CMakeCache.txt
+          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH:BOOL=ON' build-default-shared/CMakeCache.txt
+      - name: Test minimal AEAD opt-out shared library (Linux)
+        if: runner.os == 'Linux' && (needs.changes.outputs.aead_platform == 'true' || needs.changes.outputs.shared == 'true')
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-minimal-aead-off \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DENABLE_AEAD_API_PREVIEW=OFF \
+            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF \
+            -DROBOTWEAX_SRT_BUILD_TOOLS=OFF
+          grep -Fqx 'ENABLE_AEAD_API_PREVIEW:BOOL=OFF' build-minimal-aead-off/CMakeCache.txt
+          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1:BOOL=OFF' build-minimal-aead-off/CMakeCache.txt
+          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH:BOOL=OFF' build-minimal-aead-off/CMakeCache.txt
+          cmake --build build-minimal-aead-off --parallel 4 \
+            --target robotweax_srt_shared_lifecycle_tests \
+            robotweax_srt_global_lifecycle_tests \
+            robotweax_srt_late_cleanup_tests \
+            robotweax_srt_c_api_test \
+            robotweax_srt_compatible_header_test
+          ctest --test-dir build-minimal-aead-off -C Release \
+            -L shared-library --no-tests=error --output-on-failure --timeout 120
       # The export manifest must hold with peer authentication compiled in
       # and compiled out, and the installed C API must refuse the options
       # when the feature is off.
@@ -2724,8 +2749,12 @@ jobs:
           set -euo pipefail
           cmake --install build-experimental --prefix "$RUNNER_TEMP/exp-stage"
           nm "$RUNNER_TEMP/exp-stage/lib/librobotweax-srt.a" > "$RUNNER_TEMP/exp-stage-symbols.txt"
-          if grep -Fq minimum_refresh_rate_override "$RUNNER_TEMP/exp-stage-symbols.txt"; then
-            echo "Installed PEERAUTH archive contains the test refresh override" >&2
+          set +e
+          grep -Eq "minimum_refresh_rate_override|backup_recheck_|peer_auth_test" "$RUNNER_TEMP/exp-stage-symbols.txt"
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ]; then
+            echo "Installed PEERAUTH archive check failed or leaked test hooks (rc=$rc)" >&2
             exit 1
           fi
           cmake -S tests/peer_authentication_peer -B "$RUNNER_TEMP/exp-peer" \
@@ -3094,8 +3123,12 @@ jobs:
             -DROBOTWEAX_SRT_BUILD_BENCHMARKS=ON
           cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt
           cmake --install bcrypt-peerauth --config Release --prefix bcrypt-peerauth-stage
-          if grep -a -q "minimum_refresh_rate_override" bcrypt-peerauth-stage/lib/*.lib; then
-            echo "Installed bcrypt-peerauth static archive leaked test-only refresh floor override" >&2
+          set +e
+          grep -a -Eq "minimum_refresh_rate_override|backup_recheck_|peer_auth_test" bcrypt-peerauth-stage/lib/*.lib
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ]; then
+            echo "Installed bcrypt-peerauth static archive check failed or leaked test hooks (rc=$rc)" >&2
             exit 1
           fi
           cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt_tests robotweax_srt_peer_auth_p256_benchmark robotweax_srt_peer_auth_keygen robotweax_srt_udp_bridge
@@ -3266,11 +3299,21 @@ jobs:
             Run cmake @('--build',$peerDir,'--config','Release','--parallel','4','--target','peer_authentication_peer')
             Copy-Item "$prefix/bin/*.dll" "$peerDir/Release/"
           }
+          Run cmake @('-S','.', '-B','shared-bcrypt-off','-A','x64',
+            '-DROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt',
+            '-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON',
+            '-DBUILD_SHARED_LIBS=ON',
+            '-DROBOTWEAX_SRT_BUILD_TESTS=OFF',
+            '-DENABLE_AEAD_API_PREVIEW=ON',
+            '-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=OFF',
+            '-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=OFF')
+          Run cmake @('--build','shared-bcrypt-off','--config','Release','--parallel','4')
+          Run cmake @('--install','shared-bcrypt-off','--config','Release','--prefix',"$PWD/installed-bcrypt-peerauth-off")
           Run cmake @('-S','tests/peer_authentication_peer','-B','peerauth-peer-bcrypt-off','-A','x64',
-            "-DCMAKE_PREFIX_PATH=$PWD/installed-bcrypt-Release",
+            "-DCMAKE_PREFIX_PATH=$PWD/installed-bcrypt-peerauth-off",
             '-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON')
           Run cmake @('--build','peerauth-peer-bcrypt-off','--config','Release','--parallel','4','--target','peer_authentication_peer')
-          Copy-Item "$PWD/installed-bcrypt-Release/bin/*.dll" "peerauth-peer-bcrypt-off/Release/"
+          Copy-Item "$PWD/installed-bcrypt-peerauth-off/bin/*.dll" "peerauth-peer-bcrypt-off/Release/"
           Run ./peerauth-peer-bcrypt-off/Release/peer_authentication_peer.exe @('caller','0','unavailable')
           Run python @('interop/run_peer_authentication_compat.py',
             '--enabled-peer','peerauth-peer-bcrypt/Release/peer_authentication_peer.exe',

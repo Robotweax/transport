@@ -1,9 +1,11 @@
 # Experimental ACP1 runtime-control authentication
 
-ACP1 is an **experimental, unstable prototype**, behind
-`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON` (default `OFF`). It is not a supported
-security profile or a release compatibility promise. The wire values below
-are provisional.
+ACP1 is compiled by default behind
+`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON` (defaults to
+`${ENABLE_AEAD_API_PREVIEW}`, i.e. `ON`), while runtime activation
+(`SRTO_ROBOTWEAX_ACP1_REQUIRED`) remains `false` by default. Wire values remain
+provisional until Stage B external cryptographic audit sign-off and the 0.5.0
+wire freeze.
 
 **Qualification and provenance ([issue #190](https://github.com/Robotweax/transport/issues/190)):**
 Symbolic protocol properties—confidentiality of initial and rotated `AES-GCM`

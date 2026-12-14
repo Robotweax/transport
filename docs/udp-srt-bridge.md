@@ -196,11 +196,11 @@ integrity; read [Security](../SECURITY.md) and the
 
 ## Optional experimental P-256 peer authentication
 
-In builds configured with `ENABLE_AEAD_API_PREVIEW=ON`,
+In default OpenSSL and Windows BCrypt builds (`ENABLE_AEAD_API_PREVIEW=ON`,
 `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON`, and
-`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`, the bridge accepts
-`--peer-auth hybrid-psk` or `--peer-auth passwordless` for Caller/Listener
-sessions (Rendezvous is unsupported):
+`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON` are enabled by default), the
+bridge accepts `--peer-auth hybrid-psk` or `--peer-auth passwordless` for
+Caller/Listener sessions (Rendezvous is unsupported):
 
 - `--peer-auth hybrid-psk` enables AES-256-GCM, `SRTO_ROBOTWEAX_SESSIONAUTH`,
   ACP1 runtime-control authentication, and mutual P-256 identity verification.

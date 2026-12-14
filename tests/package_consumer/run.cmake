@@ -267,6 +267,14 @@ if(ROBOTWEAX_SRT_AEAD_API_PREVIEW)
     list(APPEND configure_command
         -DROBOTWEAX_SRT_EXPECT_AEAD_API_PREVIEW=ON)
 endif()
+if(ROBOTWEAX_SRT_EXPERIMENTAL_ACP1)
+    list(APPEND configure_command
+        -DROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_ACP1=ON)
+endif()
+if(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)
+    list(APPEND configure_command
+        -DROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_PEERAUTH=ON)
+endif()
 foreach(flag_variable IN ITEMS
         C_FLAGS
         CXX_FLAGS
@@ -345,6 +353,14 @@ if((ROBOTWEAX_SRT_SYSTEM_NAME STREQUAL "Linux" OR
         list(APPEND consumer_cxx_arguments
             -DROBOTWEAX_SRT_EXPECT_AEAD_API_PREVIEW=1)
     endif()
+    if(ROBOTWEAX_SRT_EXPERIMENTAL_ACP1)
+        list(APPEND consumer_cxx_arguments
+            -DROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_ACP1=1)
+    endif()
+    if(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)
+        list(APPEND consumer_cxx_arguments
+            -DROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_PEERAUTH=1)
+    endif()
     set(pkgconfig_consumer
         "${ROBOTWEAX_SRT_TEST_ROOT}/robotweax_srt_pkgconfig_consumer")
     run_checked("pkg-config consumer build"
@@ -406,6 +422,13 @@ if((ROBOTWEAX_SRT_SYSTEM_NAME STREQUAL "Linux" OR
     endif()
     if(ROBOTWEAX_SRT_AEAD_API_PREVIEW)
         list(APPEND c_driver_arguments -DROBOTWEAX_SRT_EXPECT_AEAD_API_PREVIEW=1)
+    endif()
+    if(ROBOTWEAX_SRT_EXPERIMENTAL_ACP1)
+        list(APPEND c_driver_arguments -DROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_ACP1=1)
+    endif()
+    if(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)
+        list(APPEND c_driver_arguments
+            -DROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_PEERAUTH=1)
     endif()
     set(c_object "${ROBOTWEAX_SRT_TEST_ROOT}/pkgconfig-c-consumer.o")
     set(c_executable "${ROBOTWEAX_SRT_TEST_ROOT}/pkgconfig-c-consumer")

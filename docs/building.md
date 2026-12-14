@@ -74,8 +74,9 @@ For unqualified mobile cross-build experiments, see
 | `ROBOTWEAX_SRT_WARNINGS_AS_ERRORS` | `ON` | Treat library warnings as errors |
 | `ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT` | `OFF` | Install opt-in `srt.pc` metadata for shared-library consumers such as FFmpeg |
 | `ROBOTWEAX_SRT_WINDOWS_TIMER_PERIOD` | `ON` | Windows only: hold a one millisecond timer period while sockets exist |
-| `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1` | `OFF` | Build the [experimental ACP1 prototype](experimental-acp1.md) |
-| `ENABLE_AEAD_API_PREVIEW` | `OFF` | Enable the released Robotweax 0.2 AES-GCM extension |
+| `ENABLE_AEAD_API_PREVIEW` | `ON` | Build the released Robotweax 0.2 AES-GCM extension API (runtime opt-in via `SRTO_CRYPTOMODE=2`; set `OFF` for the minimal SRT 1.5.7 profile) |
+| `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1` | `${ENABLE_AEAD_API_PREVIEW}` (`ON`) | Build [ACP1 authenticated runtime controls](experimental-acp1.md) (runtime opt-in `OFF` via `SRTO_ROBOTWEAX_ACP1_REQUIRED`) |
+| `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH` | OpenSSL / BCrypt: `ON`; Mbed TLS: `OFF` | Build [pinned-key P-256 peer authentication](peer-authentication.md) (runtime opt-in `OFF` via `SRTO_ROBOTWEAX_PEERAUTH_POLICY`) |
 
 Native benchmarks and protocol tools use source-level C++ implementation
 interfaces. A shared-library build therefore requires those two options to be

@@ -4,12 +4,14 @@ Since 0.2.0, Robotweax Transport provides two encryption profiles:
 
 | Profile | Availability | Security property |
 | --- | --- | --- |
-| AES-CTR | Default SRT 1.5.7-compatible build | Payload confidentiality |
-| AES-GCM | Explicit `ENABLE_AEAD_API_PREVIEW` build | Payload confidentiality and authentication |
+| AES-CTR | Default runtime cipher (`SRTO_CRYPTOMODE=0` or `1`) and minimal `-DENABLE_AEAD_API_PREVIEW=OFF` SRT 1.5.7 profile | Payload confidentiality |
+| AES-GCM | Compiled by default (`ENABLE_AEAD_API_PREVIEW=ON`); runtime opt-in via `SRTO_CRYPTOMODE=2` | Payload confidentiality and authentication |
 
-The GCM build option retains its historical preview name. Since 0.2.0 it selects
-the released, default-off Robotweax extension; it does not make GCM part of the
-default SRT 1.5.7 public header or claim a complete SRT 1.6 API.
+The GCM build option retains its historical preview name. It defaults to `ON` so
+release candidates and consumers can opt in to AES-GCM at runtime via
+`SRTO_CRYPTOMODE=2`, while leaving default runtime encryption on AES-CTR and
+keeping `-DENABLE_AEAD_API_PREVIEW=OFF` available for the minimal SRT 1.5.7
+public header profile.
 
 Both profiles use HSv5 key-material exchange, even/odd traffic keys, runtime
 KMREQ/KMRSP rotation, and independent transmit and receive state. The complete
@@ -18,7 +20,8 @@ GCM wire and negotiation rules are defined in the
 
 ## Building
 
-The default build supports AES-CTR:
+Default builds compile AES-GCM support in (`ENABLE_AEAD_API_PREVIEW=ON`,
+runtime default still AES-CTR):
 
 ```sh
 cmake -S . -B build \
@@ -26,13 +29,14 @@ cmake -S . -B build \
 cmake --build build --parallel
 ```
 
-Enable the AES-GCM extension explicitly:
+To build the minimal SRT 1.5.7 profile without the AES-GCM, ACP1, or peer
+authentication extensions:
 
 ```sh
-cmake -S . -B build-gcm \
+cmake -S . -B build-minimal \
   -DCMAKE_BUILD_TYPE=Release \
-  -DENABLE_AEAD_API_PREVIEW=ON
-cmake --build build-gcm --parallel
+  -DENABLE_AEAD_API_PREVIEW=OFF
+cmake --build build-minimal --parallel
 ```
 
 An extension-enabled CMake package propagates the matching compile definition

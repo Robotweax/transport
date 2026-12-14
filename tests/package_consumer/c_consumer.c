@@ -31,6 +31,16 @@ _Static_assert(SRT_REJX_NOROOM == 1507, "SRT_REJX_NOROOM");
 #error "the installed target did not propagate its AES-GCM API contract"
 #endif
 
+#if defined(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_ACP1)                            \
+    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_ACP1)
+#error "the installed target did not propagate its ACP1 contract"
+#endif
+
+#if defined(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_PEERAUTH)                        \
+    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)
+#error "the installed target did not propagate its PEERAUTH contract"
+#endif
+
 #ifdef ENABLE_AEAD_API_PREVIEW
 _Static_assert(SRTO_CRYPTOMODE == 62, "AES-GCM socket option ABI");
 _Static_assert(SRT_REJ_CRYPTO == 17, "AES-GCM rejection ABI");
@@ -136,6 +146,46 @@ int main(void)
         (void)srt_close(socket);
         (void)srt_cleanup();
         return 4;
+    }
+#endif
+
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
+    bool acp1_required = true;
+    int acp1_required_size = (int)sizeof(acp1_required);
+    bool acp1_active = true;
+    int acp1_active_size = (int)sizeof(acp1_active);
+    if (srt_getsockflag(socket, SRTO_ROBOTWEAX_ACP1_REQUIRED, &acp1_required,
+            &acp1_required_size)
+            != 0
+        || acp1_required_size != (int)sizeof(acp1_required) || acp1_required
+        || srt_getsockflag(socket, SRTO_ROBOTWEAX_ACP1_ACTIVE, &acp1_active,
+               &acp1_active_size)
+            != 0
+        || acp1_active_size != (int)sizeof(acp1_active) || acp1_active) {
+        (void)srt_close(socket);
+        (void)srt_cleanup();
+        return 14;
+    }
+#endif
+
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    int32_t peerauth_policy = -1;
+    int peerauth_policy_size = (int)sizeof(peerauth_policy);
+    int32_t peerauth_mode = -1;
+    int peerauth_mode_size = (int)sizeof(peerauth_mode);
+    if (srt_getsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_POLICY,
+            &peerauth_policy, &peerauth_policy_size)
+            != 0
+        || peerauth_policy_size != (int)sizeof(peerauth_policy)
+        || peerauth_policy != ROBOTWEAX_SRT_EXTENSION_OFF
+        || srt_getsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_MODE, &peerauth_mode,
+               &peerauth_mode_size)
+            != 0
+        || peerauth_mode_size != (int)sizeof(peerauth_mode)
+        || peerauth_mode != ROBOTWEAX_SRT_PEERAUTH_MODE_HYBRID_PSK) {
+        (void)srt_close(socket);
+        (void)srt_cleanup();
+        return 15;
     }
 #endif
 

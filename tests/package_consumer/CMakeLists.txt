@@ -16,6 +16,14 @@ if(ROBOTWEAX_SRT_EXPECT_AEAD_API_PREVIEW)
     add_compile_definitions(ROBOTWEAX_SRT_EXPECT_AEAD_API_PREVIEW=1)
 endif()
 
+if(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_ACP1)
+    add_compile_definitions(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_ACP1=1)
+endif()
+
+if(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_PEERAUTH)
+    add_compile_definitions(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_PEERAUTH=1)
+endif()
+
 add_executable(robotweax_srt_c_consumer c_consumer.c)
 set_target_properties(robotweax_srt_c_consumer
     PROPERTIES LINKER_LANGUAGE CXX)

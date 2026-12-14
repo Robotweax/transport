@@ -19,6 +19,16 @@ static_assert(srt_logging::LogLevel::debug == LOG_DEBUG);
 #error "the installed target did not propagate its AES-GCM API contract"
 #endif
 
+#if defined(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_ACP1)                            \
+    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_ACP1)
+#error "the installed target did not propagate its ACP1 contract"
+#endif
+
+#if defined(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_PEERAUTH)                        \
+    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)
+#error "the installed target did not propagate its PEERAUTH contract"
+#endif
+
 #ifdef ENABLE_AEAD_API_PREVIEW
 static_assert(SRTO_CRYPTOMODE == 62);
 static_assert(SRT_REJ_CRYPTO == 17);
