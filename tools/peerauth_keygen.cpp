@@ -470,18 +470,16 @@ void encode_hex_into(std::span<const std::byte> bytes, std::span<char> output,
 #endif
 }
 
-void remove_file_best_effort(const std::filesystem::path& path) noexcept
+bool remove_output_file(const std::filesystem::path& path) noexcept
 {
     if (path.empty()) {
-        return;
+        return true;
     }
 #if defined(_WIN32)
-    try {
-        DeleteFileW(path.wstring().c_str());
-    } catch (...) {
-    }
+    return DeleteFileW(path.c_str()) != 0
+        || GetLastError() == ERROR_FILE_NOT_FOUND;
 #else
-    ::unlink(path.c_str());
+    return ::unlink(path.c_str()) == 0 || errno == ENOENT;
 #endif
 }
 
@@ -714,6 +712,35 @@ public:
         return staged;
     }
 
+    // Keep the original public file (including its metadata) available
+    // until the second publish succeeds. Never unlink a colliding name.
+    [[nodiscard]] StagedOutputFile preserve_public_output() const
+    {
+        validate_output_target(target_path_.string(), true);
+        StagedOutputFile previous;
+        previous.target_path_ = target_path_;
+        previous.parent_dir_ = parent_dir_;
+        previous.tmp_path_ = tmp_path_;
+        previous.tmp_path_ += ".rollback.tmp";
+        previous.allow_overwrite_ = true;
+        std::filesystem::create_hard_link(target_path_, previous.tmp_path_);
+        previous.committed_ = false;
+        return previous;
+    }
+
+    void restore_public_output()
+    {
+        try {
+            publish();
+        } catch (...) {
+            // Leave the original available for manual recovery.
+            committed_ = true;
+            throw std::runtime_error(
+                "public output rollback failed, original retained at "
+                + tmp_path_.string());
+        }
+    }
+
     void publish()
     {
         if (committed_ || tmp_path_.empty()) {
@@ -759,7 +786,7 @@ public:
                     "failed publishing output file: " + target_path_.string());
             }
             committed_ = true;
-            remove_file_best_effort(tmp_path_);
+            (void)remove_output_file(tmp_path_);
             tmp_path_.clear();
         }
         fsync_directory_best_effort(parent_dir_);
@@ -770,7 +797,7 @@ private:
     void cleanup() noexcept
     {
         if (!committed_ && !tmp_path_.empty()) {
-            remove_file_best_effort(tmp_path_);
+            (void)remove_output_file(tmp_path_);
             tmp_path_.clear();
             committed_ = true;
         }
@@ -1007,6 +1034,10 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
         staged_pub = stage_key_material(
             pub_out, public_key, format, false, replace_public, provider);
     }
+    std::optional<StagedOutputFile> previous_pub;
+    if (staged_key && staged_pub && replace_public) {
+        previous_pub = staged_pub->preserve_public_output();
+    }
     bool pub_published = false;
     try {
         if (staged_pub.has_value()) {
@@ -1014,6 +1045,12 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
             pub_published = true;
         }
         if (staged_key.has_value()) {
+#ifdef ROBOTWEAX_SRT_TEST_FAIL_KEY_PUBLISH
+            if (pub_published) {
+                throw std::runtime_error(
+                    "injected private output publish failure");
+            }
+#endif
             staged_key->publish();
         }
     } catch (...) {
@@ -1025,8 +1062,14 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
                 && std::filesystem::exists(pub_out, ec) && !ec
                 && std::filesystem::equivalent(key_out, pub_out, ec) && !ec;
         }
-        if (pub_published && !pub_existed) {
-            remove_file_best_effort(std::filesystem::path {pub_out});
+        if (pub_published) {
+            if (previous_pub) {
+                previous_pub->restore_public_output();
+            } else if (!remove_output_file(pub_out)) {
+                throw std::runtime_error(
+                    "failed removing new public output during rollback: "
+                    + pub_out);
+            }
         }
         if (case_alias_collision) {
             throw std::runtime_error(

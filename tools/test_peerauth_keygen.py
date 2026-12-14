@@ -246,6 +246,7 @@ def parse_kv(stdout: str) -> dict[str, str]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--failure-binary", type=Path)
     args = parser.parse_args()
     binary = args.binary.resolve()
 
@@ -298,6 +299,37 @@ def main() -> None:
             mode = stat.S_IMODE(key_path.stat().st_mode)
             assert mode == 0o600, oct(mode)
         assert_windows_owner_only_dacl(key_path)
+        assert_no_temp_files(root)
+
+        if args.failure_binary:
+            # Fail only after public publication, with and without a prior file.
+            original = pub_path.stat()
+            new_pub = root / "new.pub"
+            for target in (pub_path, new_pub):
+                result = run_cli(
+                    args.failure_binary.resolve(),
+                    ["generate", "--force", "--key-out", str(key_path),
+                     "--pub-out", str(target)],
+                    expect_ok=False,
+                )
+                assert "injected private output publish failure" in result.stderr
+                assert key_path.read_bytes() == raw_key
+                assert pub_path.read_bytes() == raw_pub
+                assert os.path.samestat(original, pub_path.stat())
+                assert not new_pub.exists()
+                assert_no_temp_files(root)
+
+        # A successful forced replacement must also retire the rollback link.
+        pair_key = root / "replace.key"
+        pair_pub = root / "replace.pub"
+        pair_key.write_bytes(b"old key")
+        pair_pub.write_bytes(b"old public")
+        run_cli(binary, ["generate", "--force", "--key-out", str(pair_key),
+                         "--pub-out", str(pair_pub)])
+        derived = json.loads(run_cli(
+            binary, ["derive", "--key-file", str(pair_key), "--json"]
+        ).stdout)
+        assert pair_pub.read_bytes().hex() == derived["public_key"]
         assert_no_temp_files(root)
 
         # Overwrite refused without --force; file unchanged.

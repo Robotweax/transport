@@ -1367,5 +1367,14 @@ refuse symbolic links and Windows reparse points, never reuse a pre-existing
 inode or ACL on `--force`, and leave neither partial temporary files nor an
 orphaned private key if writing fails. The public output must be a different
 file from the private input or output, even with `--force`.
+
+When `generate --force` replaces an existing public file as part of a pair,
+it first preserves the original with a temporary hard link. If the filesystem
+cannot create that link, both outputs remain unchanged. If publishing the
+private file fails, the tool restores the original public file or removes
+a newly created one. If restoration fails, the error reports the recovery
+path. Each replacement is atomic individually. A crash between replacements
+can still leave a mismatched pair.
+
 These files work directly with `robotweax_srt_udp_bridge --peer-auth`; see
 [UDP/SRT bridge](udp-srt-bridge.md#optional-experimental-p-256-peer-authentication).
