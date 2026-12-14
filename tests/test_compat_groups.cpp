@@ -68,8 +68,55 @@ using robotweax::srt::compat::ConnectionRuntime;
 using robotweax::srt::IpEndpoint;
 using robotweax::srt::SequenceNumber;
 
+struct AtomicMicros {
+    std::atomic<std::uint64_t> value {0};
+
+    AtomicMicros() = default;
+    AtomicMicros(std::uint64_t initial) noexcept
+        : value(initial)
+    {
+    }
+    AtomicMicros(const AtomicMicros& other) noexcept
+        : value(other.load())
+    {
+    }
+
+    AtomicMicros& operator=(std::uint64_t next) noexcept
+    {
+        value.store(next, std::memory_order_release);
+        return *this;
+    }
+
+    AtomicMicros& operator=(const AtomicMicros& other) noexcept
+    {
+        value.store(other.load(), std::memory_order_release);
+        return *this;
+    }
+
+    AtomicMicros& operator+=(std::uint64_t delta) noexcept
+    {
+        value.fetch_add(delta, std::memory_order_acq_rel);
+        return *this;
+    }
+
+    std::uint64_t operator++() noexcept
+    {
+        return value.fetch_add(1U, std::memory_order_acq_rel) + 1U;
+    }
+
+    [[nodiscard]] std::uint64_t load() const noexcept
+    {
+        return value.load(std::memory_order_acquire);
+    }
+
+    operator std::uint64_t() const noexcept
+    {
+        return load();
+    }
+};
+
 struct TestClock {
-    std::uint64_t now_microseconds = 0;
+    AtomicMicros now_microseconds {0};
     std::shared_ptr<robotweax::srt::compat::DatagramChannel> channel;
     std::uint16_t peer_receive_delay_milliseconds = 0;
 };
@@ -81,7 +128,23 @@ struct CapturedGroupDatagrams {
 
 std::uint64_t read_test_clock(void* context) noexcept
 {
-    return static_cast<TestClock*>(context)->now_microseconds;
+    return static_cast<TestClock*>(context)->now_microseconds.load();
+}
+
+void suppress_backup_background_rechecks(
+    const std::shared_ptr<robotweax::srt::compat::GroupRecord>& record) noexcept
+{
+    if (record == nullptr) {
+        return;
+    }
+    std::lock_guard lock(record->mutex);
+    record->backup_recheck_scheduled = true;
+    record->backup_recheck_deadline =
+        std::chrono::steady_clock::time_point::min();
+    record->backup_probe_recheck_scheduled = true;
+    record->backup_probe_recheck_deadline =
+        std::chrono::steady_clock::time_point::min();
+    record->backup_join_recheck_scheduled = true;
 }
 
 robotweax::srt::UdpIoResult accept_test_datagram(
@@ -192,8 +255,9 @@ std::shared_ptr<ConnectionRuntime> attach_group_runtime(SRTSOCKET group,
                         : clock->peer_receive_delay_milliseconds,
                 },
             .origin = origin,
-            .handshake_arrival_microseconds =
-                clock == nullptr ? 0 : clock->now_microseconds,
+            .handshake_arrival_microseconds = clock == nullptr
+                ? std::uint64_t {0}
+                : clock->now_microseconds.load(),
             .peer_handshake_timestamp = handshake_timestamp,
             .now_function = clock == nullptr ? nullptr : read_test_clock,
             .now_context = clock,
@@ -274,6 +338,7 @@ struct BackupProbeDecisionFixture {
         clock.channel->set_send_hook_for_testing(accept_test_datagram, nullptr);
         record = GroupRegistry::instance().find(group);
         REQUIRE(record != nullptr);
+        suppress_backup_background_rechecks(record);
         initial = SequenceNumber {record->initial_sequence};
         original_runtime = attach_group_runtime(
             group, original, initial.value(), original_weight, &clock);
@@ -286,6 +351,10 @@ struct BackupProbeDecisionFixture {
     ~BackupProbeDecisionFixture()
     {
         (void)srt_close(group);
+        if (record != nullptr) {
+            // Drain any in-flight recheck before destroying TestClock.
+            std::lock_guard drain(record->send_mutex);
+        }
         if (candidate_runtime == nullptr) {
             (void)srt_close(candidate);
         }
@@ -5269,6 +5338,10 @@ struct BackupReplayJoinFixture {
     ~BackupReplayJoinFixture()
     {
         (void)srt_close(group);
+        if (record != nullptr) {
+            // Drain any in-flight background recheck before destroying TestClock.
+            std::lock_guard drain(record->send_mutex);
+        }
     }
 
     [[nodiscard]] GroupRegistry::ConnectDescription describe() const
@@ -5634,6 +5707,7 @@ TEST(compat_backup_group_ack_qualifies_a_silent_active_replacement)
     const SRTSOCKET preferred = srt_create_socket();
     const auto group_record = GroupRegistry::instance().find(group);
     REQUIRE(group_record != nullptr);
+    suppress_backup_background_rechecks(group_record);
     std::uint32_t initial_sequence = 0;
     {
         std::lock_guard lock(group_record->mutex);
@@ -5696,6 +5770,7 @@ TEST(compat_backup_group_qualifies_a_better_path_in_parallel_before_promotion)
     const SRTSOCKET preferred = srt_create_socket();
     const auto group_record = GroupRegistry::instance().find(group);
     REQUIRE(group_record != nullptr);
+    suppress_backup_background_rechecks(group_record);
     std::uint32_t initial_sequence = 0;
     {
         std::lock_guard lock(group_record->mutex);
@@ -6449,6 +6524,7 @@ TEST(compat_backup_group_member_stability_controls_failover_and_qualification)
         const SRTSOCKET backup = srt_create_socket();
         const auto group_record = GroupRegistry::instance().find(group);
         REQUIRE(group_record != nullptr);
+        suppress_backup_background_rechecks(group_record);
         const std::int32_t group_minimum = override_active ? 1'600 : 800;
         REQUIRE_EQ(srt_setsockflag(group, SRTO_GROUPMINSTABLETIMEO,
                        &group_minimum, sizeof(group_minimum)),
@@ -10063,6 +10139,7 @@ TEST(
 
     auto group_record = GroupRegistry::instance().find(group);
     REQUIRE(group_record != nullptr);
+    suppress_backup_background_rechecks(group_record);
     const SequenceNumber initial {group_record->initial_sequence};
 
     TestClock primary_clock {.now_microseconds = 10'000,
@@ -10329,6 +10406,7 @@ TEST(compat_backup_idle_standby_dropreq_does_not_disturb_primary_receiver)
     REQUIRE(group != SRT_INVALID_SOCK);
     auto group_record = GroupRegistry::instance().find(group);
     REQUIRE(group_record != nullptr);
+    suppress_backup_background_rechecks(group_record);
     const SequenceNumber initial {group_record->initial_sequence};
 
     TestClock clock {.now_microseconds = 1'000'000,
