@@ -31,6 +31,10 @@ inline std::atomic<std::uint64_t> maximum_peer_auth_kek_wraps_override {0};
 // contention and scheduler/executor full-queue retries.
 inline std::atomic<std::uint64_t> backup_recheck_busy_rearm_count {0};
 inline std::atomic<std::uint64_t> backup_recheck_response_busy_rearm_count {0};
+inline std::atomic<std::uint64_t> backup_recheck_probe_busy_rearm_count {0};
+inline std::atomic<std::uint64_t> backup_recheck_probe_armed_count {0};
+inline std::atomic<std::uint64_t> backup_recheck_probe_fired_count {0};
+inline std::atomic<std::uint64_t> backup_recheck_probe_stale_reject_count {0};
 inline std::atomic<std::uint64_t> backup_recheck_full_retry_count {0};
 inline std::atomic<std::uint32_t> backup_recheck_inject_scheduler_full {0};
 inline std::atomic<std::uint32_t> backup_recheck_inject_executor_full {0};

@@ -1125,6 +1125,12 @@ void set_backup_authority_locked(
                 && probe_tracking.caller_committed
                 && !probe_tracking.ack_interval_overflow && covers_replay
                 && (probe_clean_ack_observed || live_clean_ack);
+#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
+            if (!qualified && elapsed && !authenticated_fresh) {
+                peer_auth_test::backup_recheck_probe_stale_reject_count
+                    .fetch_add(1U, std::memory_order_relaxed);
+            }
+#endif
         } else {
             const auto probe_ack = probe->response_health.peer_ack;
             const bool acknowledged = probe_ack.progress_from(probe_start) > 0
@@ -1709,10 +1715,20 @@ void recheck_backup_group_impl(const std::shared_ptr<GroupRecord>& group,
                 peer_auth_test::backup_recheck_response_busy_rearm_count
                     .fetch_add(1U, std::memory_order_relaxed);
             }
+            if (reason == BackupRecheck::probe_deadline && has_active_probe) {
+                peer_auth_test::backup_recheck_probe_busy_rearm_count.fetch_add(
+                    1U, std::memory_order_relaxed);
+            }
         }
 #endif
         return;
     }
+#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
+    if (reason == BackupRecheck::probe_deadline) {
+        peer_auth_test::backup_recheck_probe_fired_count.fetch_add(
+            1U, std::memory_order_relaxed);
+    }
+#endif
     bool retry_cold_replay = false;
     BackupRecheckDelays delays {};
     try {
@@ -2038,8 +2054,15 @@ void schedule_backup_recheck(const std::shared_ptr<GroupRecord>& group,
                 status =
                     scheduler->schedule_at(affinity, deadline, task).status;
             }
-            if (status == RuntimeScheduler::SubmitStatus::accepted)
+            if (status == RuntimeScheduler::SubmitStatus::accepted) {
+#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
+                if (reason == BackupRecheck::probe_deadline) {
+                    peer_auth_test::backup_recheck_probe_armed_count.fetch_add(
+                        1U, std::memory_order_relaxed);
+                }
+#endif
                 return;
+            }
             if (status == RuntimeScheduler::SubmitStatus::full) {
                 // Keep the original pending flag, token and absolute deadline.
                 // Coalesce later requests as usual.
@@ -2054,6 +2077,10 @@ void schedule_backup_recheck(const std::shared_ptr<GroupRecord>& group,
 #ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
                         peer_auth_test::backup_recheck_full_retry_count
                             .fetch_add(1U, std::memory_order_relaxed);
+                        if (reason == BackupRecheck::probe_deadline) {
+                            peer_auth_test::backup_recheck_probe_armed_count
+                                .fetch_add(1U, std::memory_order_relaxed);
+                        }
 #endif
                         return;
                     }
