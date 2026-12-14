@@ -316,7 +316,7 @@ Error CryptoSession::start_peer_authentication(
         return Error::cryptographic_failure;
     const auto imported = authentication->import_peer_key(exchange.is_caller(),
         std::span<const std::byte, 32>(root.data(), 32), exchange.is_ag1(),
-        caller_control, listener_control);
+        caller_control, listener_control, group_bound);
     if (imported != Error::none)
         return imported;
     // Salt is IV material only in this profile, never input to a runtime PBKDF.
@@ -382,7 +382,7 @@ Error CryptoSession::complete_group_bound_pre_ack() noexcept
 std::uint64_t CryptoSession::pre_ack_ceiling() const noexcept
 {
     return std::min<std::uint64_t>(
-        refresh_overrun_limit(), maximum_group_bound_pre_ack_positions);
+        2U * effective_refresh_rate(), maximum_group_bound_pre_ack_positions);
 }
 #endif
 
@@ -626,8 +626,10 @@ Error SharedTransmitKeySchedule::key_for(
     return Error::none;
 }
 
-CryptoSession::~CryptoSession()
+void CryptoSession::erase_key_material() noexcept
 {
+    erased_while_enabled_ = erased_while_enabled_ || enabled();
+    key_material_erased_ = true;
     erase_slot(transmit_even_);
     erase_slot(transmit_odd_);
     erase_slot(receive_even_);
@@ -639,13 +641,16 @@ CryptoSession::~CryptoSession()
         retired.length = 0;
     }
     provider_.secure_erase(passphrase_);
+    passphrase_size_ = 0;
     for (auto& cache : kek_cache_) {
         provider_.secure_erase(cache.key);
         provider_.secure_erase(cache.salt);
         cache.length = 0;
     }
     provider_.secure_erase(pending_key_material_.bytes);
+    pending_key_material_.size = 0;
     provider_.secure_erase(key_material_response_.bytes);
+    key_material_response_.size = 0;
     for (auto& material : received_key_material_history_) {
         provider_.secure_erase(material.bytes);
         material.size = 0;
@@ -654,6 +659,14 @@ CryptoSession::~CryptoSession()
         provider_.secure_erase(material.bytes);
         material.size = 0;
     }
+    if (session_authentication_ != nullptr) {
+        session_authentication_->erase_keys();
+    }
+}
+
+CryptoSession::~CryptoSession()
+{
+    erase_key_material();
 }
 
 Error CryptoSession::validate_configuration() const noexcept
@@ -1618,6 +1631,7 @@ Error CryptoSession::build_sender_key_material(
 
     const CryptoSuite* suite = crypto_suite_for_mode(primary->mode);
     if (suite == nullptr) {
+        provider_.secure_erase(plaintext);
         return Error::invalid_state;
     }
 
@@ -1695,6 +1709,8 @@ Error CryptoSession::accept_key_material(
     std::span<const std::byte> request,
     bool clone_for_bidirectional_sender) noexcept
 {
+    if (key_material_erased_)
+        return Error::invalid_state;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_ && clone_for_bidirectional_sender)
         return Error::invalid_state;
@@ -1975,6 +1991,9 @@ Error CryptoSession::acknowledge_key_material(
     std::span<const std::byte> response,
     bool clone_for_bidirectional_receiver) noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_ && clone_for_bidirectional_receiver)
         return Error::invalid_state;
@@ -2126,6 +2145,8 @@ Error CryptoSession::continue_without_peer_key(CryptoState reported) noexcept
 
 Error CryptoSession::prepare_rotation() noexcept
 {
+    if (key_material_erased_)
+        return Error::invalid_state;
     if (!enabled() || shared_schedule_ != nullptr)
         return Error::none;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
@@ -2192,6 +2213,9 @@ void CryptoSession::set_preannouncement_floor(std::uint64_t positions) noexcept
 
 Error CryptoSession::note_data_packet_sent() noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     if (!enabled() || shared_schedule_ != nullptr)
         return Error::none;
     prepared_packet_sent_ = true;
@@ -2200,6 +2224,9 @@ Error CryptoSession::note_data_packet_sent() noexcept
 
 Error CryptoSession::prepare_data_packet(std::uint64_t position) noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     if (!enabled() || shared_schedule_ != nullptr)
         return Error::none;
     if (prepared_sequence_position_known_) {
@@ -2243,7 +2270,7 @@ Error CryptoSession::prepare_data_packet(std::uint64_t position) noexcept
         }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (peer_auth_group_bound_ && !unacknowledged_sending_
-            && !(rotation_prepared_ && pending_acknowledged_)) {
+            && !(rotation_prepared_ && pending_acknowledged_) && skipped > 0U) {
             const std::uint64_t overrun = refresh_overrun_limit();
             if (skipped >= overrun
                 || packets_on_active_key_ >= overrun - skipped
@@ -2507,6 +2534,9 @@ Error CryptoSession::note_sequences_consumed(std::uint64_t count) noexcept
 
 bool CryptoSession::ready_to_send_data() const noexcept
 {
+    if (key_material_erased_) {
+        return false;
+    }
     if (!enabled()) {
         return true;
     }
@@ -2563,12 +2593,15 @@ bool CryptoSession::ready_to_send_data() const noexcept
 
 std::uint64_t CryptoSession::refresh_overrun_limit() const noexcept
 {
-    const std::uint64_t cap =
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-        peer_auth_group_bound_ ? maximum_group_bound_pre_ack_positions :
+    if (peer_auth_group_bound_) {
+        // GROUP_BOUND sessions never overrun past effective_refresh_rate();
+        // sequential DATA pauses at the rotation boundary until KMRSP.
+        return effective_refresh_rate();
+    }
 #endif
-                               maximum_sequences_per_key;
-    return std::min<std::uint64_t>(2U * effective_refresh_rate(), cap);
+    return std::min<std::uint64_t>(
+        2U * effective_refresh_rate(), maximum_sequences_per_key);
 }
 
 std::size_t CryptoSession::key_length() const noexcept
@@ -2592,6 +2625,10 @@ Error CryptoSession::encrypt(
     std::span<std::byte> ciphertext,
     EncryptionKey& key) noexcept
 {
+    if (key_material_erased_) {
+        key = EncryptionKey::none;
+        return Error::invalid_state;
+    }
     if (!enabled()) {
         if (ciphertext.size() < plaintext.size()) {
             return Error::buffer_too_small;
@@ -3095,6 +3132,9 @@ Error CryptoSession::decrypt(
     std::span<const std::byte> ciphertext,
     std::span<std::byte> plaintext) noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     if (key == EncryptionKey::none) {
         if (enabled() && receiver_state_ == CryptoState::secured) {
             return Error::cryptographic_failure;
@@ -3148,6 +3188,9 @@ Error CryptoSession::seal(const DataHeader& header,
         provider_.secure_erase(authentication_tag);
         return error;
     };
+    if (key_material_erased_) {
+        return reject(Error::invalid_state);
+    }
     if (!enabled() || !authenticated_data_enabled()) {
         return reject(Error::unsupported);
     }
@@ -3255,6 +3298,9 @@ Error CryptoSession::open(const DataHeader& header,
         }
         return error;
     };
+    if (key_material_erased_) {
+        return reject(Error::invalid_state);
+    }
     if (!enabled() || !authenticated_data_enabled()) {
         return reject(Error::unsupported);
     }

@@ -735,6 +735,14 @@ public:
         return prepared_sequence_position_ + (prepared_packet_sent_ ? 1U : 0U);
     }
     [[nodiscard]] bool ready_to_send_data() const noexcept;
+    // Immediately zeroize active/pending traffic keys, KEK caches, passphrase,
+    // key-material buffers, key histories, and session-authentication keys on
+    // terminal runtime break without altering status/exhaustion flags.
+    void erase_key_material() noexcept;
+    [[nodiscard]] bool key_material_erased() const noexcept
+    {
+        return key_material_erased_;
+    }
     // True once the active receive key hit maximum_gcm_failed_opens_per_key or
     // the bounded exhausted-key tombstone set overflowed (> 1,024 entries).
     [[nodiscard]] bool receive_key_exhausted() const noexcept
@@ -847,7 +855,7 @@ public:
     }
     [[nodiscard]] bool enabled() const noexcept
     {
-        return passphrase_size_ != 0U
+        return passphrase_size_ != 0U || erased_while_enabled_
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             || peer_authentication_ || peer_authentication_passwordless_
 #endif
@@ -1057,8 +1065,10 @@ private:
         const KeySlot& slot) noexcept;
 
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
     // Defined only by tests; the library ships no definition.
     friend struct CryptoSessionTestAccess;
+#endif
     bool peer_authentication_ = false;
     bool peer_authentication_passwordless_ = false;
     bool peer_auth_group_bound_ = false;
@@ -1118,6 +1128,8 @@ private:
     std::unique_ptr<ReceiveKeyTombstoneTable> exhausted_receive_key_digests_;
     std::size_t exhausted_receive_key_digest_count_ = 0;
     bool receive_key_exhausted_ = false;
+    bool key_material_erased_ = false;
+    bool erased_while_enabled_ = false;
     // Counts key-material acceptances that installed receive keys. Keys from
     // one message share a batch, so their relative order is not asserted.
     std::uint64_t receive_install_batch_ = 0;

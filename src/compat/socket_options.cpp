@@ -2025,6 +2025,7 @@ static int set_socket_option_value(SocketRecord& socket, SRT_SOCKOPT option,
     case SRTO_ROBOTWEAX_PEER_HANDSHAKE:
     case SRTO_ROBOTWEAX_NPD_STATS:
     case SRTO_ROBOTWEAX_PMTU_STATS:
+    case SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS:
     case SRTO_ROBOTWEAX_PEER_IDENTITY:
     case SRTO_KMSTATE:
     case SRTO_SNDKMSTATE:

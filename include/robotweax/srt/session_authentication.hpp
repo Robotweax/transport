@@ -156,6 +156,7 @@ public:
     [[nodiscard]] bool open_fec(const DataHeader& header,
         std::span<const std::byte> input,
         std::span<const std::byte>& parity) noexcept;
+    void erase_keys() noexcept;
 
 private:
     // Defined only by the tests and fuzzers; the library ships no definition.
@@ -165,10 +166,12 @@ private:
     [[nodiscard]] Error import_peer_key(bool caller,
         std::span<const std::byte, 32> key, bool ag1 = false,
         std::span<const std::byte> caller_control_key = {},
-        std::span<const std::byte> listener_control_key = {}) noexcept;
+        std::span<const std::byte> listener_control_key = {},
+        bool group_bound = false) noexcept;
     bool peer_authentication_ = false;
     bool peer_authentication_ag1_ = false;
     bool peer_authentication_acp1_ = false;
+    bool peer_authentication_group_bound_ = false;
 #endif
     void prepare_mac_contexts() noexcept;
     void clear_mac_contexts() noexcept;
@@ -207,7 +210,8 @@ private:
     std::uint64_t sent_counter_ = 0, received_counter_ = 0;
     std::uint64_t fec_sent_counter_ = 0, fec_received_counter_ = 0,
                   fec_received_bitmap_ = 0;
-    bool caller_ = false, started_ = false, ready_ = false;
+    bool caller_ = false, started_ = false, ready_ = false,
+         keys_erased_ = false;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
     std::array<std::byte, hybrid_control_context_size> hybrid_context_ {};
     std::uint32_t hybrid_local_socket_id_ = 0, hybrid_peer_socket_id_ = 0;

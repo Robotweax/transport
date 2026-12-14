@@ -8306,6 +8306,9 @@ void ConnectionRuntime::break_locked(int system_error) noexcept
         now, session_.send_buffer().size() != 0U);
     statistics_.update_send_duration(now, false);
     terminate_standby_rtt();
+    if (crypto_ != nullptr) {
+        crypto_->erase_key_material();
+    }
     broken_ = true;
     if (break_callback_)
         std::exchange(break_callback_, {})->notify();
@@ -9049,19 +9052,6 @@ void ConnectionRuntime::prune_group_ack_tracking_before(
 {
     std::lock_guard lock(mutex_);
     session_.prune_group_ack_tracking_before(local_position);
-}
-
-void ConnectionRuntime::configure_group_bound_backup_member(
-    const std::shared_ptr<GroupRecord>& group, SRTSOCKET member_id,
-    std::uint64_t member_generation, bool caller_committed) noexcept
-{
-    std::lock_guard lock(mutex_);
-    backup_group_ = group;
-    backup_member_id_ = member_id;
-    backup_member_generation_ = member_generation;
-    group_bound_peer_auth_ = true;
-    caller_committed_ = caller_committed;
-    session_.enable_group_ack_tracking();
 }
 
 bool ConnectionRuntime::caller_committed() const noexcept

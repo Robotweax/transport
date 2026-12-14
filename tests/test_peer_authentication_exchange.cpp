@@ -2345,12 +2345,65 @@ TEST(peer_auth_transport_adapter_reports_explicit_listener_rejection)
         action.packet.extension_field = 0;
         action.packet.request = static_cast<HandshakeRequest>(1'000 + 1403);
         std::array<std::byte, 1500> bytes {};
+        // Before M2, a wrong syn_cookie must be dropped without failing the
+        // caller.
+        if (!after_response) {
+            HandshakeAction wrong_cookie = action;
+            wrong_cookie.packet.syn_cookie ^= 1U;
+            const auto bad_encoded =
+                encode_handshake_datagram(wrong_cookie, {}, 123, bytes);
+            REQUIRE(bad_encoded);
+            const auto ignored = p.caller.receive(
+                std::span {bytes}.first(bad_encoded.bytes_written), p.now);
+            REQUIRE(!ignored.failed);
+            REQUIRE_EQ(ignored.rejection_reason, -1);
+        }
         const auto encoded = encode_handshake_datagram(action, {}, 123, bytes);
         REQUIRE(encoded);
         const auto rejected = p.caller.receive(
             std::span {bytes}.first(encoded.bytes_written), p.now);
-        REQUIRE(rejected.failed);
-        REQUIRE_EQ(rejected.rejection_reason, 1403);
+        if (after_response) {
+            // Once M2 has been cryptographically verified (State::keys),
+            // attacker-chosen non-UNSECURE reasons (e.g. 1403) and wrong-cookie
+            // UNSECURE packets are dropped, while a cookie-matched UNSECURE
+            // before authenticated KM completes fails promptly as UNSECURE.
+            REQUIRE(!rejected.failed);
+            REQUIRE_EQ(rejected.rejection_reason, -1);
+
+            HandshakeAction unsecure = action;
+            unsecure.packet.request =
+                static_cast<HandshakeRequest>(1'000 + SRT_REJ_UNSECURE);
+            HandshakeAction wrong_cookie_unsecure = unsecure;
+            wrong_cookie_unsecure.packet.syn_cookie ^= 1U;
+            const auto bad_unsec = encode_handshake_datagram(
+                wrong_cookie_unsecure, {}, 123, bytes);
+            REQUIRE(bad_unsec);
+            const auto dropped_unsec = p.caller.receive(
+                std::span {bytes}.first(bad_unsec.bytes_written), p.now);
+            REQUIRE(!dropped_unsec.failed);
+            REQUIRE_EQ(dropped_unsec.rejection_reason, -1);
+
+            // Drive listener M3 + listener KMREQ so caller achieves
+            // authenticated KM progress, after which even a cookie-matched
+            // unauthenticated UNSECURE must be dropped.
+            const auto l_m3 =
+                p.listener.receive(p.confirmation.outgoing[0].view(), p.now);
+            REQUIRE(!l_m3.failed);
+            REQUIRE_EQ(l_m3.size, 1U);
+            const auto c_km = p.caller.receive(l_m3.outgoing[0].view(), p.now);
+            REQUIRE(!c_km.failed);
+
+            const auto good_unsec =
+                encode_handshake_datagram(unsecure, {}, 123, bytes);
+            REQUIRE(good_unsec);
+            const auto dropped_post_km = p.caller.receive(
+                std::span {bytes}.first(good_unsec.bytes_written), p.now);
+            REQUIRE(!dropped_post_km.failed);
+            REQUIRE_EQ(dropped_post_km.rejection_reason, -1);
+        } else {
+            REQUIRE(rejected.failed);
+            REQUIRE_EQ(rejected.rejection_reason, 1403);
+        }
         REQUIRE_EQ(p.cp.handles, 0U);
         // The same datagram does not end a pending listener child and never
         // carries a reason there.

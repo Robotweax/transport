@@ -12,6 +12,8 @@
 #include "robotweax/srt/control.hpp"
 #include "robotweax/srt/crypto.hpp"
 #include "robotweax/srt/crypto_provider.hpp"
+#include "robotweax/srt/standby_rtt.hpp"
+#include "robotweax/srt/udp.hpp"
 #include "srt/srt.h"
 
 #include <algorithm>
@@ -2476,5 +2478,837 @@ TEST(m2_group_bound_spoofed_dropreq_rejected_without_skip_or_replay_retirement)
                 static_cast<int>(expected.size()));
             REQUIRE_EQ(got, expected);
         }
+    }
+}
+
+TEST(m2_group_bound_m3_unverified_m1_cannot_poison_or_block_group_accept)
+{
+    SrtSessionGuard guard;
+    const auto caller_a = make_keypair(91);
+    const auto caller_b = make_keypair(92);
+    const auto listener_kp = make_keypair(93);
+
+    std::array<std::byte, 128> listener_trusted {};
+    std::copy(
+        caller_a.pub.begin(), caller_a.pub.end(), listener_trusted.begin());
+    std::copy(caller_b.pub.begin(), caller_b.pub.end(),
+        listener_trusted.begin() + 64);
+
+    // Helper: drive a raw UDP caller handshake through Induction + Conclusion/M1
+    // until listener replies with M2, returning the handshake machine and
+    // queued M3 datagram(s) WITHOUT transmitting M3 yet.
+    auto drive_to_m2_holding_m3 =
+        [](const KeyPair& caller_kp, const KeyPair& peer_kp,
+            SRTSOCKET caller_group_id, std::uint32_t local_socket_id,
+            std::uint32_t initial_seq, IpEndpoint listen_ep,
+            robotweax::srt::UdpSocket& raw_sock,
+            std::vector<std::vector<std::byte>>& held_m3)
+        -> std::unique_ptr<PeerAuthenticationHandshake> {
+        SocketOptions opts;
+        REQUIRE_EQ(
+            opts.set_passphrase("m2-group-bound-test-passphrase"), Error::none);
+        REQUIRE_EQ(opts.set(SocketOption::crypto_mode, 2), Error::none);
+        REQUIRE_EQ(
+            opts.set(SocketOption::session_authentication, 1), Error::none);
+        REQUIRE_EQ(
+            opts.set_peer_authentication_key(caller_kp.scalar), Error::none);
+        REQUIRE_EQ(
+            opts.set_peer_authentication_trusted(peer_kp.pub), Error::none);
+        REQUIRE_EQ(
+            opts.set(SocketOption::peer_authentication_policy, 1), Error::none);
+
+        HandshakeMachine::Configuration cfg {};
+        cfg.role = ConnectionRole::caller;
+        cfg.local_socket_id = local_socket_id;
+        cfg.initial_sequence = SequenceNumber {initial_seq};
+        cfg.extension_parameters = opts.handshake_parameters();
+        cfg.minimum_peer_srt_version = 0x010000U;
+        cfg.has_group_membership = true;
+        cfg.group_membership = {
+            .group_id = static_cast<std::uint32_t>(caller_group_id),
+            .type = GroupType::broadcast,
+            .flags = 0U,
+            .weight = 10U,
+        };
+
+        auto hs = std::make_unique<PeerAuthenticationHandshake>(cfg, opts,
+            default_crypto_provider(), std::nullopt, std::nullopt,
+            pa::Admission::Ag1Mode::proof_only_join, true, false);
+        const auto now = std::chrono::steady_clock::now();
+        const auto deadline = now + std::chrono::seconds {5};
+        auto step = hs->start(now, deadline);
+        REQUIRE(!step.failed);
+        for (std::size_t i = 0; i < step.size; ++i) {
+            const auto v = step.outgoing[i].view();
+            REQUIRE_EQ(raw_sock.send_to(v, listen_ep).error, Error::none);
+        }
+
+        // Wait for Induction reply -> send Conclusion+M1 -> wait for M2
+        // (which produces M3 in outgoing; hold M3 instead of sending).
+        bool sent_conclusion_m1 = false;
+        std::array<std::byte, 2048> rx {};
+        const auto wait_deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds {3};
+        while (std::chrono::steady_clock::now() < wait_deadline) {
+            const auto got = raw_sock.receive_from(rx);
+            if (got.error == Error::none && got.bytes_transferred > 0U) {
+                const auto res =
+                    hs->receive(std::span {rx}.first(got.bytes_transferred),
+                        std::chrono::steady_clock::now());
+                REQUIRE(!res.failed);
+                if (!sent_conclusion_m1 && res.size > 0U) {
+                    for (std::size_t i = 0; i < res.size; ++i) {
+                        const auto v = res.outgoing[i].view();
+                        REQUIRE_EQ(
+                            raw_sock.send_to(v, listen_ep).error, Error::none);
+                    }
+                    sent_conclusion_m1 = true;
+                } else if (sent_conclusion_m1 && res.size > 0U) {
+                    for (std::size_t i = 0; i < res.size; ++i) {
+                        const auto v = res.outgoing[i].view();
+                        held_m3.emplace_back(v.begin(), v.end());
+                    }
+                    return hs;
+                }
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds {2});
+            }
+        }
+        REQUIRE(!held_m3.empty());
+        return hs;
+    };
+
+    // Sub-case A: Multi-pin listener with backlog == 1. Unverified M1 claiming
+    // caller_b (with a wildly different ISN) arrives first for caller_group's
+    // group_id and holds before M3. Legitimate caller_a MUST still bind,
+    // commit, and publish via srt_accept(); afterwards, caller_b's held M3
+    // MUST be rejected and cannot join caller_a's mirror.
+    {
+        SocketCloser listener {srt_create_socket()};
+        REQUIRE(listener.handle != SRT_INVALID_SOCK);
+        configure_peer_auth_handle(
+            listener.handle, listener_kp, listener_trusted, false, true, 40);
+        const auto bind_addr = loopback_address();
+        REQUIRE_EQ(srt_bind(listener.handle,
+                       reinterpret_cast<const sockaddr*>(&bind_addr),
+                       sizeof(bind_addr)),
+            0);
+        REQUIRE_EQ(srt_listen(listener.handle, 1), 0);
+        const auto listen_addr = bound_address(listener.handle);
+        const IpEndpoint listen_ep =
+            IpEndpoint::loopback(ntohs(listen_addr.sin_port));
+
+        SocketCloser caller_group {srt_create_group(SRT_GTYPE_BROADCAST)};
+        REQUIRE(caller_group.handle != SRT_INVALID_SOCK);
+        configure_peer_auth_handle(
+            caller_group.handle, caller_a, listener_kp.pub, false, false, 40);
+
+        robotweax::srt::UdpSocket bad_sock {
+            robotweax::srt::IpAddressFamily::ipv4};
+        REQUIRE_EQ(bad_sock.bind(IpEndpoint::loopback(0)), Error::none);
+        std::vector<std::vector<std::byte>> held_m3;
+        auto bad_hs =
+            drive_to_m2_holding_m3(caller_b, listener_kp, caller_group.handle,
+                0x1111'2222U, 0x3000'0000U, listen_ep, bad_sock, held_m3);
+        REQUIRE(!held_m3.empty());
+        // Unverified M1 created a pending mirror but MUST NOT have opened it.
+        REQUIRE(!GroupRegistry::instance().has_existing_mirror(
+            listener.handle, caller_group.handle, SRT_GTYPE_BROADCAST));
+
+        // Now connect legitimate caller_a on the SAME caller_group handle.
+        SRTSOCKET accepted_group = SRT_INVALID_SOCK;
+        std::thread acceptor([&] {
+            sockaddr_storage peer {};
+            int peer_len = static_cast<int>(sizeof(peer));
+            accepted_group = srt_accept(
+                listener.handle, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+        });
+        SRT_SOCKGROUPCONFIG ep = srt_prepare_endpoint(nullptr,
+            reinterpret_cast<const sockaddr*>(&listen_addr),
+            sizeof(listen_addr));
+        const SRTSOCKET member_a =
+            srt_connect_group(caller_group.handle, &ep, 1);
+        if (member_a == SRT_ERROR) {
+            (void)srt_close(listener.handle);
+            listener.handle = SRT_INVALID_SOCK;
+        }
+        acceptor.join();
+        REQUIRE(member_a != SRT_ERROR);
+        SocketCloser accepted_guard {accepted_group};
+        REQUIRE(accepted_group != SRT_INVALID_SOCK);
+
+        // Mirror reports caller_a's verified key and delivers data cleanly.
+        std::array<std::byte, 64> reported_key {};
+        int key_len = static_cast<int>(reported_key.size());
+        REQUIRE_EQ(srt_getsockflag(accepted_group, SRTO_ROBOTWEAX_PEERAUTH_PEER,
+                       reported_key.data(), &key_len),
+            0);
+        REQUIRE_EQ(key_len, 64);
+        REQUIRE_EQ(reported_key, caller_a.pub);
+
+        const std::string payload = "m3-legitimate-caller-a-payload";
+        SRT_MSGCTRL ctrl = srt_msgctrl_default;
+        REQUIRE_EQ(srt_sendmsg2(caller_group.handle, payload.data(),
+                       static_cast<int>(payload.size()), &ctrl),
+            static_cast<int>(payload.size()));
+        std::string got;
+        REQUIRE_EQ(recv_expected_message(
+                       accepted_group, got, std::chrono::milliseconds {2000}),
+            static_cast<int>(payload.size()));
+        REQUIRE_EQ(got, payload);
+
+        // Even while bad_sock's pending entry sits in the mirror before M3/KM,
+        // srt_group_data() MUST expose only the committed caller_a member.
+        {
+            std::array<SRT_SOCKGROUPDATA, 4> rows {};
+            size_t count = rows.size();
+            REQUIRE_EQ(srt_group_data(accepted_group, rows.data(), &count), 1);
+            REQUIRE_EQ(count, 1U);
+        }
+
+        // Sending caller_b's validly signed M3 and driving its KM exchange now
+        // MUST be rejected fail-closed by same-principal enforcement on commit,
+        // removing caller_b's pending entry from the mirror.
+        for (const auto& m3 : held_m3) {
+            REQUIRE_EQ(bad_sock.send_to(m3, listen_ep).error, Error::none);
+        }
+        std::array<std::byte, 2048> bad_rx {};
+        const auto reject_deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds {2};
+        while (std::chrono::steady_clock::now() < reject_deadline
+            && group_member_handles(accepted_group).size() > 1U) {
+            const auto got = bad_sock.receive_from(bad_rx);
+            if (got.error == Error::none && got.bytes_transferred > 0U) {
+                const auto res = bad_hs->receive(
+                    std::span {bad_rx}.first(got.bytes_transferred),
+                    std::chrono::steady_clock::now());
+                if (!res.failed) {
+                    for (std::size_t i = 0; i < res.size; ++i) {
+                        const auto v = res.outgoing[i].view();
+                        (void)bad_sock.send_to(v, listen_ep);
+                    }
+                }
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds {2});
+            }
+        }
+        REQUIRE_EQ(group_member_handles(accepted_group).size(), 1U);
+        {
+            std::array<SRT_SOCKGROUPDATA, 4> rows {};
+            size_t count = rows.size();
+            REQUIRE_EQ(srt_group_data(accepted_group, rows.data(), &count), 1);
+            REQUIRE_EQ(count, 1U);
+        }
+    }
+
+    // Sub-case B: First member of caller_a sends M1 then fails M3 (corrupted
+    // proof) while second member of caller_a completes M1..M3 -> group MUST
+    // still publish via srt_accept() and deliver traffic.
+    {
+        SocketCloser listener {srt_create_socket()};
+        REQUIRE(listener.handle != SRT_INVALID_SOCK);
+        configure_peer_auth_handle(
+            listener.handle, listener_kp, caller_a.pub, false, true, 40);
+        const auto bind_addr = loopback_address();
+        REQUIRE_EQ(srt_bind(listener.handle,
+                       reinterpret_cast<const sockaddr*>(&bind_addr),
+                       sizeof(bind_addr)),
+            0);
+        REQUIRE_EQ(srt_listen(listener.handle, 1), 0);
+        const auto listen_addr = bound_address(listener.handle);
+        const IpEndpoint listen_ep =
+            IpEndpoint::loopback(ntohs(listen_addr.sin_port));
+
+        SocketCloser caller_group {srt_create_group(SRT_GTYPE_BROADCAST)};
+        REQUIRE(caller_group.handle != SRT_INVALID_SOCK);
+        configure_peer_auth_handle(
+            caller_group.handle, caller_a, listener_kp.pub, false, false, 40);
+
+        robotweax::srt::UdpSocket bad_m3_sock {
+            robotweax::srt::IpAddressFamily::ipv4};
+        REQUIRE_EQ(bad_m3_sock.bind(IpEndpoint::loopback(0)), Error::none);
+        std::vector<std::vector<std::byte>> held_m3;
+        auto bad_m3_hs =
+            drive_to_m2_holding_m3(caller_a, listener_kp, caller_group.handle,
+                0x2222'3333U, 10'000U, listen_ep, bad_m3_sock, held_m3);
+        (void)bad_m3_hs;
+        REQUIRE(!held_m3.empty());
+
+        // Tamper with M3 so first member fails M3 verification.
+        for (auto& m3 : held_m3) {
+            REQUIRE(!m3.empty());
+            m3.back() ^= std::byte {0xff};
+            REQUIRE_EQ(bad_m3_sock.send_to(m3, listen_ep).error, Error::none);
+        }
+
+        SRTSOCKET accepted_group = SRT_INVALID_SOCK;
+        std::thread acceptor([&] {
+            sockaddr_storage peer {};
+            int peer_len = static_cast<int>(sizeof(peer));
+            accepted_group = srt_accept(
+                listener.handle, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+        });
+        SRT_SOCKGROUPCONFIG ep = srt_prepare_endpoint(nullptr,
+            reinterpret_cast<const sockaddr*>(&listen_addr),
+            sizeof(listen_addr));
+        const SRTSOCKET member_ok =
+            srt_connect_group(caller_group.handle, &ep, 1);
+        if (member_ok == SRT_ERROR) {
+            (void)srt_close(listener.handle);
+            listener.handle = SRT_INVALID_SOCK;
+        }
+        acceptor.join();
+        REQUIRE(member_ok != SRT_ERROR);
+        SocketCloser accepted_guard {accepted_group};
+        REQUIRE(accepted_group != SRT_INVALID_SOCK);
+
+        const std::string payload = "m3-second-member-publishes-accept";
+        SRT_MSGCTRL ctrl = srt_msgctrl_default;
+        REQUIRE_EQ(srt_sendmsg2(caller_group.handle, payload.data(),
+                       static_cast<int>(payload.size()), &ctrl),
+            static_cast<int>(payload.size()));
+        std::string got;
+        REQUIRE_EQ(recv_expected_message(
+                       accepted_group, got, std::chrono::milliseconds {2000}),
+            static_cast<int>(payload.size()));
+        REQUIRE_EQ(got, payload);
+    }
+}
+
+TEST(m2_group_bound_l2_session_auth_allows_standby_rtt_in_0x7f05)
+{
+    const auto caller_kp = make_keypair(94);
+    const auto listener_kp = make_keypair(95);
+
+    auto make_opts = [](const KeyPair& local_kp, const KeyPair& peer_kp) {
+        SocketOptions opts;
+        REQUIRE_EQ(
+            opts.set_passphrase("l2-standby-rtt-test-passphrase"), Error::none);
+        REQUIRE_EQ(opts.set(SocketOption::crypto_mode, 2), Error::none);
+        REQUIRE_EQ(
+            opts.set(SocketOption::session_authentication, 1), Error::none);
+        REQUIRE_EQ(
+            opts.set_peer_authentication_key(local_kp.scalar), Error::none);
+        REQUIRE_EQ(
+            opts.set_peer_authentication_trusted(peer_kp.pub), Error::none);
+        REQUIRE_EQ(
+            opts.set(SocketOption::peer_authentication_policy, 1), Error::none);
+        return opts;
+    };
+
+    auto run_handshake = [&](bool group_bound) {
+        const auto c_opts = make_opts(caller_kp, listener_kp);
+        const auto l_opts = make_opts(listener_kp, caller_kp);
+
+        HandshakeMachine::Configuration c_cfg {};
+        c_cfg.role = ConnectionRole::caller;
+        c_cfg.local_socket_id = 301U;
+        c_cfg.initial_sequence = SequenceNumber {1'000U};
+        c_cfg.extension_parameters = c_opts.handshake_parameters();
+        c_cfg.minimum_peer_srt_version = 0x010000U;
+        c_cfg.has_group_membership = group_bound;
+        if (group_bound) {
+            c_cfg.group_membership = {
+                .group_id = 0x4000'0094U,
+                .type = GroupType::backup,
+                .flags = 0U,
+                .weight = 10U,
+            };
+        }
+
+        HandshakeMachine::Configuration l_cfg {};
+        l_cfg.role = ConnectionRole::listener;
+        l_cfg.local_socket_id = 302U;
+        l_cfg.initial_sequence = SequenceNumber {2'000U};
+        l_cfg.extension_parameters = l_opts.handshake_parameters();
+        l_cfg.minimum_peer_srt_version = 0x010000U;
+        l_cfg.cookie_generator =
+            +[](const robotweax::srt::Handshake&, void*) noexcept {
+                return 0x5566'7788U;
+            };
+        if (group_bound) {
+            l_cfg.group_membership_negotiator =
+                +[](const GroupMembership& proposed, GroupMembership& response,
+                     void*) noexcept {
+                    response = proposed;
+                    response.group_id = 0x4000'0095U;
+                    return true;
+                };
+        }
+
+        PeerAuthenticationHandshake c_hs(c_cfg, c_opts,
+            default_crypto_provider(), std::nullopt, std::nullopt,
+            pa::Admission::Ag1Mode::proof_only_join, group_bound, false);
+        PeerAuthenticationHandshake l_hs(l_cfg, l_opts,
+            default_crypto_provider(), std::nullopt, std::nullopt,
+            pa::Admission::Ag1Mode::proof_only_join, group_bound, false);
+        const auto now = std::chrono::steady_clock::now();
+        const auto deadline = now + std::chrono::seconds {5};
+        REQUIRE(!l_hs.start(now, deadline).failed);
+        auto c_step = c_hs.start(now, deadline);
+        REQUIRE(!c_step.failed);
+        std::deque<std::vector<std::byte>> to_l, to_c;
+        for (std::size_t i = 0; i < c_step.size; ++i) {
+            const auto v = c_step.outgoing[i].view();
+            to_l.emplace_back(v.begin(), v.end());
+        }
+        for (int round = 0; round < 16 && (!to_l.empty() || !to_c.empty());
+            ++round) {
+            while (!to_l.empty()) {
+                auto msg = std::move(to_l.front());
+                to_l.pop_front();
+                auto r = l_hs.receive(msg, now);
+                REQUIRE(!r.failed);
+                for (std::size_t i = 0; i < r.size; ++i) {
+                    const auto v = r.outgoing[i].view();
+                    to_c.emplace_back(v.begin(), v.end());
+                }
+            }
+            while (!to_c.empty()) {
+                auto msg = std::move(to_c.front());
+                to_c.pop_front();
+                auto r = c_hs.receive(msg, now);
+                REQUIRE(!r.failed);
+                for (std::size_t i = 0; i < r.size; ++i) {
+                    const auto v = r.outgoing[i].view();
+                    to_l.emplace_back(v.begin(), v.end());
+                }
+            }
+        }
+        auto c_crypto = c_hs.release_crypto(now);
+        auto l_crypto = l_hs.release_crypto(now);
+        REQUIRE(c_crypto != nullptr);
+        REQUIRE(l_crypto != nullptr);
+        return std::pair {std::move(c_crypto), std::move(l_crypto)};
+    };
+
+    // Build a bare user-defined standby_rtt_subtype control packet.
+    std::array<std::byte, 16> probe_payload {};
+    probe_payload[0] = std::byte {0x01};
+    robotweax::srt::MutablePacketView bare_pkt {};
+    bare_pkt.kind = robotweax::srt::PacketKind::control;
+    bare_pkt.control.type = robotweax::srt::ControlType::user_defined;
+    bare_pkt.control.subtype = robotweax::srt::standby_rtt_subtype;
+    bare_pkt.control.type_specific = 0U;
+    bare_pkt.control.timestamp = PacketTimestamp {1234U};
+    bare_pkt.control.destination_socket_id = 302U;
+    bare_pkt.payload = probe_payload;
+    std::array<std::byte, 64> bare_wire {};
+    const auto enc = robotweax::srt::encode_packet(bare_pkt, bare_wire);
+    REQUIRE(enc);
+    const auto bare_span = std::span {bare_wire}.first(enc.bytes_written);
+
+    // 1. GROUP_BOUND PEERAUTH allows sealing and opening standby_rtt_subtype.
+    {
+        auto [c_crypto, l_crypto] = run_handshake(true);
+        std::array<std::byte, 160> sealed {};
+        std::size_t sealed_size = 0;
+        REQUIRE_EQ(c_crypto->session_authentication()->seal_control(
+                       bare_span, sealed, sealed_size),
+            Error::none);
+        const auto outer = robotweax::srt::decode_packet(
+            std::span {sealed}.first(sealed_size));
+        REQUIRE(outer);
+        robotweax::srt::PacketView opened {};
+        REQUIRE(l_crypto->session_authentication()->open_control(
+            outer.packet, opened));
+        REQUIRE_EQ(
+            opened.control.type, robotweax::srt::ControlType::user_defined);
+        REQUIRE_EQ(opened.control.subtype, robotweax::srt::standby_rtt_subtype);
+        REQUIRE_EQ(opened.payload.size(), probe_payload.size());
+    }
+
+    // 2. Non-group-bound PEERAUTH keeps rejecting standby_rtt_subtype.
+    {
+        auto [c_crypto, l_crypto] = run_handshake(false);
+        (void)l_crypto;
+        std::array<std::byte, 160> sealed {};
+        std::size_t sealed_size = 0;
+        REQUIRE_EQ(c_crypto->session_authentication()->seal_control(
+                       bare_span, sealed, sealed_size),
+            Error::invalid_control_type);
+    }
+}
+
+TEST(m2_group_bound_l4_failed_connect_erases_key_and_passphrase)
+{
+    SrtSessionGuard guard;
+    const auto caller_kp = make_keypair(96);
+    const auto listener_kp = make_keypair(97);
+    const auto wrong_pin_kp = make_keypair(98);
+
+    SocketCloser listener {srt_create_socket()};
+    REQUIRE(listener.handle != SRT_INVALID_SOCK);
+    configure_peer_auth_handle(
+        listener.handle, listener_kp, caller_kp.pub, false, false, 40);
+    const auto bind_addr = loopback_address();
+    REQUIRE_EQ(
+        srt_bind(listener.handle, reinterpret_cast<const sockaddr*>(&bind_addr),
+            sizeof(bind_addr)),
+        0);
+    REQUIRE_EQ(srt_listen(listener.handle, 4), 0);
+    const auto listen_addr = bound_address(listener.handle);
+
+    // Configure caller with passphrase + P-256 key, but trust wrong_pin_kp so
+    // srt_connect fails peer authentication.
+    SocketCloser caller {srt_create_socket()};
+    REQUIRE(caller.handle != SRT_INVALID_SOCK);
+    configure_peer_auth_handle(
+        caller.handle, caller_kp, wrong_pin_kp.pub, false, false, 40);
+    const int conn_timeout_ms = 500;
+    REQUIRE_EQ(srt_setsockflag(caller.handle, SRTO_CONNTIMEO, &conn_timeout_ms,
+                   sizeof(conn_timeout_ms)),
+        0);
+
+    const auto caller_rec = SocketRegistry::instance().find(caller.handle);
+    REQUIRE(caller_rec != nullptr);
+    {
+        std::lock_guard lock(caller_rec->mutex);
+        REQUIRE_EQ(
+            caller_rec->native_options.validate_peer_authentication_setup(
+                false),
+            Error::none);
+        REQUIRE(!caller_rec->native_options.passphrase().empty());
+    }
+
+    REQUIRE_EQ(srt_connect(caller.handle,
+                   reinterpret_cast<const sockaddr*>(&listen_addr),
+                   sizeof(listen_addr)),
+        SRT_ERROR);
+
+    // Failed connect MUST erase both P-256 private key and passphrase.
+    {
+        std::lock_guard lock(caller_rec->mutex);
+        REQUIRE(
+            caller_rec->native_options.validate_peer_authentication_setup(false)
+            != Error::none);
+        REQUIRE(caller_rec->native_options.passphrase().empty());
+    }
+}
+
+TEST(m2_group_bound_l5_caller_group_multi_pin_rollover_reports_per_member_keys)
+{
+    SrtSessionGuard guard;
+    const auto caller_kp = make_keypair(99);
+    const auto listener_a_kp = make_keypair(100);
+    const auto listener_b_kp = make_keypair(101);
+
+    // Single listener whose listen callback rotates the relay identity key from
+    // listener_a_kp (first member) to listener_b_kp (second member), modeling
+    // hitless multi-pin relay key rollover onto the same listener group mirror.
+    struct RolloverCallbackState {
+        std::array<std::byte, 32> rotated_scalar {};
+        std::atomic<int> calls {0};
+    } cb_state {listener_b_kp.scalar, 0};
+
+    SocketCloser listener {srt_create_socket()};
+    REQUIRE(listener.handle != SRT_INVALID_SOCK);
+    configure_peer_auth_handle(
+        listener.handle, listener_a_kp, caller_kp.pub, false, true, 40);
+    REQUIRE_EQ(
+        srt_listen_callback(
+            listener.handle,
+            [](void* opaque, SRTSOCKET child, int, const sockaddr*,
+                const char*) -> int {
+                const std::uint64_t domain = 1U;
+                if (srt_setsockflag(child, SRTO_ROBOTWEAX_GROUPDOMAIN, &domain,
+                        sizeof(domain))
+                    != 0) {
+                    return SRT_ERROR;
+                }
+                auto* st = static_cast<RolloverCallbackState*>(opaque);
+                if (st->calls.fetch_add(1, std::memory_order_relaxed) >= 1) {
+                    if (srt_setsockflag(child, SRTO_ROBOTWEAX_PEERAUTH_KEY,
+                            st->rotated_scalar.data(),
+                            static_cast<int>(st->rotated_scalar.size()))
+                        != 0) {
+                        return SRT_ERROR;
+                    }
+                }
+                return 0;
+            },
+            &cb_state),
+        0);
+    const auto bind_addr = loopback_address();
+    REQUIRE_EQ(
+        srt_bind(listener.handle, reinterpret_cast<const sockaddr*>(&bind_addr),
+            sizeof(bind_addr)),
+        0);
+    REQUIRE_EQ(srt_listen(listener.handle, 4), 0);
+    const auto listen_addr = bound_address(listener.handle);
+
+    // Caller Backup group trusts BOTH listener_a_kp and listener_b_kp.
+    std::array<std::byte, 128> trusted_both {};
+    std::copy(listener_a_kp.pub.begin(), listener_a_kp.pub.end(),
+        trusted_both.begin());
+    std::copy(listener_b_kp.pub.begin(), listener_b_kp.pub.end(),
+        trusted_both.begin() + 64);
+
+    SocketCloser caller_group {srt_create_group(SRT_GTYPE_BACKUP)};
+    REQUIRE(caller_group.handle != SRT_INVALID_SOCK);
+    configure_peer_auth_handle(
+        caller_group.handle, caller_kp, trusted_both, false, false, 40);
+
+    // Connect member A -> authenticates listener_a_kp and opens mirror.
+    SRTSOCKET accepted_group = SRT_INVALID_SOCK;
+    std::thread acceptor([&] {
+        sockaddr_storage peer {};
+        int len = static_cast<int>(sizeof(peer));
+        accepted_group = srt_accept(
+            listener.handle, reinterpret_cast<sockaddr*>(&peer), &len);
+    });
+    SRT_SOCKGROUPCONFIG ep_a = srt_prepare_endpoint(nullptr,
+        reinterpret_cast<const sockaddr*>(&listen_addr), sizeof(listen_addr));
+    ep_a.weight = 20;
+    const SRTSOCKET member_a = srt_connect_group(caller_group.handle, &ep_a, 1);
+    if (member_a == SRT_ERROR) {
+        (void)srt_close(listener.handle);
+        listener.handle = SRT_INVALID_SOCK;
+    }
+    acceptor.join();
+    REQUIRE(member_a != SRT_ERROR);
+    SocketCloser accepted_guard {accepted_group};
+    REQUIRE(accepted_group != SRT_INVALID_SOCK);
+
+    // Connect member B -> listener callback presents rotated listener_b_kp on
+    // the same listener mirror (caller identity stays caller_kp).
+    SRT_SOCKGROUPCONFIG ep_b = srt_prepare_endpoint(nullptr,
+        reinterpret_cast<const sockaddr*>(&listen_addr), sizeof(listen_addr));
+    ep_b.weight = 10;
+    const SRTSOCKET member_b = srt_connect_group(caller_group.handle, &ep_b, 1);
+    REQUIRE(member_b != SRT_ERROR);
+    REQUIRE(wait_for_condition(std::chrono::milliseconds {2500}, [&] {
+        return srt_getsockstate(member_b) == SRTS_CONNECTED;
+    }));
+    const auto rt_b = wait_member_runtime(member_b);
+    REQUIRE(wait_for_condition(std::chrono::milliseconds {2000}, [&] {
+        return rt_b->caller_committed();
+    }));
+
+    auto read_peer_key = [](SRTSOCKET handle) {
+        std::array<std::byte, 64> key {};
+        int len = static_cast<int>(key.size());
+        REQUIRE_EQ(srt_getsockflag(
+                       handle, SRTO_ROBOTWEAX_PEERAUTH_PEER, key.data(), &len),
+            0);
+        REQUIRE_EQ(len, 64);
+        return key;
+    };
+
+    // Per-member sockets report each relay key accurately.
+    REQUIRE_EQ(read_peer_key(member_a), listener_a_kp.pub);
+    REQUIRE_EQ(read_peer_key(member_b), listener_b_kp.pub);
+
+    // Listener mirror enforces same-principal and reports caller_kp.
+    REQUIRE_EQ(read_peer_key(accepted_group), caller_kp.pub);
+
+    // Group-level query while mixed MUST fail closed with SRT_EINVOP rather
+    // than misrepresenting one relay key as the whole group's key.
+    {
+        std::array<std::byte, 64> mixed {};
+        int len = static_cast<int>(mixed.size());
+        REQUIRE_EQ(srt_getsockflag(caller_group.handle,
+                       SRTO_ROBOTWEAX_PEERAUTH_PEER, mixed.data(), &len),
+            SRT_ERROR);
+        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
+    }
+
+    // Complete hitless rollover by closing member_a; group-level query now
+    // unanimously reports listener_b_kp.pub and media flows over member_b.
+    REQUIRE_EQ(srt_close(member_a), 0);
+    REQUIRE(wait_for_condition(std::chrono::milliseconds {1500}, [&] {
+        std::array<std::byte, 64> key {};
+        int len = static_cast<int>(key.size());
+        return srt_getsockflag(caller_group.handle,
+                   SRTO_ROBOTWEAX_PEERAUTH_PEER, key.data(), &len)
+            == 0
+            && len == 64 && key == listener_b_kp.pub;
+    }));
+
+    const std::string rollover_msg = "l5-hitless-relay-key-rollover-payload";
+    SRT_MSGCTRL ctrl = srt_msgctrl_default;
+    REQUIRE_EQ(srt_sendmsg2(caller_group.handle, rollover_msg.data(),
+                   static_cast<int>(rollover_msg.size()), &ctrl),
+        static_cast<int>(rollover_msg.size()));
+    std::string got;
+    REQUIRE_EQ(recv_expected_message(
+                   accepted_group, got, std::chrono::milliseconds {2000}),
+        static_cast<int>(rollover_msg.size()));
+    REQUIRE_EQ(got, rollover_msg);
+}
+
+TEST(m2_group_bound_l11_prepared_commit_rolls_back_phase2_on_phase3_failure)
+{
+    SrtSessionGuard guard;
+    const auto caller_kp = make_keypair(102);
+
+    SocketCloser listener {srt_create_socket()};
+    REQUIRE(listener.handle != SRT_INVALID_SOCK);
+
+    auto setup_mirror = [&](SRTSOCKET peer_group_id,
+                            GroupRegistry::MirrorDescription& mirror,
+                            SRTSOCKET& member_sock, std::uint64_t& member_gen) {
+        GroupRegistry::MirrorExtensions ext {};
+        ext.peer_auth_group_bound = true;
+        ext.peer_auth_key_id = caller_kp.key_id;
+        REQUIRE(GroupRegistry::instance().prepare_mirror(listener.handle,
+            peer_group_id, SRT_GTYPE_BROADCAST, 1'000U, mirror, 1U, ext));
+        member_sock = srt_create_socket();
+        REQUIRE(member_sock != SRT_INVALID_SOCK);
+        sockaddr_storage peer_addr {};
+        auto& peer4 = reinterpret_cast<sockaddr_in&>(peer_addr);
+        peer4.sin_family = AF_INET;
+        peer4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        peer4.sin_port = htons(12345);
+        std::uint64_t group_gen = 0;
+        bool first = false;
+        REQUIRE(GroupRegistry::instance().add_member(mirror.group, member_sock,
+            peer_addr, 10U, -1, group_gen, member_gen, &first, {}, false,
+            std::nullopt, true));
+        REQUIRE_EQ(group_gen, mirror.generation);
+        REQUIRE(first);
+    };
+
+    // Sub-case A: Member ends BEFORE commit() -> Phase 1 rejects CLOSED without
+    // ever invoking Phase 2 (commit_floor).
+    {
+        GroupRegistry::MirrorDescription mirror {};
+        SRTSOCKET member_sock = SRT_INVALID_SOCK;
+        std::uint64_t member_gen = 0;
+        setup_mirror(0x4000'0111, mirror, member_sock, member_gen);
+        SocketCloser sock_guard {member_sock};
+
+        ROBOTWEAX_SRT_GROUP_PREPARED_SNAPSHOT_V1 snap {};
+        snap.attempt_id = static_cast<std::uint64_t>(member_sock);
+        snap.listener_group_socket = mirror.group;
+        snap.group_generation = mirror.generation;
+        snap.member_socket = member_sock;
+        snap.member_generation = member_gen;
+        snap.first_member = 1U;
+        std::memcpy(snap.verified_key_id, caller_kp.key_id.data(), 32);
+        std::memcpy(snap.verified_peer_public_key, caller_kp.pub.data(), 64);
+
+        static std::atomic<int> phase2_calls {0};
+        phase2_calls.store(0, std::memory_order_relaxed);
+        auto prepared = robotweax::srt::compat::PreparedGroupMember::prepare(
+            snap, 1'000U,
+            robotweax::srt::compat::PreparedGroupMember::Clock::now()
+                + std::chrono::seconds {5},
+            +[](SRTSOCKET, SRTSOCKET, std::uint64_t, bool) noexcept { },
+            +[](const ROBOTWEAX_SRT_GROUP_PREPARED_SNAPSHOT_V1&, std::uint32_t,
+                 std::uint32_t&) noexcept {
+                phase2_calls.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            },
+            +[](const ROBOTWEAX_SRT_GROUP_PREPARED_SNAPSHOT_V1&,
+                 std::uint32_t) noexcept { },
+            +[](const ROBOTWEAX_SRT_GROUP_PREPARED_SNAPSHOT_V1&) noexcept { });
+        REQUIRE(prepared != nullptr);
+        REQUIRE(prepared->end(ROBOTWEAX_SRT_GROUP_MEMBER_END_ORDINARY));
+        REQUIRE_EQ(prepared->commit(), ROBOTWEAX_SRT_GROUP_ADMISSION_CLOSED);
+        REQUIRE_EQ(phase2_calls.load(std::memory_order_relaxed), 0);
+
+        GroupRegistry::instance().remove_member(
+            mirror.group, mirror.generation, member_sock, member_gen);
+        GroupRegistry::instance().release_empty_mirror(
+            mirror.group, mirror.generation);
+        REQUIRE(GroupRegistry::instance().find(mirror.group) == nullptr);
+    }
+
+    // Sub-case B: Concurrent teardown arrives DURING Phase 2 (after
+    // commit_group_bound_member mutates mirror state, before Phase 3 finishes).
+    // Phase 3 MUST invoke rollback_group_bound_member_commit so mirror reverts
+    // to unopened/unbound and release_empty_mirror() frees it cleanly.
+    {
+        GroupRegistry::MirrorDescription mirror {};
+        SRTSOCKET member_sock = SRT_INVALID_SOCK;
+        std::uint64_t member_gen = 0;
+        setup_mirror(0x4000'0112, mirror, member_sock, member_gen);
+        SocketCloser sock_guard {member_sock};
+
+        ROBOTWEAX_SRT_GROUP_PREPARED_SNAPSHOT_V1 snap {};
+        snap.attempt_id = static_cast<std::uint64_t>(member_sock);
+        snap.listener_group_socket = mirror.group;
+        snap.group_generation = mirror.generation;
+        snap.member_socket = member_sock;
+        snap.member_generation = member_gen;
+        snap.first_member = 1U;
+        std::memcpy(snap.verified_key_id, caller_kp.key_id.data(), 32);
+        std::memcpy(snap.verified_peer_public_key, caller_kp.pub.data(), 64);
+
+        static robotweax::srt::compat::PreparedGroupMember* active_prepared =
+            nullptr;
+        static std::atomic<int> rollback_calls {0};
+        rollback_calls.store(0, std::memory_order_relaxed);
+
+        auto prepared = robotweax::srt::compat::PreparedGroupMember::prepare(
+            snap, 1'000U,
+            robotweax::srt::compat::PreparedGroupMember::Clock::now()
+                + std::chrono::seconds {5},
+            +[](SRTSOCKET, SRTSOCKET, std::uint64_t, bool) noexcept { },
+            +[](const ROBOTWEAX_SRT_GROUP_PREPARED_SNAPSHOT_V1& s,
+                 std::uint32_t isn, std::uint32_t& floor) noexcept {
+                const bool ok =
+                    GroupRegistry::instance().commit_group_bound_member(
+                        s.listener_group_socket, s.group_generation,
+                        s.member_socket, s.member_generation, isn,
+                        std::span<const std::byte, 32> {
+                            reinterpret_cast<const std::byte*>(
+                                s.verified_key_id),
+                            32U},
+                        std::span<const std::byte, 64> {
+                            reinterpret_cast<const std::byte*>(
+                                s.verified_peer_public_key),
+                            64U},
+                        floor);
+                if (ok && active_prepared != nullptr) {
+                    // Simulate concurrent runtime teardown racing between
+                    // Phase 2 and Phase 3.
+                    (void)active_prepared->end(
+                        ROBOTWEAX_SRT_GROUP_MEMBER_END_ORDINARY);
+                }
+                return ok;
+            },
+            +[](const ROBOTWEAX_SRT_GROUP_PREPARED_SNAPSHOT_V1&,
+                 std::uint32_t) noexcept { },
+            +[](const ROBOTWEAX_SRT_GROUP_PREPARED_SNAPSHOT_V1& s) noexcept {
+                rollback_calls.fetch_add(1, std::memory_order_relaxed);
+                GroupRegistry::instance().rollback_group_bound_member_commit(
+                    s.listener_group_socket, s.group_generation,
+                    s.member_socket, s.member_generation);
+            });
+        REQUIRE(prepared != nullptr);
+        auto watch = robotweax::srt::compat::GroupAdmissionWatch::open(false);
+        REQUIRE(watch != nullptr);
+        REQUIRE_EQ(watch->enqueue(prepared), ROBOTWEAX_SRT_GROUP_ADMISSION_OK);
+        std::shared_ptr<robotweax::srt::compat::PreparedGroupMember> taken;
+        ROBOTWEAX_SRT_GROUP_PREPARED_SNAPSHOT_V1 out_snap {};
+        REQUIRE_EQ(
+            watch->take(taken, out_snap), ROBOTWEAX_SRT_GROUP_ADMISSION_OK);
+        REQUIRE(taken == prepared);
+        active_prepared = prepared.get();
+        REQUIRE_EQ(prepared->commit(), ROBOTWEAX_SRT_GROUP_ADMISSION_CLOSED);
+        active_prepared = nullptr;
+        REQUIRE_EQ(rollback_calls.load(std::memory_order_relaxed), 1);
+
+        // Verify Phase 2 mirror mutations were fully rolled back.
+        const auto rec = GroupRegistry::instance().find(mirror.group);
+        REQUIRE(rec != nullptr);
+        {
+            std::lock_guard lock(rec->mutex);
+            REQUIRE(!rec->opened);
+            REQUIRE(!rec->peer_auth_key_id_bound);
+            REQUIRE(!rec->peer_auth_peer_known);
+            REQUIRE(!rec->receive_sequence_initialized);
+            REQUIRE(!rec->accept_published);
+            REQUIRE_EQ(rec->members.size(), 1U);
+            REQUIRE(rec->members[0].deferred_pending);
+        }
+
+        GroupRegistry::instance().remove_member(
+            mirror.group, mirror.generation, member_sock, member_gen);
+        GroupRegistry::instance().release_empty_mirror(
+            mirror.group, mirror.generation);
+        REQUIRE(GroupRegistry::instance().find(mirror.group) == nullptr);
     }
 }

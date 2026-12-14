@@ -2,6 +2,7 @@
 #include "compat/peer_authentication_handshake.hpp"
 #include "compat/caller_handshake_steps.hpp"
 #include "compat/listener_handshake_sources.hpp"
+#include "srt/srt.h"
 #include <algorithm>
 
 namespace robotweax::srt::compat {
@@ -570,15 +571,42 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::receive(
         // wait or deadline, the unverified-M3 allowance or a failed
         // confirmation; an unauthenticated flight without a usable proof
         // record is dropped.
-        // A caller treats one as the listener declining and fails promptly.
-        if (caller_ || state_ == State::discovery) {
+        // On a caller, require the learned syn_cookie once induction completes
+        // (State::proofs and later). Once M2 is verified (State::keys), drop
+        // any non-UNSECURE or wrong-cookie packet (preventing attacker-chosen
+        // SRT_ECONNREJ spoofing) and drop ALL unauthenticated packets once
+        // authenticated KM progress begins or State::ready is reached; before
+        // authenticated KM progress, a cookie-matched SRT_REJ_UNSECURE still
+        // fails promptly as SRT_ESECFAIL (wrong passphrase / late proof).
+        if (caller_) {
+            if (state_ == State::ready) {
+                result.error = Error::authentication_failure;
+                return finish(result);
+            }
+            if ((state_ == State::proofs || state_ == State::keys)
+                && (offer_header_.syn_cookie == 0U
+                    || message.packet.syn_cookie != offer_header_.syn_cookie)) {
+                result.error = Error::authentication_failure;
+                return finish(result);
+            }
             const auto request =
                 static_cast<std::int32_t>(message.packet.request);
-            if (caller_ && request >= 1'000)
+            if (state_ == State::keys) {
+                if (admission_.receiver_key_secured()
+                    || admission_.sender_key_ready()
+                    || request != 1'000 + SRT_REJ_UNSECURE) {
+                    result.error = Error::authentication_failure;
+                    return finish(result);
+                }
+            }
+            if (request >= 1'000)
                 result.rejection_reason = request - 1'000;
             fail(result, Error::authentication_failure);
-        } else
+        } else if (state_ == State::discovery) {
+            fail(result, Error::authentication_failure);
+        } else {
             result.error = Error::authentication_failure;
+        }
         return finish(result);
     }
     const auto payload = message.peer_authentication_payload.view();
@@ -664,6 +692,11 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::receive(
         }
     } else if (caller_ && state_ == State::proofs
         && message.packet.request == HandshakeRequest::conclusion) {
+        if (offer_header_.syn_cookie == 0U
+            || message.packet.syn_cookie != offer_header_.syn_cookie) {
+            result.error = Error::authentication_failure;
+            return finish(result);
+        }
         message.has_peer_authentication = false;
         if (ag1_)
             message.has_group_membership = false;

@@ -446,6 +446,7 @@ Error ReliabilitySession::retire_group_prefix(
 void ReliabilitySession::record_sender_dropped_range(
     std::uint64_t start_position, std::uint64_t end_position) noexcept
 {
+    start_position = (std::max)(start_position, group_ack_prune_floor_);
     if (!group_ack_tracking_enabled_ || start_position >= end_position
         || ack_interval_overflow_) {
         return;
@@ -468,8 +469,11 @@ void ReliabilitySession::record_authenticated_peer_ack(
     if (!group_ack_tracking_enabled_ || ack_interval_overflow_) {
         return;
     }
-    if (!clean_ack_ranges_.insert_difference(
-            previous, floor_position, sender_dropped_ranges_)) {
+    const std::uint64_t clean_start =
+        (std::max)(previous, group_ack_prune_floor_);
+    if (floor_position > clean_start
+        && !clean_ack_ranges_.insert_difference(
+            clean_start, floor_position, sender_dropped_ranges_)) {
         ack_interval_overflow_ = true;
         ++ack_interval_overflow_events_;
     }
@@ -481,6 +485,7 @@ void ReliabilitySession::prune_group_ack_tracking_before(
     if (!group_ack_tracking_enabled_) {
         return;
     }
+    group_ack_prune_floor_ = (std::max)(group_ack_prune_floor_, local_position);
     clean_ack_ranges_.prune_before(local_position);
     sender_dropped_ranges_.prune_before(local_position);
 }

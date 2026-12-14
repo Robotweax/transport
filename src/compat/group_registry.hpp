@@ -251,10 +251,21 @@ struct GroupRecord {
     std::uint64_t replay_abandoned_position = 0;
     // Sender-side discard telemetry ("replay copies discarded, delivery
     // unknown"). Never conflated with authoritative receiver-side loss.
+    struct ReplayAbandonmentEvent {
+        SRTSOCKET group = SRT_INVALID_SOCK;
+        std::uint64_t start_position = 0;
+        std::uint64_t end_position = 0;
+        std::uint64_t discarded_packets = 0;
+        std::uint64_t total_discarded_packets = 0;
+        std::uint64_t total_discarded_ranges = 0;
+        std::uint32_t reason = ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_NONE;
+    };
     std::uint64_t replay_copies_discarded_packets = 0;
     std::uint64_t replay_copies_discarded_ranges = 0;
     std::uint64_t last_discarded_range_start = 0;
     std::uint64_t last_discarded_range_end = 0;
+    std::uint32_t last_discard_reason =
+        ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_NONE;
     bool group_bound_peer_auth = false;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     bool peer_auth_key_id_bound = false;
@@ -291,13 +302,14 @@ struct GroupRecord {
     // separate abandonment frontier without touching replay_confirmed_* and
     // records sender discard telemetry ("replay copies discarded, delivery
     // unknown") exactly once per discarded range.
-    [[nodiscard]] bool note_group_bound_replay_abandonment(
-        std::uint64_t abandoned_end_position) noexcept
+    [[nodiscard]] std::optional<ReplayAbandonmentEvent>
+    note_group_bound_replay_abandonment(
+        std::uint64_t abandoned_end_position, std::uint32_t reason) noexcept
     {
         const std::uint64_t effective_floor =
             std::max(replay_confirmed_position, replay_abandoned_position);
         if (abandoned_end_position <= effective_floor) {
-            return false;
+            return std::nullopt;
         }
         const std::uint64_t discarded =
             abandoned_end_position - effective_floor;
@@ -308,7 +320,16 @@ struct GroupRecord {
         ++replay_copies_discarded_ranges;
         last_discarded_range_start = effective_floor;
         last_discarded_range_end = abandoned_end_position;
-        return true;
+        last_discard_reason = reason;
+        return ReplayAbandonmentEvent {
+            .group = handle,
+            .start_position = effective_floor,
+            .end_position = abandoned_end_position,
+            .discarded_packets = discarded,
+            .total_discarded_packets = replay_copies_discarded_packets,
+            .total_discarded_ranges = replay_copies_discarded_ranges,
+            .reason = reason,
+        };
     }
     std::optional<std::uint32_t> replay_first_sequence;
     GroupReplayBuffer replay_history;
@@ -331,6 +352,7 @@ struct GroupRecord {
     srt_connect_callback_fn* connect_callback = nullptr;
     void* connect_callback_opaque = nullptr;
     bool opened = false;
+    bool accept_published = false;
     bool closed = false;
     bool send_synchronous = true;
     bool receive_synchronous = true;
@@ -589,10 +611,19 @@ public:
         std::span<const std::byte, 32> verified_key_id,
         std::span<const std::byte, 64> verified_peer_public_key,
         std::uint32_t& committed_receive_floor) noexcept;
+    void rollback_group_bound_member_commit(SRTSOCKET group,
+        std::uint64_t group_generation, SRTSOCKET member_socket,
+        std::uint64_t member_generation) noexcept;
     void record_caller_group_peer_key(SRTSOCKET group,
         std::uint64_t group_generation,
         std::span<const std::byte, 64> verified_peer_public_key) noexcept;
 #endif
+    // Atomically claims non-deferred srt_accept publication for the first
+    // member of a listener mirror that actually commits.
+    [[nodiscard]] bool claim_group_accept_publication(
+        SRTSOCKET group, std::uint64_t group_generation) noexcept;
+    void release_group_accept_publication(
+        SRTSOCKET group, std::uint64_t group_generation) noexcept;
     void mark_opened(SRTSOCKET group, std::uint64_t group_generation) noexcept;
     void update_member(SRTSOCKET group, std::uint64_t group_generation,
         SRTSOCKET socket, std::uint64_t member_generation, SRT_SOCKSTATUS state,
