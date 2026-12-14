@@ -2713,3 +2713,274 @@ TEST(
     receiver.commit_receive_position(ok_pending);
     REQUIRE(!receiver.receive_key_exhausted());
 }
+
+TEST(m2_gate1_backup_recheck_delay_probe_toctou_arms_wakeup)
+{
+    struct ClockSkewTarget {
+        std::atomic<std::uint64_t>* clock_us = nullptr;
+        std::uint64_t target_us = 0;
+        std::atomic<bool> invoked {false};
+    };
+    const auto advance_clock = [](void* context) noexcept {
+        auto& skew = *static_cast<ClockSkewTarget*>(context);
+        skew.clock_us->store(skew.target_us, std::memory_order_release);
+        skew.invoked.store(true, std::memory_order_release);
+    };
+
+    constexpr std::int32_t timeout_ms = 4'000;
+    constexpr std::uint64_t probe_deadline_us = 4'001'000U;
+
+    // Sub-case (a): recheck_backup_group_impl() sees probe_now = deadline - 1us
+    // (!elapsed), then the clock crosses to deadline + 1us before
+    // backup_recheck_delay(). The 1 ms recovery wakeup must arm and promote
+    // the probe well before the 4 s initial timer could fire.
+    {
+        GroupBoundBackupFixture f {100U, 60, 64U, false};
+        auto& active = f.attach_member(100U, 10, true, timeout_ms, timeout_ms);
+        f.send_one();
+        auto& probe = f.attach_member(100U, 20, true, timeout_ms, timeout_ms);
+        f.send_one();
+        f.ack(active, 102U);
+        f.ack(probe, 102U);
+
+        f.clock_us.store(500'000U, std::memory_order_release);
+        f.keepalive(probe);
+        f.clock_us.store(probe_deadline_us - 1U, std::memory_order_release);
+        std::uint64_t rev_before = 0;
+        {
+            std::lock_guard lock(f.record->mutex);
+            REQUIRE_EQ(f.record->active_send_member, active.socket);
+            REQUIRE_EQ(f.record->probe_send_member, probe.socket);
+            rev_before = f.record->send_authority_revision;
+            f.record->backup_probe_recheck_scheduled = false;
+        }
+
+        const std::uint64_t armed_before =
+            peer_auth_test::backup_recheck_probe_armed_count.load(
+                std::memory_order_relaxed);
+        ClockSkewTarget skew {&f.clock_us, probe_deadline_us + 1U};
+        {
+            peer_auth_test::ScopedBackupRecheckBeforeDelayHook hook(
+                advance_clock, &skew);
+            recheck_backup(f.record);
+        }
+        REQUIRE(skew.invoked.load(std::memory_order_acquire));
+        REQUIRE(peer_auth_test::backup_recheck_probe_armed_count.load(
+                    std::memory_order_relaxed)
+            > armed_before);
+
+        const auto wait_limit =
+            std::chrono::steady_clock::now() + std::chrono::seconds {2};
+        bool promoted = false;
+        while (std::chrono::steady_clock::now() < wait_limit) {
+            {
+                std::lock_guard lock(f.record->mutex);
+                if (f.record->active_send_member == probe.socket) {
+                    promoted = true;
+                    break;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds {2});
+        }
+        REQUIRE(promoted);
+        std::lock_guard lock(f.record->mutex);
+        REQUIRE_EQ(f.record->probe_send_member, SRT_INVALID_SOCK);
+        REQUIRE_EQ(f.record->send_authority_revision, rev_before + 1U);
+    }
+
+    // Sub-case (b): same clock-crossing skew on the send_group_message path.
+    {
+        GroupBoundBackupFixture f {100U, 60, 64U, false};
+        auto& active = f.attach_member(100U, 10, true, timeout_ms, timeout_ms);
+        f.send_one();
+        auto& probe = f.attach_member(100U, 20, true, timeout_ms, timeout_ms);
+        f.send_one();
+        f.ack(active, 102U);
+        f.ack(probe, 102U);
+
+        f.clock_us.store(500'000U, std::memory_order_release);
+        f.keepalive(probe);
+        f.clock_us.store(probe_deadline_us - 1U, std::memory_order_release);
+        {
+            std::lock_guard lock(f.record->mutex);
+            f.record->backup_probe_recheck_scheduled = false;
+        }
+
+        const std::uint64_t armed_before =
+            peer_auth_test::backup_recheck_probe_armed_count.load(
+                std::memory_order_relaxed);
+        ClockSkewTarget skew {&f.clock_us, probe_deadline_us + 1U};
+        {
+            peer_auth_test::ScopedBackupRecheckBeforeDelayHook hook(
+                advance_clock, &skew);
+            f.send_one();
+        }
+        REQUIRE(skew.invoked.load(std::memory_order_acquire));
+        REQUIRE(peer_auth_test::backup_recheck_probe_armed_count.load(
+                    std::memory_order_relaxed)
+            > armed_before);
+
+        const auto wait_limit =
+            std::chrono::steady_clock::now() + std::chrono::seconds {2};
+        bool promoted = false;
+        while (std::chrono::steady_clock::now() < wait_limit) {
+            {
+                std::lock_guard lock(f.record->mutex);
+                if (f.record->active_send_member == probe.socket) {
+                    promoted = true;
+                    break;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds {2});
+        }
+        REQUIRE(promoted);
+    }
+
+    // Sub-case (c): no-spin negative check. Once order_backup_members() has
+    // observed elapsed == true on a stale probe (authenticated_fresh == false),
+    // backup_recheck_delay() must return 0 and arm no retry.
+    {
+        GroupBoundBackupFixture f {100U, 60, 64U, false};
+        auto& active = f.attach_member(100U, 10, true, timeout_ms, timeout_ms);
+        f.send_one();
+        auto& probe = f.attach_member(100U, 20, true, timeout_ms, timeout_ms);
+        f.send_one();
+        f.ack(active, 102U);
+        f.ack(probe, 102U);
+
+        f.clock_us.store(12'000'000U, std::memory_order_release);
+        {
+            std::lock_guard lock(f.record->mutex);
+            f.record->backup_probe_recheck_scheduled = false;
+        }
+        const std::uint64_t armed_before =
+            peer_auth_test::backup_recheck_probe_armed_count.load(
+                std::memory_order_relaxed);
+        recheck_backup(f.record);
+        REQUIRE_EQ(peer_auth_test::backup_recheck_probe_armed_count.load(
+                       std::memory_order_relaxed),
+            armed_before);
+        std::lock_guard lock(f.record->mutex);
+        REQUIRE_EQ(f.record->active_send_member, active.socket);
+        REQUIRE_EQ(f.record->probe_send_member, probe.socket);
+        REQUIRE(!f.record->backup_probe_recheck_scheduled);
+    }
+}
+
+TEST(m2_gate1_backup_recheck_delay_response_toctou_arms_wakeup)
+{
+    struct ClockSkewTarget {
+        std::atomic<std::uint64_t>* clock_us = nullptr;
+        std::uint64_t target_us = 0;
+        std::atomic<bool> invoked {false};
+    };
+    const auto advance_clock = [](void* context) noexcept {
+        auto& skew = *static_cast<ClockSkewTarget*>(context);
+        skew.clock_us->store(skew.target_us, std::memory_order_release);
+        skew.invoked.store(true, std::memory_order_release);
+    };
+
+    constexpr std::int32_t timeout_ms = 4'000;
+    constexpr std::uint64_t response_deadline_us = 4'001'000U;
+
+    // Sub-case (a): order_backup_members() sees active responsive at
+    // deadline - 1us, then the clock crosses to deadline + 1us before
+    // backup_recheck_delay(). The 1 ms recovery wakeup must arm and start the
+    // fallback probe on standby well before the 4 s initial timer could fire.
+    {
+        GroupBoundBackupFixture f {100U, 60, 64U, false};
+        auto& active = f.attach_member(100U, 20, true, timeout_ms, timeout_ms);
+        auto& standby = f.attach_member(100U, 10, true, timeout_ms, timeout_ms);
+        f.send_one();
+
+        f.clock_us.store(response_deadline_us - 1U, std::memory_order_release);
+        {
+            std::lock_guard lock(f.record->mutex);
+            REQUIRE_EQ(f.record->active_send_member, active.socket);
+            REQUIRE_EQ(f.record->probe_send_member, SRT_INVALID_SOCK);
+            f.record->backup_recheck_scheduled = false;
+        }
+
+        const std::uint64_t armed_before =
+            peer_auth_test::backup_recheck_response_armed_count.load(
+                std::memory_order_relaxed);
+        ClockSkewTarget skew {&f.clock_us, response_deadline_us + 1U};
+        {
+            peer_auth_test::ScopedBackupRecheckBeforeDelayHook hook(
+                advance_clock, &skew);
+            recheck_backup(f.record);
+        }
+        REQUIRE(skew.invoked.load(std::memory_order_acquire));
+        REQUIRE(peer_auth_test::backup_recheck_response_armed_count.load(
+                    std::memory_order_relaxed)
+            > armed_before);
+
+        const auto wait_limit =
+            std::chrono::steady_clock::now() + std::chrono::seconds {2};
+        bool probe_started = false;
+        while (std::chrono::steady_clock::now() < wait_limit) {
+            {
+                std::lock_guard lock(f.record->mutex);
+                if (f.record->probe_send_member == standby.socket) {
+                    probe_started = true;
+                    break;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds {2});
+        }
+        REQUIRE(probe_started);
+    }
+
+    // Sub-case (b): exact-equality boundary (now == response_deadline) with
+    // zero skew. backup_member_responsive() uses <= (responsive == true), so
+    // backup_recheck_delay() must still arm a 1 ms recheck rather than 0.
+    {
+        GroupBoundBackupFixture f {100U, 60, 64U, false};
+        auto& active = f.attach_member(100U, 20, true, timeout_ms, timeout_ms);
+        (void)f.attach_member(100U, 10, true, timeout_ms, timeout_ms);
+        f.send_one();
+
+        f.clock_us.store(response_deadline_us, std::memory_order_release);
+        {
+            std::lock_guard lock(f.record->mutex);
+            REQUIRE_EQ(f.record->active_send_member, active.socket);
+            REQUIRE_EQ(f.record->probe_send_member, SRT_INVALID_SOCK);
+            f.record->backup_recheck_scheduled = false;
+        }
+        const std::uint64_t armed_before =
+            peer_auth_test::backup_recheck_response_armed_count.load(
+                std::memory_order_relaxed);
+        recheck_backup(f.record);
+        REQUIRE(peer_auth_test::backup_recheck_response_armed_count.load(
+                    std::memory_order_relaxed)
+            > armed_before);
+    }
+
+    // Sub-case (c): no-spin negative check. Once order_backup_members() has
+    // observed responsive == false and acted on it, backup_recheck_delay() must
+    // return 0 for response_delay and arm no further response recheck.
+    {
+        GroupBoundBackupFixture f {100U, 60, 64U, false};
+        auto& active = f.attach_member(100U, 20, true, timeout_ms, timeout_ms);
+        auto& standby = f.attach_member(100U, 10, true, timeout_ms, timeout_ms);
+        f.send_one();
+
+        f.clock_us.store(response_deadline_us + 1U, std::memory_order_release);
+        recheck_backup(f.record);
+        {
+            std::lock_guard lock(f.record->mutex);
+            REQUIRE_EQ(f.record->active_send_member, active.socket);
+            REQUIRE_EQ(f.record->probe_send_member, standby.socket);
+            f.record->backup_recheck_scheduled = false;
+        }
+        const std::uint64_t armed_before =
+            peer_auth_test::backup_recheck_response_armed_count.load(
+                std::memory_order_relaxed);
+        recheck_backup(f.record);
+        REQUIRE_EQ(peer_auth_test::backup_recheck_response_armed_count.load(
+                       std::memory_order_relaxed),
+            armed_before);
+        std::lock_guard lock(f.record->mutex);
+        REQUIRE(!f.record->backup_recheck_scheduled);
+    }
+}
