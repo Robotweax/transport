@@ -527,6 +527,42 @@ struct GroupBoundBackupFixture {
         deliver_authenticated_keepalive(member.runtime, *member.crypto.listener,
             static_cast<std::uint32_t>(member.socket));
     }
+
+    struct PendingProbe {
+        std::uint64_t token;
+        std::chrono::steady_clock::time_point deadline;
+    };
+
+    // The scheduler adds a grace interval. Check the probe's own clock too,
+    // since control received after stability expiry can arm a new 1 ms wakeup.
+    PendingProbe keepalive_before_deadline(
+        GroupBoundBackupMember& probe, std::int32_t timeout_ms)
+    {
+        const auto start = probe.runtime->response_health().now_microseconds;
+        std::uint64_t expiry;
+        {
+            std::lock_guard lock(record->mutex);
+            REQUIRE_EQ(record->probe_send_member, probe.socket);
+            expiry = record->probe_send_since_microseconds
+                + static_cast<std::uint64_t>(timeout_ms) * 1'000U;
+            REQUIRE(start < expiry);
+            REQUIRE(record->backup_probe_recheck_scheduled);
+            REQUIRE(std::chrono::steady_clock::now()
+                < record->backup_probe_recheck_deadline);
+        }
+        keepalive(probe);
+        const auto health = probe.runtime->response_health();
+        REQUIRE(health.last_authenticated_peer_control_known);
+        REQUIRE(health.last_authenticated_peer_control_microseconds >= start);
+        REQUIRE(health.last_authenticated_peer_control_microseconds < expiry);
+        std::lock_guard lock(record->mutex);
+        REQUIRE_EQ(record->probe_send_member, probe.socket);
+        REQUIRE(record->backup_probe_recheck_scheduled);
+        REQUIRE(std::chrono::steady_clock::now()
+            < record->backup_probe_recheck_deadline);
+        return {record->backup_probe_recheck_token,
+            record->backup_probe_recheck_deadline};
+    }
 };
 
 struct ProbeWakeupSnapshot {
@@ -2008,24 +2044,31 @@ TEST(m2_gate1_backup_probe_deadline_send_mutex_contention_never_loses_wakeup)
     f.ack(active, 105U);
     f.ack(probe, 105U);
 
-    // Wait ~450 ms, refresh authenticated KEEPALIVE strictly before the
-    // 1,000 ms stability deadline, then hold group->send_mutex across the
-    // deadline until the contending probe-deadline callback re-arms.
+    // Hold the send lock from the refresh through the pending deadline,
+    // so the scheduled callback must take the contention path.
     std::this_thread::sleep_for(std::chrono::milliseconds {450});
-    f.keepalive(probe);
-    const auto keepalive_at = std::chrono::steady_clock::now();
     const auto before = ProbeWakeupSnapshot::capture();
-    std::uint64_t probe_busy_after = before.probe_busy;
+    bool rearmed = false;
+    std::chrono::steady_clock::time_point keepalive_at;
     {
         std::unique_lock contend_send_lock(f.record->send_mutex);
+        const auto pending =
+            f.keepalive_before_deadline(probe, probe_timeout_ms);
+        keepalive_at = std::chrono::steady_clock::now();
         const auto contend_limit =
             std::chrono::steady_clock::now() + std::chrono::seconds {3};
         while (std::chrono::steady_clock::now() < contend_limit) {
-            probe_busy_after =
+            const auto probe_busy_after =
                 peer_auth_test::backup_recheck_probe_busy_rearm_count.load(
                     std::memory_order_relaxed);
-            if (probe_busy_after > before.probe_busy) {
-                break;
+            if (probe_busy_after > before.probe_busy
+                && std::chrono::steady_clock::now() >= pending.deadline) {
+                std::lock_guard lock(f.record->mutex);
+                if (f.record->backup_probe_recheck_scheduled
+                    && f.record->backup_probe_recheck_token > pending.token) {
+                    rearmed = true;
+                    break;
+                }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds {2});
         }
@@ -2036,7 +2079,7 @@ TEST(m2_gate1_backup_probe_deadline_send_mutex_contention_never_loses_wakeup)
         REQUIRE_EQ(f.record->probe_send_member, probe.socket);
     }
     const auto released_at = std::chrono::steady_clock::now();
-    require_probe_wakeup_condition(probe_busy_after > before.probe_busy,
+    require_probe_wakeup_condition(rearmed,
         "contending probe_deadline did not re-arm under send_mutex", f.record,
         probe, before, probe_started, keepalive_at, keepalive_at,
         probe_timeout_ms, __FILE__, __LINE__);
@@ -2274,7 +2317,7 @@ TEST(
 
         std::this_thread::sleep_for(std::chrono::milliseconds {125});
         const auto before = ProbeWakeupSnapshot::capture();
-        f.keepalive(probe);
+        f.keepalive_before_deadline(probe, probe_timeout_ms);
         const auto keepalive_at = std::chrono::steady_clock::now();
         bool promoted = false;
         const auto wait_limit = keepalive_at + std::chrono::seconds {3};
