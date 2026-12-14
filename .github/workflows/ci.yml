@@ -2750,7 +2750,8 @@ jobs:
           cmake --install build-experimental --prefix "$RUNNER_TEMP/exp-stage"
           nm "$RUNNER_TEMP/exp-stage/lib/librobotweax-srt.a" > "$RUNNER_TEMP/exp-stage-symbols.txt"
           set +e
-          grep -Eq "minimum_refresh_rate_override|backup_recheck_|peer_auth_test" "$RUNNER_TEMP/exp-stage-symbols.txt"
+          # backup_recheck_delay ships in production. Test hooks use peer_auth_test.
+          grep -Eq "minimum_refresh_rate_override|peer_auth_test" "$RUNNER_TEMP/exp-stage-symbols.txt"
           rc=$?
           set -e
           if [ "$rc" -ne 1 ]; then
@@ -3124,7 +3125,8 @@ jobs:
           cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt
           cmake --install bcrypt-peerauth --config Release --prefix bcrypt-peerauth-stage
           set +e
-          grep -a -Eq "minimum_refresh_rate_override|backup_recheck_|peer_auth_test" bcrypt-peerauth-stage/lib/*.lib
+          # backup_recheck_delay ships in production. Test hooks use peer_auth_test.
+          grep -a -Eq "minimum_refresh_rate_override|peer_auth_test" bcrypt-peerauth-stage/lib/*.lib
           rc=$?
           set -e
           if [ "$rc" -ne 1 ]; then

@@ -245,7 +245,7 @@ material and FEC parity. Missing prerequisites fail connect or listen with
 `SRT_ESECFAIL`; AUTO and AES-CTR are not accepted.
 
 AES-GCM is required because proving who the peer is has little value if the
-payload can then be modified in transit. It has been a released, default-off
+payload can then be modified in transit. It has been a released
 extension since 0.2.0 ([AES-GCM contract](aes-gcm-contract.md)), so this adds
 no unreleased dependency. Peer authentication is consequently limited to the
 transport bundles that contract allows; for example File/Stream with FEC stays
@@ -1119,7 +1119,7 @@ PEERAUTH alone.
   pending setup and clears its secrets.
 - KEKI remains zero. Directional wrapping keys stay fixed for the connection;
   AES traffic keys continue rotating through authenticated KMREQ/KMRSP.
-- The default-off `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH` option gates
+- The backend-dependent `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH` option gates
   the protocol, socket integration and provider interface additions.
 - Exact M1/M2/M3 payloads are retained for transcripts and retries.
 
@@ -1253,7 +1253,7 @@ cryptographic review:
 - A fixed-input encoder probe produces 36 byte-identical legacy handshake
   fixtures across pre-feature main
   `e45d0edd346e5c427d85e4c3b1ac605c81a23397`, this feature-enabled build
-  with policy OFF, and the default-off build. Cases cover both directions,
+  with policy OFF, and the build with peer authentication disabled. Cases cover both directions,
   CONCLUSION/AGREEMENT, SESSIONAUTH v2 on/off, CTR/GCM key-material encoding and
   all three key lengths. This is an encoder comparison with fixed public
   inputs, not a claim that randomized live captures are byte-identical.

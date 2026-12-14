@@ -129,23 +129,15 @@ int main(void)
     }
 
 #ifdef ENABLE_AEAD_API_PREVIEW
-    int crypto_mode = 2;
-    if (srt_setsockflag(
-            socket, SRTO_CRYPTOMODE, &crypto_mode, (int)sizeof(crypto_mode))
-        == SRT_ERROR) {
-        (void)srt_close(socket);
-        (void)srt_cleanup();
-        return 3;
-    }
-    crypto_mode = -1;
+    int crypto_mode = -1;
     int crypto_mode_size = (int)sizeof(crypto_mode);
     if (srt_getsockflag(
             socket, SRTO_CRYPTOMODE, &crypto_mode, &crypto_mode_size)
             == SRT_ERROR
-        || crypto_mode != 2 || crypto_mode_size != (int)sizeof(crypto_mode)) {
+        || crypto_mode != 0 || crypto_mode_size != (int)sizeof(crypto_mode)) {
         (void)srt_close(socket);
         (void)srt_cleanup();
-        return 4;
+        return 16;
     }
 #endif
 
@@ -186,6 +178,27 @@ int main(void)
         (void)srt_close(socket);
         (void)srt_cleanup();
         return 15;
+    }
+#endif
+
+#ifdef ENABLE_AEAD_API_PREVIEW
+    crypto_mode = 2;
+    if (srt_setsockflag(
+            socket, SRTO_CRYPTOMODE, &crypto_mode, (int)sizeof(crypto_mode))
+        == SRT_ERROR) {
+        (void)srt_close(socket);
+        (void)srt_cleanup();
+        return 3;
+    }
+    crypto_mode = -1;
+    crypto_mode_size = (int)sizeof(crypto_mode);
+    if (srt_getsockflag(
+            socket, SRTO_CRYPTOMODE, &crypto_mode, &crypto_mode_size)
+            == SRT_ERROR
+        || crypto_mode != 2 || crypto_mode_size != (int)sizeof(crypto_mode)) {
+        (void)srt_close(socket);
+        (void)srt_cleanup();
+        return 4;
     }
 #endif
 

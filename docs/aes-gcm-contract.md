@@ -1,6 +1,6 @@
 # Robotweax Transport 0.2 AES-GCM contract
 
-Status: **released in Robotweax Transport 0.2.0; explicit and default-off**
+Status: **released in Robotweax Transport 0.2.0, included by default in development builds**
 
 Profile: **`robotweax-srt-0.2-aead`**
 
@@ -16,7 +16,9 @@ key-material suites, nonce and AAD derivation, tag placement, payload budgets,
 rotation, retransmission, FEC, Connection Group behavior, and fail-closed error
 semantics.
 
-AES-GCM is not enabled by the default public SRT-compatible build. Robotweax
+Fresh candidate builds include AES-GCM. The minimal SRT 1.5.7 profile and
+the pinned 0.4.0 packages omit it. New GCM-capable sockets use AUTO.
+Robotweax
 SRT 0.2.0 originally released this contract alongside the then-current SRT
 1.5.5 profile; Robotweax 0.2.2 advanced that default
 profile to SRT 1.5.7 without changing the frozen GCM extension. GCM is exposed
@@ -54,7 +56,7 @@ as Robotweax GitHub Actions artifacts.
 
 ## Enabling the extension
 
-Build the library explicitly with:
+To pin the candidate build default explicitly, run the following commands.
 
 ```sh
 cmake -S . -B build-gcm \
@@ -63,13 +65,13 @@ cmake -S . -B build-gcm \
 cmake --build build-gcm --parallel
 ```
 
-The build option retains its historical preview name. In Robotweax Transport 0.2.0,
-it is the supported switch for the released, default-off extension.
+The build option retains its historical preview name. Set
+`-DENABLE_AEAD_API_PREVIEW=OFF` for the minimal public header profile.
 
 An extension-enabled package exposes `SRTO_CRYPTOMODE`, `SRT_REJ_CRYPTO`, and
 the corresponding enum layout. Installed CMake targets propagate the required
 consumer definition; the Linux pkg-config metadata publishes it in `Cflags`.
-Do not compile with default-profile headers and link against an
+Do not compile with minimal-profile headers and link against an
 extension-enabled binary interface, or vice versa.
 
 ## Public option contract
@@ -321,7 +323,7 @@ per-packet no-plaintext guarantee.
 
 | ID | Requirement |
 | --- | --- |
-| `SRT-AEAD-001` | The default public SRT profile remains CTR-compatible and does not expose GCM. |
+| `SRT-AEAD-001` | The minimal public SRT profile remains CTR-compatible and does not expose GCM. |
 | `SRT-AEAD-002` | GCM public values, suites, negotiation outcomes, and wire behavior are revision-pinned. |
 | `SRT-AEAD-003` | IV and AAD derivation use the current network-order profile and exclude only the retransmission bit. |
 | `SRT-AEAD-004` | AES-128/192/256-GCM reproduce the frozen fixtures and publish no output on authentication failure. |

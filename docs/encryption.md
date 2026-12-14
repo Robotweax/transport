@@ -4,14 +4,13 @@ Since 0.2.0, Robotweax Transport provides two encryption profiles:
 
 | Profile | Availability | Security property |
 | --- | --- | --- |
-| AES-CTR | Default runtime cipher (`SRTO_CRYPTOMODE=0` or `1`) and minimal `-DENABLE_AEAD_API_PREVIEW=OFF` SRT 1.5.7 profile | Payload confidentiality |
-| AES-GCM | Compiled by default (`ENABLE_AEAD_API_PREVIEW=ON`); runtime opt-in via `SRTO_CRYPTOMODE=2` | Payload confidentiality and authentication |
+| AES-CTR | Two AUTO peers with encryption configured, forced CTR (`SRTO_CRYPTOMODE=1`), or the minimal `-DENABLE_AEAD_API_PREVIEW=OFF` SRT 1.5.7 profile | Payload confidentiality |
+| AES-GCM | Included in development builds by default. Select with `SRTO_CRYPTOMODE=2` | Payload confidentiality and authentication |
 
-The GCM build option retains its historical preview name. It defaults to `ON` so
-release candidates and consumers can opt in to AES-GCM at runtime via
-`SRTO_CRYPTOMODE=2`, while leaving default runtime encryption on AES-CTR and
-keeping `-DENABLE_AEAD_API_PREVIEW=OFF` available for the minimal SRT 1.5.7
-public header profile.
+Compiling GCM support does not enable encryption on its own. Configure
+credentials before connecting. A new GCM-capable socket reports
+`SRTO_CRYPTOMODE=0` (AUTO). An AUTO listener can negotiate GCM with an
+explicit GCM caller. Rendezvous requires mode `2` on both peers for GCM.
 
 Both profiles use HSv5 key-material exchange, even/odd traffic keys, runtime
 KMREQ/KMRSP rotation, and independent transmit and receive state. The complete
@@ -20,8 +19,7 @@ GCM wire and negotiation rules are defined in the
 
 ## Building
 
-Default builds compile AES-GCM support in (`ENABLE_AEAD_API_PREVIEW=ON`,
-runtime default still AES-CTR):
+Fresh development builds default to `ENABLE_AEAD_API_PREVIEW=ON`.
 
 ```sh
 cmake -S . -B build \
