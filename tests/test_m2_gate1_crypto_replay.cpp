@@ -2419,10 +2419,13 @@ TEST(
     // saturation on both queues.
     for (const auto refusals :
         {Refusals {1, 0}, Refusals {0, 1}, Refusals {1, 1}}) {
-        constexpr std::int32_t probe_timeout_ms = 400;
-        constexpr auto pre_deadline_margin = std::chrono::milliseconds {200};
+        // Match the contention test's window. A refresh at ~450 ms leaves
+        // 550 ms for a delayed wakeup and ~450 ms of control freshness
+        // after probe expiry, without any post-deadline keepalive.
+        constexpr std::int32_t probe_timeout_ms = 1'000;
+        constexpr auto pre_deadline_margin = std::chrono::milliseconds {550};
         GroupBoundBackupFixture f {100U, 60, 64U, true};
-        auto& active = f.attach_member(100U, 10, true, 800, 800);
+        auto& active = f.attach_member(100U, 10, true, 2'000, 2'000);
         f.send_one();
         f.ack(active, 101U);
         auto& probe =
@@ -2434,8 +2437,8 @@ TEST(
         peer_auth_test::ScopedBackupRecheckFullInjection inject(
             refusals.scheduler, refusals.executor);
 
-        // Start the probe (arming probe_deadline at 400 ms, ahead of active's
-        // 800 ms response_deadline), cleanly ACK both paths, then stop DATA
+        // Start the probe (arming probe_deadline at 1,000 ms, ahead of active's
+        // 2,000 ms response_deadline), cleanly ACK both paths, then stop DATA
         // completely. Refresh once before the deadline. Repeated KEEPALIVEs
         // after expiry could accidentally rescue a lost scheduler wakeup.
         const auto probe_started = std::chrono::steady_clock::now();

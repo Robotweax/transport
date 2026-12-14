@@ -860,6 +860,11 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
     target_link_libraries(robotweax_srt_ag1_profile_tests PRIVATE RobotweaxSRT::srt Threads::Threads)
     add_test(NAME robotweax_srt_ag1_profile_tests COMMAND robotweax_srt_ag1_profile_tests)
     set_tests_properties(robotweax_srt_ag1_profile_tests PROPERTIES TIMEOUT 15 LABELS "ag1;profile")
+    # Fake-clock Backup tests need the before-delay hook even in minimal
+    # builds. Only the test executable gets this instrumented object.
+    target_sources(robotweax_srt_tests PRIVATE src/compat/message_io.cpp)
+    target_compile_definitions(robotweax_srt_tests PRIVATE
+        ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS)
     if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
         # Allocation interposition is confined to the privacy fixture; ordinary
         # ownership tests retain the native allocator/sanitizer interception.
@@ -918,10 +923,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         # linker looks in the static library. The installed archive always
         # uses the fixed refresh floor, even when built alongside the tests.
         target_sources(robotweax_srt_tests PRIVATE
-            src/crypto.cpp src/peer_authentication.cpp
-            src/compat/message_io.cpp)
-        target_compile_definitions(robotweax_srt_tests PRIVATE
-            ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS)
+            src/crypto.cpp src/peer_authentication.cpp)
         if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE)
             target_sources(robotweax_srt_tests PRIVATE
                 tests/test_ag1_live_prepared.cpp tests/test_ag1_live_member_api.cpp)
