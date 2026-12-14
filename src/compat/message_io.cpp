@@ -5,6 +5,7 @@
 #include "compat/error_state.hpp"
 #include "compat/group_registry.hpp"
 #include "compat/group_send_coordinator.hpp"
+#include "compat/logging.hpp"
 #include "compat/readiness.hpp"
 #include "compat/runtime_scheduler_service.hpp"
 #include "compat/runtime_work_executor_service.hpp"
@@ -13,20 +14,76 @@
 #endif
 
 #include <algorithm>
-#include <thread>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <new>
 #include <optional>
 #include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 
 namespace robotweax::srt::compat {
 namespace {
+
+[[nodiscard]] const char* replay_discard_reason_name(
+    std::uint32_t reason) noexcept
+{
+    switch (reason) {
+    case ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION:
+        return "ring_eviction";
+    case ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_SOLE_SURVIVOR_AHEAD:
+        return "sole_survivor_ahead";
+    case ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_STORAGE_FAILURE:
+        return "replay_storage_failure";
+    default:
+        return "none";
+    }
+}
+
+void emit_group_replay_discard_event(
+    const GroupRecord::ReplayAbandonmentEvent& event) noexcept
+{
+    char message[256] {};
+    std::snprintf(message, sizeof(message),
+        "replay copies discarded, delivery unknown: group=%d reason=%s "
+        "range=[%llu,%llu) discarded_packets=%llu total_packets=%llu "
+        "total_ranges=%llu zero_loss_failover_covered=0",
+        static_cast<int>(event.group), replay_discard_reason_name(event.reason),
+        static_cast<unsigned long long>(event.start_position),
+        static_cast<unsigned long long>(event.end_position),
+        static_cast<unsigned long long>(event.discarded_packets),
+        static_cast<unsigned long long>(event.total_discarded_packets),
+        static_cast<unsigned long long>(event.total_discarded_ranges));
+    ROBOTWEAX_SRT_COMPAT_LOG(
+        LOG_WARNING, SRT_LOGFA_GENERAL, "W", "group", message);
+}
+
+struct ReplayAbandonmentEmitter {
+    std::array<std::optional<GroupRecord::ReplayAbandonmentEvent>, 2> events {};
+    std::size_t count = 0;
+
+    void record(const std::optional<GroupRecord::ReplayAbandonmentEvent>&
+            event) noexcept
+    {
+        if (event.has_value() && count < events.size()) {
+            events[count++] = event;
+        }
+    }
+
+    ~ReplayAbandonmentEmitter()
+    {
+        for (std::size_t i = 0; i < count; ++i) {
+            if (events[i].has_value()) {
+                emit_group_replay_discard_event(*events[i]);
+            }
+        }
+    }
+};
 
 [[nodiscard]] int fail(SRT_ERRNO error, int system_error = 0) noexcept
 {
@@ -559,7 +616,8 @@ void prune_backup_member_ack_tracking(std::span<const GroupIoMember> members,
 
 void acknowledge_group_bound_backup_replay(
     std::span<const GroupIoMember> members,
-    const std::shared_ptr<GroupRecord>& group) noexcept
+    const std::shared_ptr<GroupRecord>& group,
+    ReplayAbandonmentEmitter& abandonment_emitter) noexcept
 {
     SRTSOCKET active_id = SRT_INVALID_SOCK;
     std::uint64_t active_generation = 0;
@@ -637,7 +695,10 @@ void acknowledge_group_bound_backup_replay(
                 SequenceNumber {group->initial_sequence}.advanced(
                     static_cast<std::uint32_t>(active_join_pos));
             group->replay_history.acknowledge_before(abandoned_seq);
-            if (group->note_group_bound_replay_abandonment(active_join_pos)) {
+            if (const auto event = group->note_backup_replay_abandonment(
+                    active_join_pos,
+                    ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_SOLE_SURVIVOR_AHEAD)) {
+                abandonment_emitter.record(event);
                 const auto replay_first =
                     group->replay_history.first_sequence();
                 group->replay_first_sequence = replay_first
@@ -773,7 +834,8 @@ void acknowledge_group_bound_backup_replay(
 }
 
 void acknowledge_backup_replay(std::span<const GroupIoMember> members,
-    const std::shared_ptr<GroupRecord>& group) noexcept
+    const std::shared_ptr<GroupRecord>& group,
+    ReplayAbandonmentEmitter& abandonment_emitter) noexcept
 {
     bool group_bound = false;
     {
@@ -781,7 +843,8 @@ void acknowledge_backup_replay(std::span<const GroupIoMember> members,
         group_bound = group->group_bound_peer_auth;
     }
     if (group_bound) {
-        acknowledge_group_bound_backup_replay(members, group);
+        acknowledge_group_bound_backup_replay(
+            members, group, abandonment_emitter);
         return;
     }
     SRTSOCKET active_id = SRT_INVALID_SOCK;
@@ -839,7 +902,14 @@ void acknowledge_backup_replay(std::span<const GroupIoMember> members,
             const auto prior_messages = group->replay_history.size();
             const auto prior_bytes = group->replay_history.buffered_bytes();
             group->replay_history.acknowledge_before(join);
-            group->note_backup_replay_abandonment(join,
+            const auto join_position =
+                std::max(group->replay_confirmed_position,
+                    group->replay_abandoned_position)
+                + static_cast<std::uint64_t>(join.distance_from(acknowledged));
+            abandonment_emitter.record(group->note_backup_replay_abandonment(
+                join_position,
+                ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_SOLE_SURVIVOR_AHEAD));
+            group->note_backup_sender_loss(
                 prior_messages - group->replay_history.size(),
                 prior_bytes - group->replay_history.buffered_bytes());
             acknowledged = join;
@@ -853,6 +923,12 @@ void acknowledge_backup_replay(std::span<const GroupIoMember> members,
             acknowledged.advanced(static_cast<std::uint32_t>(common_progress));
         group->replay_history.acknowledge_before(acknowledged);
         const auto replay_first = group->replay_history.first_sequence();
+        // common_progress is relative to the effective replay boundary,
+        // including any abandoned prefix or a sole survivor's later ISN.
+        group->replay_confirmed_position =
+            std::max(group->replay_confirmed_position,
+                group->replay_abandoned_position)
+            + static_cast<std::uint64_t>(common_progress);
         group->replay_acknowledged_sequence = acknowledged.value();
         group->replay_abandoned_before.reset();
         group->replay_first_sequence = replay_first
@@ -996,9 +1072,44 @@ void set_backup_authority_locked(
     clear_backup_probe(group);
 }
 
-[[nodiscard]] BackupSendPlan order_backup_members(
+void partition_group_bound_failover_candidates(std::span<GroupIoMember> members,
+    std::size_t start_index, const std::shared_ptr<GroupRecord>& group,
+    std::uint64_t effective_floor, bool zero_loss_covered) noexcept
+{
+    if (start_index + 1U >= members.size()) {
+        return;
+    }
+    const auto tail_begin =
+        members.begin() + static_cast<std::ptrdiff_t>(start_index);
+    const auto committed_ok = [](const GroupIoMember& member) noexcept {
+        if (member.terminal || member.runtime == nullptr) {
+            return false;
+        }
+        const auto tracking = member.runtime->group_ack_tracking();
+        return tracking.caller_committed && !tracking.ack_interval_overflow;
+    };
+    // Gate 1 §5.4: committed, non-overflowing members always precede
+    // uncommitted or interval-overflowing members; when zero-loss failover
+    // coverage holds (replay_abandoned_position <= replay_confirmed_position),
+    // committed members covering effective_floor precede ahead-joiners.
+    const auto committed_end =
+        std::stable_partition(tail_begin, members.end(), committed_ok);
+    if (zero_loss_covered && std::distance(tail_begin, committed_end) > 1) {
+        std::stable_partition(
+            tail_begin, committed_end, [&](const GroupIoMember& member) {
+                const auto health = member.runtime->response_health();
+                const std::uint64_t join_pos =
+                    resolve_backup_join_group_position(
+                        member, group, health.peer_ack);
+                return join_pos <= effective_floor;
+            });
+    }
+}
+
+[[nodiscard]] BackupSendPlan order_backup_members_impl(
     std::span<GroupIoMember> members, const std::shared_ptr<GroupRecord>& group,
-    SequenceNumber first_sequence) noexcept
+    SequenceNumber first_sequence, bool& group_bound_out,
+    std::uint64_t& effective_floor_out, bool& zero_loss_covered_out) noexcept
 {
     const auto preferred = [](const GroupIoMember& left,
                                const GroupIoMember& right) {
@@ -1018,6 +1129,7 @@ void set_backup_authority_locked(
     std::uint64_t probe_start_position = 0;
     bool probe_clean_ack_observed = false;
     bool group_bound = false;
+    bool zero_loss_covered = true;
     std::uint64_t effective_floor = 0;
     std::uint64_t first_position = 0;
     SequenceNumber replay_boundary {};
@@ -1034,11 +1146,15 @@ void set_backup_authority_locked(
         probe_start_position = group->probe_send_start_position;
         probe_clean_ack_observed = group->probe_clean_ack_observed;
         group_bound = group->group_bound_peer_auth;
+        zero_loss_covered = group->backup_zero_loss_failover_covered();
         effective_floor = std::max(
             group->replay_confirmed_position, group->replay_abandoned_position);
         first_position = group->next_send_position;
         replay_boundary = group->backup_replay_boundary();
     }
+    group_bound_out = group_bound;
+    effective_floor_out = effective_floor;
+    zero_loss_covered_out = zero_loss_covered;
     const auto active = std::find_if(
         members.begin(), members.end(),
         [active_id, active_generation](const auto& member) {
@@ -1046,25 +1162,9 @@ void set_backup_authority_locked(
                 && member.generation == active_generation;
         });
     if (active == members.end()) {
-        if (group_bound && members.size() > 1U) {
-            // Section 5.4: when selecting a new authority on failover, prefer
-            // committed members covering effective_floor (zero-loss eligible)
-            // over ahead-joiners or uncommitted members, preserving weight order
-            // within each tier.
-            std::stable_partition(members.begin(), members.end(),
-                [&](const GroupIoMember& member) {
-                    if (member.terminal || member.runtime == nullptr) {
-                        return false;
-                    }
-                    const auto health = member.runtime->response_health();
-                    const auto tracking = member.runtime->group_ack_tracking();
-                    const std::uint64_t join_pos =
-                        resolve_backup_join_group_position(
-                            member, group, health.peer_ack);
-                    return tracking.caller_committed
-                        && !tracking.ack_interval_overflow
-                        && join_pos <= effective_floor;
-                });
+        if (group_bound) {
+            partition_group_bound_failover_candidates(
+                members, 0U, group, effective_floor, zero_loss_covered);
         }
         std::lock_guard lock(group->mutex);
         clear_backup_probe(*group);
@@ -1324,6 +1424,26 @@ void set_backup_authority_locked(
         .probe_deadline_pending_member = candidate_id,
         .probe_deadline_pending_generation = candidate_generation,
     };
+}
+
+[[nodiscard]] BackupSendPlan order_backup_members(
+    std::span<GroupIoMember> members, const std::shared_ptr<GroupRecord>& group,
+    SequenceNumber first_sequence) noexcept
+{
+    bool group_bound = false;
+    std::uint64_t effective_floor = 0;
+    bool zero_loss_covered = true;
+    const BackupSendPlan plan = order_backup_members_impl(members, group,
+        first_sequence, group_bound, effective_floor, zero_loss_covered);
+    if (group_bound && members.size() > 1U) {
+        const std::size_t tail_start =
+            plan.probe_member != SRT_INVALID_SOCK ? 2U : 1U;
+        if (tail_start < members.size()) {
+            partition_group_bound_failover_candidates(
+                members, tail_start, group, effective_floor, zero_loss_covered);
+        }
+    }
+    return plan;
 }
 
 [[nodiscard]] SRT_ERRNO result_error(
@@ -1718,6 +1838,7 @@ void recheck_backup_group_impl(const std::shared_ptr<GroupRecord>& group,
     if (group == nullptr) {
         return;
     }
+    ReplayAbandonmentEmitter abandonment_emitter;
     std::unique_lock io_lock(group->send_mutex, std::try_to_lock);
     if (!io_lock.owns_lock() && send_lock == BackupRecheckSendLock::wait) {
         io_lock.lock();
@@ -1789,7 +1910,7 @@ void recheck_backup_group_impl(const std::shared_ptr<GroupRecord>& group,
         if (members.empty()) {
             return;
         }
-        acknowledge_backup_replay(members.view(), group);
+        acknowledge_backup_replay(members.view(), group, abandonment_emitter);
         SequenceNumber target {};
         {
             std::lock_guard lock(group->mutex);
@@ -2283,6 +2404,7 @@ int send_group_message_implementation(
     // The timeout runs from the call, not from this caller's turn: another
     // caller may hold the lock through its own blocking wait.
     const auto entered = ReadinessSignal::Clock::now();
+    ReplayAbandonmentEmitter abandonment_emitter;
     std::unique_lock io_lock(group->send_mutex);
     bool blocking = true;
     std::int32_t timeout = -1;
@@ -2564,7 +2686,8 @@ int send_group_message_implementation(
             }
         }
         if (group_type == SRT_GTYPE_BACKUP) {
-            acknowledge_backup_replay(members.view(), group);
+            acknowledge_backup_replay(
+                members.view(), group, abandonment_emitter);
         }
         std::uint32_t first_sequence = 0;
         std::uint32_t message_number = 0;
@@ -2717,50 +2840,40 @@ int send_group_message_implementation(
                                     .ttl_milliseconds = local_control.msgttl,
                                     .in_order = local_control.inorder != 0,
                                 });
-                        if (appended
-                            != GroupReplayBuffer::AppendResult::success) {
-                            // The message has already been accepted by a member. Keep
-                            // normal delivery intact, but make future failover fail
-                            // closed if this missing range is still required.
-                            group->replay_history.clear();
-                            if (group->group_bound_peer_auth) {
-                                if (group->note_group_bound_replay_abandonment(
-                                        group->next_send_position)) {
-                                    group_bound_evicted_prune_position =
-                                        group->next_send_position;
-                                }
+                        const bool storage_failed = appended
+                            != GroupReplayBuffer::AppendResult::success;
+                        if (storage_failed
+                            || group->replay_history.size() <= prior_messages) {
+                            auto end_position = group->next_send_position;
+                            if (storage_failed) {
+                                // Already accepted by a member, but no replay copy survives.
+                                group->replay_history.clear();
                             } else {
-                                group->note_backup_replay_abandonment(
-                                    next_sequence, prior_messages + 1U,
-                                    prior_bytes + bytes.size());
+                                const auto retained =
+                                    next_sequence.distance_from(*group
+                                            ->replay_history.first_sequence());
+                                if (retained >= 0
+                                    && static_cast<std::uint64_t>(retained)
+                                        <= end_position) {
+                                    end_position -=
+                                        static_cast<std::uint64_t>(retained);
+                                }
                             }
-                        } else if (group->replay_history.size()
-                            <= prior_messages) {
-                            const SequenceNumber evicted_boundary =
-                                *group->replay_history.first_sequence();
-                            if (group->group_bound_peer_auth) {
-                                const std::int32_t lag =
-                                    next_sequence.distance_from(
-                                        evicted_boundary);
-                                const std::uint64_t abandoned_end_pos = lag >= 0
-                                        && static_cast<std::uint64_t>(lag)
-                                            <= group->next_send_position
-                                    ? group->next_send_position
-                                        - static_cast<std::uint64_t>(lag)
-                                    : group->next_send_position;
-                                if (group->note_group_bound_replay_abandonment(
-                                        abandoned_end_pos)) {
-                                    group_bound_evicted_prune_position =
-                                        abandoned_end_pos;
-                                }
-                            } else {
-                                group->note_backup_replay_abandonment(
-                                    evicted_boundary,
-                                    prior_messages + 1U
-                                        - group->replay_history.size(),
+                            const auto event = group->note_backup_replay_abandonment(
+                                end_position,
+                                storage_failed
+                                    ? ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_STORAGE_FAILURE
+                                    : ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION);
+                            abandonment_emitter.record(event);
+                            if (!group->group_bound_peer_auth) {
+                                group->note_backup_sender_loss(prior_messages
+                                        + 1U - group->replay_history.size(),
                                     prior_bytes + bytes.size()
                                         - group->replay_history
                                             .buffered_bytes());
+                            } else if (event) {
+                                group_bound_evicted_prune_position =
+                                    end_position;
                             }
                         }
                         const auto replay_first =

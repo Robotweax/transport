@@ -497,17 +497,17 @@ public:
                 > static_cast<std::uint32_t>(INT_MAX)) {
             return Error::cryptographic_failure;
         }
-        return PKCS5_PBKDF2_HMAC(
-                   reinterpret_cast<const char*>(passphrase.data()),
-                   static_cast<int>(passphrase.size()),
-                   reinterpret_cast<const unsigned char*>(salt.data()),
-                   static_cast<int>(salt.size()),
-                   static_cast<int>(iterations), EVP_sha1(),
-                   static_cast<int>(derived_key.size()),
-                   reinterpret_cast<unsigned char*>(
-                       derived_key.data()))
-                == 1
-            ? Error::none : Error::cryptographic_failure;
+        if (PKCS5_PBKDF2_HMAC(reinterpret_cast<const char*>(passphrase.data()),
+                static_cast<int>(passphrase.size()),
+                reinterpret_cast<const unsigned char*>(salt.data()),
+                static_cast<int>(salt.size()), static_cast<int>(iterations),
+                EVP_sha1(), static_cast<int>(derived_key.size()),
+                reinterpret_cast<unsigned char*>(derived_key.data()))
+            == 1) {
+            return Error::none;
+        }
+        secure_erase(derived_key);
+        return Error::cryptographic_failure;
     }
 
     Error hmac_sha256(std::span<const std::byte> key,
@@ -680,6 +680,7 @@ public:
                     wrapped_keys.data()),
                 static_cast<int>(wrapped_keys.size()))
             != 1) {
+            secure_erase(destination.first(wrapped_keys.size() - 8U));
             return Error::cryptographic_failure;
         }
         int final_written = 0;
@@ -688,12 +689,17 @@ public:
                     + written,
                 &final_written)
                 != 1) {
+            secure_erase(destination.first(wrapped_keys.size() - 8U));
             return Error::cryptographic_failure;
         }
         bytes_written = static_cast<std::size_t>(
             written + final_written);
-        return bytes_written == wrapped_keys.size() - 8U
-            ? Error::none : Error::cryptographic_failure;
+        if (bytes_written == wrapped_keys.size() - 8U) {
+            return Error::none;
+        }
+        bytes_written = 0;
+        secure_erase(destination.first(wrapped_keys.size() - 8U));
+        return Error::cryptographic_failure;
     }
 
     Error make_aes_ctr_cipher(

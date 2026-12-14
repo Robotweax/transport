@@ -116,8 +116,9 @@ void SessionAuthentication::clear_mac_contexts() noexcept
 #endif
 }
 
-SessionAuthentication::~SessionAuthentication()
+void SessionAuthentication::erase_keys() noexcept
 {
+    keys_erased_ = true;
     clear_mac_contexts();
     provider_.secure_erase(key_);
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
@@ -126,12 +127,19 @@ SessionAuthentication::~SessionAuthentication()
 #endif
     provider_.secure_erase(last_sent_);
     provider_.secure_erase(last_received_);
+    last_sent_size_ = 0;
+    last_received_size_ = 0;
+}
+
+SessionAuthentication::~SessionAuthentication()
+{
+    erase_keys();
 }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 Error SessionAuthentication::import_peer_key(bool caller,
     std::span<const std::byte, 32> key, bool ag1,
     std::span<const std::byte> caller_control_key,
-    std::span<const std::byte> listener_control_key) noexcept
+    std::span<const std::byte> listener_control_key, bool group_bound) noexcept
 {
     if (started_)
         return Error::invalid_state;
@@ -147,9 +155,13 @@ Error SessionAuthentication::import_peer_key(bool caller,
         std::copy(listener_control_key.begin(), listener_control_key.end(),
             listener_control_key_.begin());
         peer_authentication_acp1_ = true;
+        peer_authentication_group_bound_ = group_bound;
 #else
+        (void)group_bound;
         return Error::unsupported;
 #endif
+    } else {
+        (void)group_bound;
     }
     std::copy(key.begin(), key.end(), key_.begin());
     caller_ = caller;
@@ -613,8 +625,8 @@ Error SessionAuthentication::seal(bool response,
     std::size_t& written) noexcept
 {
     written = 0;
-    if (hybrid_version(parameters_.version) || !ready_ || material.empty()
-        || material.size() > last_sent_.size()
+    if (hybrid_version(parameters_.version) || !ready_ || keys_erased_
+        || material.empty() || material.size() > last_sent_.size()
         || output.size() < material.size() + authenticated_key_overhead)
         return Error::invalid_state;
     auto counter = response ? received_counter_ : sent_counter_;
@@ -648,7 +660,7 @@ bool SessionAuthentication::open(bool response,
     std::span<const std::byte>& material) noexcept
 {
     material = {};
-    if (hybrid_version(parameters_.version) || !ready_
+    if (hybrid_version(parameters_.version) || !ready_ || keys_erased_
         || input.size() <= authenticated_key_overhead
         || input.size() > last_received_.size() + authenticated_key_overhead)
         return false;
@@ -678,7 +690,7 @@ Error SessionAuthentication::fec_mac(bool caller, std::uint64_t counter,
     const DataHeader& header, std::span<const std::byte> parity,
     std::span<std::byte, 32> output) noexcept
 {
-    if (!ready_ || parity.empty()
+    if (!ready_ || keys_erased_ || parity.empty()
         || parity.size()
             > maximum_data_payload_size - authenticated_fec_overhead
         || header.message_number != 0U)
@@ -794,7 +806,8 @@ bool SessionAuthentication::open_fec(const DataHeader& header,
 }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 namespace {
-bool acp1_control(const PacketView& packet, std::uint8_t version) noexcept
+bool acp1_control(const PacketView& packet, std::uint8_t version,
+    bool peer_auth_group_bound) noexcept
 {
     if (packet.kind != PacketKind::control
         || !has_valid_control_payload_shape(packet.payload))
@@ -814,14 +827,15 @@ bool acp1_control(const PacketView& packet, std::uint8_t version) noexcept
         return packet.control.subtype == authenticated_key_request_subtype
             || packet.control.subtype == authenticated_key_response_subtype
             || ((version == acp1_group_session_version
-                    || version == acp1_group_rendezvous_session_version)
+                    || version == acp1_group_rendezvous_session_version
+                    || peer_auth_group_bound)
                 && packet.control.subtype == standby_rtt_subtype);
     return packet.control.subtype == 0;
 }
 }
 bool SessionAuthentication::acp1_controls_active() const noexcept
 {
-    if (!ready_)
+    if (!ready_ || keys_erased_)
         return false;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_acp1_)
@@ -831,7 +845,7 @@ bool SessionAuthentication::acp1_controls_active() const noexcept
 }
 bool SessionAuthentication::control_ready() const noexcept
 {
-    if (!ready_)
+    if (!ready_ || keys_erased_)
         return false;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_acp1_)
@@ -895,8 +909,16 @@ Error SessionAuthentication::seal_control(std::span<const std::byte> packet,
         || output.size() < packet.size() + authenticated_control_overhead
         || control_sent_counter_ == std::numeric_limits<std::uint64_t>::max())
         return Error::invalid_state;
+    const bool peer_auth_group_bound =
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        peer_authentication_group_bound_;
+#else
+        false;
+#endif
     const auto decoded = decode_packet(packet);
-    if (!decoded || !acp1_control(decoded.packet, parameters_.version))
+    if (!decoded
+        || !acp1_control(
+            decoded.packet, parameters_.version, peer_auth_group_bound))
         return Error::invalid_control_type;
     const auto counter = control_sent_counter_ + 1;
     std::array<std::byte, 1500> wire {};
@@ -947,10 +969,18 @@ bool SessionAuthentication::open_control(
             || (control_received_bitmap_ & (std::uint64_t {1} << age)) != 0)
             return false;
     }
+    const bool peer_auth_group_bound =
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        peer_authentication_group_bound_;
+#else
+        false;
+#endif
     const auto inner_bytes =
         envelope.payload.subspan(12, envelope.payload.size() - 44);
     const auto decoded = decode_packet(inner_bytes);
-    if (!decoded || !acp1_control(decoded.packet, parameters_.version)
+    if (!decoded
+        || !acp1_control(
+            decoded.packet, parameters_.version, peer_auth_group_bound)
         || decoded.packet.control.timestamp != envelope.control.timestamp
         || decoded.packet.control.destination_socket_id
             != envelope.control.destination_socket_id)

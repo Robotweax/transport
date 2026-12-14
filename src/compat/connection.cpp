@@ -251,9 +251,11 @@ struct ListenerGroupAdmission {
     bool peer_auth_group_bound = false;
     std::array<std::byte, 32> peer_auth_key_id {};
     bool deferred = false;
+    bool group_bound_committed = false;
 #endif
     std::uint64_t member_generation = 0;
     bool first_member = false;
+    bool accept_claimed = false;
     bool committed = false;
 
     ~ListenerGroupAdmission()
@@ -346,7 +348,7 @@ struct ListenerGroupAdmission {
             std::uint64_t group_generation = 0;
             const bool deferred_member =
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-                deferred;
+                deferred || peer_auth_group_bound;
 #else
                 false;
 #endif
@@ -363,10 +365,12 @@ struct ListenerGroupAdmission {
         }
         // Only a first member publishes an application accept. Additional
         // members can join a full listener, subject to its overflow budget.
-        // Deferred GROUP_BOUND members publish via GroupAdmissionWatch instead.
+        // Deferred GROUP_BOUND members publish via GroupAdmissionWatch instead,
+        // and non-deferred GROUP_BOUND members reserve an accept slot only
+        // after M3 cryptographic verification and commit succeed.
         const bool publish_via_accept = first_member
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-            && !deferred
+            && !deferred && !peer_auth_group_bound
 #endif
             ;
         if (publish_via_accept) {
@@ -431,7 +435,13 @@ struct ListenerGroupAdmission {
         }
         if (!deferred_stage) {
             publish_group_member_state(*member);
-            if (!first_member) {
+            const bool group_bound =
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+                peer_auth_group_bound;
+#else
+                false;
+#endif
+            if (!first_member && !group_bound) {
                 publish_listener_group_update(listener);
             }
         }
@@ -457,7 +467,22 @@ struct ListenerGroupAdmission {
         if (committed) {
             return;
         }
+        if (accept_claimed && mirror.group != SRT_INVALID_SOCK
+            && mirror.generation != 0U) {
+            GroupRegistry::instance().release_group_accept_publication(
+                mirror.group, mirror.generation);
+            accept_claimed = false;
+            accept_reservation.release();
+        }
         if (member != nullptr && member_generation != 0U) {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            if (group_bound_committed) {
+                GroupRegistry::instance().rollback_group_bound_member_commit(
+                    mirror.group, mirror.generation, member_handle,
+                    member_generation);
+                group_bound_committed = false;
+            }
+#endif
             {
                 std::lock_guard lock(member->mutex);
                 if (member->group_id == mirror.group
@@ -479,7 +504,7 @@ struct ListenerGroupAdmission {
             member.reset();
             member_generation = 0U;
         }
-        if (mirror.created) {
+        if (mirror.group != SRT_INVALID_SOCK && mirror.generation != 0U) {
             GroupRegistry::instance().release_empty_mirror(
                 mirror.group, mirror.generation);
             mirror = {};
@@ -3765,6 +3790,8 @@ private:
                 socket_->crypto.reset();
                 socket_->has_authenticated_peer = false;
                 socket_->authenticated_peer = {};
+                socket_->native_options.forget_peer_authentication_key();
+                socket_->native_options.forget_passphrase();
             }
             if (abandoned_runtime)
                 abandoned_runtime->close();
@@ -6082,7 +6109,8 @@ struct ListenerRuntime::SetupContext {
 #endif
 };
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+#if defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)                               \
+    && defined(ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS)
 void ListenerRuntime::set_front_unauthenticated_bytes_sent_for_testing(
     std::size_t bytes) noexcept
 {
@@ -8016,6 +8044,7 @@ bool ListenerRuntime::process_setup_result(
                 || context->group_admission.first_member)
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             && !context->group_admission.deferred
+            && !context->peer_auth_group_bound
 #endif
         ) {
             const auto status =
@@ -8103,6 +8132,20 @@ bool ListenerRuntime::process_setup_result(
                         context->group_admission.member_generation, member_isn,
                         verified_key_id, authenticated_peer, committed_floor)) {
                     return finish_setup_context(context, false, SRT_ESECFAIL);
+                }
+                context->group_admission.group_bound_committed = true;
+                if (GroupRegistry::instance().claim_group_accept_publication(
+                        context->group_admission.mirror.group,
+                        context->group_admission.mirror.generation)) {
+                    context->group_admission.accept_claimed = true;
+                    const auto status =
+                        context->group_admission.accept_reservation.acquire();
+                    if (status != ListenerAcceptReserveStatus::reserved) {
+                        return finish_setup_context(context, false,
+                            status == ListenerAcceptReserveStatus::closed
+                                ? SRT_ESCLOSED
+                                : SRT_ENOBUF);
+                    }
                 }
                 immediate_group_commit_floor = committed_floor;
                 group_bound_cfg.enabled = true;
@@ -8501,16 +8544,75 @@ bool ListenerRuntime::finish_setup_context(
         context->group_admission.rollback();
         return true;
     }
+    const bool is_group_member =
+        context->group_admission.mirror.group != SRT_INVALID_SOCK;
+    const bool is_deferred_group =
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        context->group_admission.deferred;
+#else
+        false;
+#endif
+    const bool is_group_bound =
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        context->peer_auth_group_bound;
+#else
+        false;
+#endif
+    if (is_group_member && !is_deferred_group) {
+        if (context->group_admission.accept_claimed) {
+            publish_accept = true;
+        } else if (is_group_bound) {
+            publish_accept = false;
+            context->group_admission.accept_reservation.release();
+        } else {
+            if (!static_cast<bool>(
+                    context->group_admission.accept_reservation)) {
+                const auto status =
+                    context->group_admission.accept_reservation.acquire();
+                if (status == ListenerAcceptReserveStatus::closed) {
+                    context->group_admission.rollback();
+                    SocketRegistry::instance().close_failed(
+                        context->accepted_handle);
+                    return false;
+                }
+            }
+            publish_accept =
+                GroupRegistry::instance().claim_group_accept_publication(
+                    context->group_admission.mirror.group,
+                    context->group_admission.mirror.generation);
+            if (publish_accept
+                && !static_cast<bool>(
+                    context->group_admission.accept_reservation)) {
+                GroupRegistry::instance().release_group_accept_publication(
+                    context->group_admission.mirror.group,
+                    context->group_admission.mirror.generation);
+                context->group_admission.rollback();
+                SocketRegistry::instance().close_failed(
+                    context->accepted_handle);
+                return true;
+            }
+            if (!publish_accept) {
+                context->group_admission.accept_reservation.release();
+            }
+        }
+    }
     context->group_admission.commit();
     {
         std::lock_guard lock(record->mutex);
         peer = record->peer_endpoint;
         if (record->group_id != SRT_INVALID_SOCK) {
             public_handle = record->group_id;
-            publish_accept = record->group_accept_result;
+            if (is_deferred_group) {
+                publish_accept = false;
+            } else {
+                record->group_accept_result = publish_accept;
+            }
         }
     }
     if (!publish_accept) {
+        if (is_group_member && !is_deferred_group) {
+            publish_listener_group_update(context->group_admission.listener);
+        }
         return true;
     }
     const ListenerAcceptPublishStatus published =

@@ -1194,6 +1194,7 @@ private:
     bool group_ack_tracking_enabled_ = false;
     bool authenticated_peer_ack_known_ = false;
     std::uint64_t authenticated_peer_ack_watermark_ = 0;
+    std::uint64_t group_ack_prune_floor_ = 0;
     CoalescedPositionIntervals sender_dropped_ranges_ {};
     CoalescedPositionIntervals clean_ack_ranges_ {};
     bool ack_interval_overflow_ = false;

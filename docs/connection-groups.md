@@ -474,6 +474,15 @@ too-late drop leaves any unconfirmed group replay available. Replay history
 abandoned without confirmation is counted as group sender loss in
 `pktSndLoss` and `pktSndLossTotal`.
 
+Read `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS` on an ordinary or GROUP_BOUND
+Backup group to get a `ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1` snapshot.
+It counts packets and ranges discarded by eviction, storage failure or a
+sole surviving member that joined ahead of the retained prefix. Positions
+count packets from the group's initial sequence. The last discarded range
+includes its start and excludes its end. Once acknowledgements advance
+past the abandoned prefix, `zero_loss_failover_covered` returns to 1.
+The discard counters persist and do not establish receiver-side loss.
+
 Replay is limited to:
 
 - 8,192 packets; and

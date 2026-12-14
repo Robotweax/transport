@@ -40,8 +40,8 @@ write-only and erased on replacement, close and destruction. The options layer
 holds the raw scalar because each admission imports it into a provider handle.
 A provisional child copies its listener's credentials so that a listen callback
 can replace them; the scalar is erased from the child once its admission has
-taken it, and from a caller once it is connected, so only listening and
-unconnected sockets retain it. Policy and the pinned set stay readable. REQUIRED rejects incompatible
+taken it, and from a caller once connect completes or fails, so only listening
+and unconnected sockets retain it. Policy and the pinned set stay readable. REQUIRED rejects incompatible
 configuration in both setting orders, including group option templates.
 
 A private admission coordinator now owns the proof-to-runtime transition. It
@@ -798,10 +798,11 @@ key that wraps the traffic keys inside it.
 - In `HYBRID_PSK`, the first exchange in each direction also completes the
   passphrase proof described under
   [What each proof establishes](#what-each-proof-establishes).
-- On setup failure, timeout, cancellation or close, both peers must erase all
-  remaining per-connection secrets: the ephemeral private key, `Z`, `hs`,
-  every `hkey(n)`, `psk`, `master`, every `key(n)` and all traffic keys,
-  including temporary copies.
+- On setup failure, timeout, cancellation, broken runtime (`break_locked()`), or
+  close, both peers immediately erase all remaining per-connection secrets: the
+  ephemeral private key, `Z`, `hs`, every `hkey(n)`, `psk`, `master`, every
+  `key(n)` and all traffic keys, including temporary copies and cached wrapping
+  keys.
 
 Forward secrecy is therefore per connection. A recorded connection stays
 confidential if the passphrase and both identity keys leak after it closed and
@@ -970,12 +971,13 @@ without the [build option](#build-option), whatever the socket's state:
 | `SRTO_ROBOTWEAX_PEERAUTH_KEY` (`0x0100001e`) | PRE, write-only: the local identity private key, a 32-byte big-endian P-256 scalar; erased on close |
 | `SRTO_ROBOTWEAX_PEERAUTH_TRUSTED` (`0x0100001f`) | PRE: one to sixteen pinned peer public keys, 64 bytes each, concatenated; setting replaces the set; a listen callback may replace it on the provisional child; on a listener provisional child in `PASSWORDLESS` or `COMPAT_NO_ACP1`, must contain strictly `1` key (`pin_count == 1`), while callers keep `1..16` pins in all modes |
 | `SRTO_ROBOTWEAX_PEERAUTH_OFFERED` (`0x01000020`) | Read-only in a listen callback: the 32-byte key identifier the caller claims, not yet authenticated |
-| `SRTO_ROBOTWEAX_PEERAUTH_PEER` (`0x01000021`) | Read-only on a connected socket: the 64-byte public key the peer authenticated with |
+| `SRTO_ROBOTWEAX_PEERAUTH_PEER` (`0x01000021`) | Read-only on a connected socket or listener group mirror: the 64-byte public key the peer authenticated with. On a caller group handle, query per member socket (group-level query returns the key only when connected members unanimously share one key, or `SRT_EINVOP` while distinct pinned keys coexist during hitless relay key rollover) |
 | `SRTO_ROBOTWEAX_PEERAUTH_MAX_SETUP_PER_IP` (`0x01000023`) | PRE `int32_t` (`1..64`, default `2`): per-source concurrent pending peer-authentication setup cap |
 | `SRTO_ROBOTWEAX_PEERAUTH_MODE` (`0x01000026`) | PRE `int32_t`: fixed default `ROBOTWEAX_SRT_PEERAUTH_MODE_HYBRID_PSK` (`0`) or explicit `ROBOTWEAX_SRT_PEERAUTH_MODE_PASSWORDLESS` (`1`); validated atomically at connect/listen/end-of-callback in either setting order; `PASSWORDLESS` requires an empty passphrase, `COMPAT_NO_ACP1 == false`, and `pin_count == 1` on listener provisional children |
 | `SRTO_ROBOTWEAX_PEERAUTH_OFFERED_FLAGS` (`0x01000027`) | Read-only `uint32_t` in a listen callback: the caller's unauthenticated `0x7f16` `Flags` claim |
 | `SRTO_ROBOTWEAX_PEERAUTH_COMPAT_NO_ACP1` (`0x01000028`) | PRE boolean (default `false`): opt-out to `0.4.0` wire compatibility (`Flags = 0x00`) in `HYBRID_PSK` mode only; rejected at `srt_listen()` and never inherited by provisional children (settable only on provisional children with `pin_count == 1`, or on callers before `srt_connect()`) |
 | `SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT` (`0x01000029`) | PRE `int32_t`, 1,000–30,000 ms (default 30,000). Caller deadline for a valid authenticated Full ACK after initial group key exchange. |
+| `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS` (`0x0100002a`) | Read-only `ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1` on `SRT_GTYPE_BACKUP` group handles (`SRT_EINVOP` elsewhere): reports `zero_loss_failover_covered`, `last_discard_reason` (`NONE`, `RING_EVICTION`, `SOLE_SURVIVOR_AHEAD`, `STORAGE_FAILURE`), `replay_confirmed_position`, `replay_abandoned_position`, and discarded packet/range counters. |
 
 REQUIRED without a private key, with an empty pinned set or without AES-GCM
 fails connect or listen with `SRT_ESECFAIL`. A malformed key or a public key that is not on the
@@ -989,6 +991,12 @@ srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_KEY, private_key, 32);
 srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_TRUSTED, peer_public_key, 64);
 srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_POLICY, &policy, sizeof(policy));
 ```
+
+Configure `SRTO_CRYPTOMODE=2`, `SRTO_ROBOTWEAX_PEERAUTH_MODE`, credentials,
+and mode-specific options before setting `SRTO_ROBOTWEAX_PEERAUTH_POLICY` to
+`REQUIRED` so prerequisite checks succeed cleanly (while `srt_connect()` and
+`srt_listen()` still validate the complete bundle atomically regardless of
+option-setting order).
 
 Pinning is the whole trust model. The application obtains each peer's public
 key out of band and decides which keys may connect. A caller normally pins one
@@ -1058,11 +1066,16 @@ PEERAUTH alone.
   inherited by members created via `srt_connect_group()`). A listener configured
   with `SRTO_GROUPCONNECT=1` accepts authenticated `GROUP_BOUND` group members
   alongside unicast connections according to the listener callback's policy.
-- **Same-principal JOIN enforcement:** When the first authenticated member
-  creates a listener group mirror, the group binds the member's verified
-  32-byte `verified_key_id`. Every subsequent joining member on that listener
+- **Same-principal JOIN enforcement (listener side):** When the first
+  authenticated member commits to a listener group mirror (after M3
+  cryptographic verification), the mirror binds that member's verified 32-byte
+  `verified_key_id`. Unverified M1 claims never bind or poison a listener
+  mirror before M3 commit. Every subsequent joining member on that listener
   group must authenticate with the identical `verified_key_id`; otherwise join
-  admission fails closed before publication.
+  admission fails closed before publication. On the caller side, groups permit
+  members connected to distinct pinned relay keys (supporting hitless multi-pin
+  relay key rollover) and expose each member's authenticated key via per-member
+  `SRTO_ROBOTWEAX_PEERAUTH_PEER`.
 - **Crypto and Backup replay bounds (Gate 1):**
   - The effective `SRTO_KMREFRESHRATE` R must be in `[2^20, 2^24]` packets.
     Zero selects `2^24`. The separate directional KEK limit remains `2^24`
@@ -1072,16 +1085,25 @@ PEERAUTH alone.
     including skips before the first DATA, and each newly sealed packet.
     Cached retransmissions cost zero. Check the entire proposed advance before
     changing state. Reaching or exceeding C fails the member closed, so the
-    last permitted total is `C - 1`.
+    last permitted total is `C - 1`. After commit, an unacknowledged key
+    rotation pauses sequential DATA at `R` until `KMRSP` arrives, while a
+    sequence skip past `R` terminates the member fail-closed.
   - Restoring a receive key preserves its GCM authentication-failure count.
     The session retains up to 1,024 exhausted-key tombstones and fails closed
     on exhaustion.
   - A member's authenticated Full ACK advances confirmed Backup replay only
     through a contiguous prefix with clean delivery evidence and no outstanding
     need for those copies on the active or probing member. A local DROPREQ
-    alone cannot retire shared replay or establish group loss. If capacity
-    eviction or sole-survivor fallback discards unconfirmed copies, the sender
-    reports delivery unknown. Only the receiver group reader determines loss.
+    alone cannot retire shared replay or establish group loss. Three authorized
+    triggers may discard unconfirmed replay copies fail-closed: ring-capacity
+    eviction (`RING_EVICTION`), sole-survivor ahead-joiner fallback
+    (`SOLE_SURVIVOR_AHEAD`), and replay storage failure (`STORAGE_FAILURE`).
+    Each abandonment emits a `LOG_WARNING` status event (`"replay copies
+    discarded, delivery unknown"`) through `srt_setloghandler` (outside group
+    send locks) and updates `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS`
+    (`ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1`), clearing
+    `zero_loss_failover_covered` until subsequent clean delivery confirms past
+    the abandoned frontier. Only the receiver group reader determines loss.
 - **Deferred listener admission and authenticated commit-ACK:** Listeners may
   defer committing an authenticated `GROUP_BOUND` member through the versioned
   public C API (`robotweax_srt_group_admission_*_v1` in `include/srt/srt.h`,

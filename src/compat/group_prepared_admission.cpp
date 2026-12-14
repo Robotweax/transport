@@ -50,11 +50,12 @@ template <std::size_t N> bool all_zero(const uint8_t (&bytes)[N]) noexcept
 void retire_prepared_member(SRTSOCKET member, SRTSOCKET group,
     std::uint64_t group_generation, bool first_member) noexcept
 {
+    (void)first_member;
     lks::no_locks();
     if (member != SRT_INVALID_SOCK) {
         SocketRegistry::instance().close_failed(member);
     }
-    if (first_member && group != SRT_INVALID_SOCK && group_generation != 0U) {
+    if (group != SRT_INVALID_SOCK && group_generation != 0U) {
         GroupRegistry::instance().release_empty_mirror(group, group_generation);
     }
 }
@@ -72,6 +73,15 @@ bool commit_prepared_member_floor(const PreparedGroupMember::Snapshot& snapshot,
         snapshot.listener_group_socket, snapshot.group_generation,
         snapshot.member_socket, snapshot.member_generation, member_isn, key_id,
         peer_public_key, committed_floor);
+}
+
+void rollback_prepared_member_floor(
+    const PreparedGroupMember::Snapshot& snapshot) noexcept
+{
+    lks::no_locks();
+    GroupRegistry::instance().rollback_group_bound_member_commit(
+        snapshot.listener_group_socket, snapshot.group_generation,
+        snapshot.member_socket, snapshot.member_generation);
 }
 
 void publish_prepared_member(const PreparedGroupMember::Snapshot& snapshot,
@@ -119,20 +129,23 @@ void publish_prepared_member(const PreparedGroupMember::Snapshot& snapshot,
 
 PreparedGroupMember::PreparedGroupMember(const Snapshot& snapshot,
     std::uint32_t member_isn, Clock::time_point expiry, RetireCallback retire,
-    CommitFloorCallback on_commit, PublishCallback on_publish) noexcept
+    CommitFloorCallback on_commit, PublishCallback on_publish,
+    RollbackCommitCallback on_rollback) noexcept
     : snapshot_(snapshot)
     , member_isn_(member_isn)
     , expiry_(expiry)
     , retire_(retire)
     , on_commit_(on_commit)
     , on_publish_(on_publish)
+    , on_rollback_(on_rollback)
 {
 }
 
 std::shared_ptr<PreparedGroupMember> PreparedGroupMember::prepare(
     const Snapshot& snapshot, std::uint32_t member_isn,
     Clock::time_point expiry, RetireCallback retire,
-    CommitFloorCallback on_commit, PublishCallback on_publish) noexcept
+    CommitFloorCallback on_commit, PublishCallback on_publish,
+    RollbackCommitCallback on_rollback) noexcept
 {
     if (snapshot.attempt_id == 0U || snapshot.member_generation == 0U
         || snapshot.group_generation == 0U
@@ -141,8 +154,9 @@ std::shared_ptr<PreparedGroupMember> PreparedGroupMember::prepare(
         return {};
     }
     try {
-        return std::shared_ptr<PreparedGroupMember>(new PreparedGroupMember(
-            snapshot, member_isn, expiry, retire, on_commit, on_publish));
+        return std::shared_ptr<PreparedGroupMember>(
+            new PreparedGroupMember(snapshot, member_isn, expiry, retire,
+                on_commit, on_publish, on_rollback));
     } catch (...) {
         return {};
     }
@@ -175,7 +189,12 @@ int32_t PreparedGroupMember::commit() noexcept
                 if (locked_state == State::committed) {
                     return ROBOTWEAX_SRT_GROUP_ADMISSION_ALREADY_COMMITTED;
                 }
-                if (locked_state == State::closed) {
+                if (locked_state == State::closed
+                    || end_reason_.load(std::memory_order_acquire)
+                        != ROBOTWEAX_SRT_GROUP_MEMBER_END_NONE) {
+                    state_.store(State::closed, std::memory_order_release);
+                    lock.unlock();
+                    retire_socket();
                     return ROBOTWEAX_SRT_GROUP_ADMISSION_CLOSED;
                 }
                 if (locked_state == State::expired || Clock::now() >= expiry_) {
@@ -228,6 +247,9 @@ int32_t PreparedGroupMember::commit() noexcept
         }
     }
     if (outcome != ROBOTWEAX_SRT_GROUP_ADMISSION_OK) {
+        if (floor_ok && on_rollback_ != nullptr) {
+            on_rollback_(snapshot_);
+        }
         retire_socket();
         return outcome;
     }
@@ -771,7 +793,7 @@ std::shared_ptr<PreparedGroupMember> create_prepared_group_member(
 {
     auto member = PreparedGroupMember::prepare(snapshot, member_isn, expiry,
         retire_prepared_member, commit_prepared_member_floor,
-        publish_prepared_member);
+        publish_prepared_member, rollback_prepared_member_floor);
     if (member && watch) {
         member->bind_watch(watch);
     }
