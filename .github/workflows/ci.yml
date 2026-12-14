@@ -1551,13 +1551,24 @@ jobs:
     needs: changes
     if: needs.changes.outputs.fuzz == 'true'
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 35
     env:
       UBSAN_OPTIONS: halt_on_error=1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Restore saved fuzz corpus
+        id: fuzz_corpus_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: fuzz-corpus
+          key: fuzz-corpus-v1-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            fuzz-corpus-v1-${{ github.ref_name }}-
+            fuzz-corpus-v1-main-
+            fuzz-corpus-v1-
       - name: Configure
         env:
           CC: clang
@@ -1590,41 +1601,86 @@ jobs:
           fuzz_hybrid_control_decode
           fuzz_acp1_control_open
           fuzz_peer_authentication
+          fuzz_group_floor_commit
+          fuzz_group_ack_intervals
+          fuzz_keygen_parse
           robotweax_srt_c_api_test
           robotweax_srt_compatible_header_test
       - name: Exercise ordinary consumers of the instrumented library
         run: >-
           ctest --test-dir build --output-on-failure
           -R '^robotweax_srt_(c_api_test|compatible_header_test|package_consumer_tests)$'
+      - name: Prepare fuzz corpus directories
+        run: |
+          mkdir -p fuzz-corpus/packet_decode fuzz-corpus/handshake_decode \
+            fuzz-corpus/key_material_decode fuzz-corpus/group_membership_decode \
+            fuzz-corpus/fec_control_decode fuzz-corpus/extension_controller \
+            fuzz-corpus/aead_packet_open fuzz-corpus/extension_filter \
+            fuzz-corpus/null_packet_deletion fuzz-corpus/hybrid_control_decode \
+            fuzz-corpus/acp1_control_open fuzz-corpus/peer_authentication \
+            fuzz-corpus/group_floor_commit fuzz-corpus/group_ack_intervals \
+            fuzz-corpus/keygen_parse
+          python3 -c "import struct; open('fuzz-corpus/acp1_control_open/keepalive','wb').write(struct.pack('!IIIII',0x80010000,0,7,102,0))"
+          python3 fuzz/peer_authentication_corpus.py fuzz-corpus/peer_authentication
       - name: Exercise packet decoder
-        run: ./build/fuzz_packet_decode -runs=10000
+        run: ./build/fuzz_packet_decode -runs=10000 fuzz-corpus/packet_decode
       - name: Exercise handshake decoder
-        run: ./build/fuzz_handshake_decode -runs=10000
+        run: ./build/fuzz_handshake_decode -runs=10000 fuzz-corpus/handshake_decode
       - name: Exercise key-material decoder
-        run: ./build/fuzz_key_material_decode -runs=10000
+        run: ./build/fuzz_key_material_decode -runs=10000 fuzz-corpus/key_material_decode
       - name: Exercise group-membership decoder
-        run: ./build/fuzz_group_membership_decode -runs=10000
+        run: ./build/fuzz_group_membership_decode -runs=10000 fuzz-corpus/group_membership_decode
       - name: Exercise FEC control decoder
-        run: ./build/fuzz_fec_control_decode -runs=10000
+        run: ./build/fuzz_fec_control_decode -runs=10000 fuzz-corpus/fec_control_decode
       - name: Exercise experimental controller boundary
-        run: ./build/fuzz_extension_controller -runs=10000
+        run: ./build/fuzz_extension_controller -runs=10000 fuzz-corpus/extension_controller
       - name: Exercise authenticated DATA open path
-        run: ./build/fuzz_aead_packet_open -runs=10000
+        run: ./build/fuzz_aead_packet_open -runs=10000 fuzz-corpus/aead_packet_open
       - name: Exercise experimental member-filter repair path
-        run: ./build/fuzz_extension_filter -runs=10000
+        run: ./build/fuzz_extension_filter -runs=10000 fuzz-corpus/extension_filter
       - name: Exercise null packet deletion codec path
-        run: ./build/fuzz_null_packet_deletion -runs=10000
+        run: ./build/fuzz_null_packet_deletion -runs=10000 fuzz-corpus/null_packet_deletion
       - name: Exercise hybrid control and exchange codecs
-        run: ./build/fuzz_hybrid_control_decode -runs=10000
-      - name: Exercise ACP1 authenticated control open path
-        run: |
-          mkdir -p "$RUNNER_TEMP/acp1-corpus"
-          python3 -c "import os,struct; open(os.environ['RUNNER_TEMP']+'/acp1-corpus/keepalive','wb').write(struct.pack('!IIIII',0x80010000,0,7,102,0))"
-          ./build/fuzz_acp1_control_open "$RUNNER_TEMP/acp1-corpus" -runs=10000 -max_len=1500 -timeout=5
+        run: ./build/fuzz_hybrid_control_decode -runs=10000 fuzz-corpus/hybrid_control_decode
+      - name: Exercise ACP1 authenticated control open and replay window path
+        run: ./build/fuzz_acp1_control_open fuzz-corpus/acp1_control_open -runs=10000 -max_len=1500 -timeout=5
       - name: Exercise peer-authentication record and transcript path
+        run: ./build/fuzz_peer_authentication fuzz-corpus/peer_authentication -runs=50000 -seed=385 -max_len=4500 -timeout=5
+      - name: Exercise GROUP_BOUND floor commit state machine
+        run: ./build/fuzz_group_floor_commit fuzz-corpus/group_floor_commit -runs=10000 -max_len=1024 -timeout=5
+      - name: Exercise GROUP_BOUND ACK interval and prune oracle
+        run: ./build/fuzz_group_ack_intervals fuzz-corpus/group_ack_intervals -runs=10000 -max_len=1024 -timeout=5
+      - name: Exercise P-256 keygen parser and codec
+        run: ./build/fuzz_keygen_parse fuzz-corpus/keygen_parse -runs=20000 -max_len=512 -timeout=5
+      - name: Run scheduled time-boxed fuzz campaign and minimize corpus
+        if: github.event_name == 'schedule'
         run: |
-          python3 fuzz/peer_authentication_corpus.py "$RUNNER_TEMP/peerauth-corpus"
-          ./build/fuzz_peer_authentication "$RUNNER_TEMP/peerauth-corpus" -runs=50000 -seed=385 -max_len=4500 -timeout=5
+          for pair in \
+            "fuzz_peer_authentication:peer_authentication:4500" \
+            "fuzz_acp1_control_open:acp1_control_open:1500" \
+            "fuzz_group_floor_commit:group_floor_commit:1024" \
+            "fuzz_group_ack_intervals:group_ack_intervals:1024" \
+            "fuzz_keygen_parse:keygen_parse:512" \
+            "fuzz_aead_packet_open:aead_packet_open:1500" \
+            "fuzz_handshake_decode:handshake_decode:1500" \
+            "fuzz_key_material_decode:key_material_decode:1500"; do
+            IFS=":" read -r bin dir maxlen <<< "$pair"
+            "./build/$bin" "fuzz-corpus/$dir" -max_total_time=60 -max_len="$maxlen" -timeout=5
+            mkdir -p "fuzz-corpus-min/$dir"
+            "./build/$bin" -merge=1 "fuzz-corpus-min/$dir" "fuzz-corpus/$dir"
+            rm -rf "fuzz-corpus/$dir"
+            mv "fuzz-corpus-min/$dir" "fuzz-corpus/$dir"
+          done
+          rm -rf fuzz-corpus-min
+      - name: Save updated fuzz corpus
+        if: >-
+          github.event_name == 'schedule'
+          || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: fuzz-corpus
+          key: fuzz-corpus-v1-${{ github.ref_name }}-${{ github.run_id }}
 
       - name: Retain fuzz failure inputs
         if: failure()
@@ -2609,6 +2665,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/proverif-evidence"
           python3 tools/run_proverif.py \
             --proverif proverif-tool/bin/proverif \
+            --manifest formal/manifest.json \
             --model formal/acp1_session_auth.pv \
             --model formal/acp1_rendezvous.pv \
             --mutant formal/mutants/acp1_unauthenticated_transcript_mutant.pv \
@@ -2618,6 +2675,7 @@ jobs:
         run: |
           python3 tools/run_proverif.py \
             --proverif proverif-tool/bin/proverif \
+            --manifest formal/manifest.json \
             --model formal/peer_authentication_ag1.pv \
             --model formal/peer_authentication_m1_flags.pv \
             --model formal/peer_authentication_acp1.pv \

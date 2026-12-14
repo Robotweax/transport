@@ -138,7 +138,7 @@ class CiBuildScopeTests(unittest.TestCase):
     def test_fuzz_smoke_builds_every_fuzzer(self) -> None:
         cmake = (ROOT / "CMakeLists.txt").read_text()
         fuzz_targets = set(re.findall(r"add_executable\((fuzz_\w+)\b", cmake))
-        self.assertEqual(len(fuzz_targets), 12)
+        self.assertEqual(len(fuzz_targets), 15)
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         body = workflow.split("  fuzz_smoke:\n", 1)[1]
         body = re.split(r"\n  [a-z_]+:\n", body, maxsplit=1)[0]
@@ -156,6 +156,14 @@ class CiBuildScopeTests(unittest.TestCase):
             body,
             r"\./build/fuzz_peer_authentication\b[^\n]*-runs=50000 -seed=385\b",
         )
+        # Scheduled runs execute a time-boxed campaign with a persisted corpus.
+        self.assertIn("name: Restore saved fuzz corpus", body)
+        self.assertIn("name: Run scheduled time-boxed fuzz campaign and minimize corpus", body)
+        self.assertIn("name: Save updated fuzz corpus", body)
+        self.assertIn("github.event_name == 'schedule'", body)
+        formal = workflow.split("  formal_verification:\n", 1)[1]
+        formal = re.split(r"\n  [a-z_]+:\n", formal, maxsplit=1)[0]
+        self.assertIn("--manifest formal/manifest.json", formal)
 
     def test_sanitizers_job_enables_all_experimental_subsystems(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()

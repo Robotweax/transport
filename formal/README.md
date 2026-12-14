@@ -48,7 +48,9 @@ profiles, together with negative regression mutants that check non-vacuity.
 4. **`peer_authentication_m1_flags.pv`** (`3` agreement and allowlist queries):
    - Runs all three allowlisted M1 `Flags` modes `{0x00, 0x01, 0x03}`
      (`legacy_v040`, `hybrid_psk`, and explicit zero-IKM `passwordless`)
-     concurrently under identical pinned P-256 ECDSA identities and shared
+     concurrently against one generic listener (`GenericM1Listener`) that reads
+     an adversary-chosen `Flags` byte from `M1` and applies the allowlist
+     dynamically under identical pinned P-256 ECDSA identities and shared
      passphrase.
    - Proves exact `Flags` and transcript agreement across `M1..M3` (flag/mode
      downgrade immunity) and rejection of disallowed `Flags = 0x02`
@@ -88,9 +90,12 @@ profiles, together with negative regression mutants that check non-vacuity.
      oracle from `M1`, `M2`, or rejected `M3` attempts in either `PEERAUTH` or
      `AG1`.
 10. **`peer_authentication_m2_group_join.pv`** (`4` allowlist, transcript-agreement, and same-principal `JOIN` queries):
-   - Runs unicast (`0x01`, `0x03`) and M2 public `GROUP_BOUND` (`0x05`, `0x07`)
-     modes concurrently under identical pinned P-256 ECDSA identities (`Alice`,
-     `Bob`, `Listener`) and shared passphrase.
+   - Runs unicast (`0x00`, `0x01`, `0x03`) and M2 public `GROUP_BOUND` (`0x05`,
+     `0x07`) callers concurrently against one generic multi-pin listener
+     (`GenericM2Listener`) that reads an adversary-chosen `Flags` byte from
+     `M1`, applies the allowlist dynamically, and allows both pinned principals
+     (`Alice` and `Bob`) to `CREATE` and `JOIN` groups under one shared
+     passphrase.
    - Proves allowlist enforcement (`{0x00, 0x01, 0x03, 0x05, 0x07}`, banning
      `0x02`, `0x04`, `0x06`), exact injective `Flags`/transcript agreement
      across `M1..M3` (unicast ↔ `GROUP_BOUND` cross-mode separation), and
@@ -119,6 +124,13 @@ profiles, together with negative regression mutants that check non-vacuity.
      listener-to-caller `AES-GCM` group media in both modes.
 
 ## Non-Vacuity Regression Mutants
+
+Every mutant under `formal/mutants/` is a minimal single-defect diff of its
+declared `base_model` in `formal/manifest.json` with identical `query`
+declarations. `tools/run_proverif.py --manifest formal/manifest.json` enforces
+the exact query count for every model and mutant, requires every expected
+attack query in `expected_false` to evaluate to `false`, and requires every
+unmutated query to remain `true` (with zero `cannot be proved` verdicts).
 
 1. **`mutants/acp1_unauthenticated_transcript_mutant.pv`** (`CRYPTO-01`):
    - Reproduces the pre-fix `CRYPTO-01` construction where `handshake_proof` MACs
@@ -217,6 +229,7 @@ Requires an OCaml compiler (`brew install ocaml` on macOS or
 python3 tools/build_proverif.py --output build-proverif
 python3 tools/run_proverif.py \
   --proverif build-proverif/bin/proverif \
+  --manifest formal/manifest.json \
   --model formal/acp1_session_auth.pv \
   --model formal/acp1_rendezvous.pv \
   --model formal/peer_authentication_ag1.pv \

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "robotweax/srt/codec.hpp"
 #include "../tests/session_authentication_test_access.hpp"
+#include "robotweax/srt/codec.hpp"
 #include "robotweax/srt/session_authentication.hpp"
 
 #include <algorithm>
@@ -13,19 +13,114 @@
 
 using namespace robotweax::srt;
 namespace {
+
+constexpr std::size_t window_pool_size = 96U;
+constexpr std::size_t sealed_keepalive_size =
+    packet_header_size + 4U + authenticated_control_overhead;
+
+struct SealedEnvelope {
+    std::array<std::byte, sealed_keepalive_size> bytes {};
+    std::size_t size = 0;
+    std::uint32_t timestamp = 0;
+};
+
 struct EstablishedPair {
     SessionAuthentication caller {default_crypto_provider()};
     SessionAuthentication listener {default_crypto_provider()};
+    std::array<SealedEnvelope, window_pool_size> caller_pool {};
+    SealedEnvelope listener_reflected {};
     bool valid = false;
 };
 
-// Setup costs two 2,048-iteration PBKDF2-HMAC-SHA1 derivations per pair (eight
-// derivations across all four ACP1 versions, plus one PEERAUTH + ACP1 pair when
-// PEERAUTH is enabled), so the pairs derive and cache their session and control
-// keys once while resetting their send and receive replay state before every
-// fuzz input.
+struct ReferenceReplayWindow {
+    std::uint64_t highest = 0;
+    std::uint64_t bitmap = 0;
+
+    [[nodiscard]] bool accept(std::uint64_t counter) noexcept
+    {
+        if (counter == 0U) {
+            return false;
+        }
+        if (counter > highest) {
+            const std::uint64_t shift = counter - highest;
+            if (shift >= 64U) {
+                bitmap = 1ULL;
+            } else {
+                bitmap = (bitmap << shift) | 1ULL;
+            }
+            highest = counter;
+            return true;
+        }
+        const std::uint64_t age = highest - counter;
+        if (age >= 64U) {
+            return false;
+        }
+        const std::uint64_t mask = std::uint64_t {1} << age;
+        if ((bitmap & mask) != 0U) {
+            return false;
+        }
+        bitmap |= mask;
+        return true;
+    }
+};
+
+[[nodiscard]] bool encode_keepalive_packet(std::uint32_t timestamp,
+    std::uint32_t destination_socket_id,
+    std::array<std::byte, packet_header_size + 4U>& out) noexcept
+{
+    std::array<std::byte, 4> zero_body {};
+    MutablePacketView keepalive;
+    keepalive.kind = PacketKind::control;
+    keepalive.control.type = ControlType::keepalive;
+    keepalive.control.subtype = 0;
+    keepalive.control.type_specific = 0;
+    keepalive.control.timestamp = PacketTimestamp {timestamp};
+    keepalive.control.destination_socket_id = destination_socket_id;
+    keepalive.payload = zero_body;
+    const auto encoded = encode_packet(keepalive, out);
+    return static_cast<bool>(encoded) && encoded.bytes_written == out.size();
+}
+
+bool populate_control_pool(EstablishedPair& pair) noexcept
+{
+    SessionAuthenticationTestAccess::reset_control_replay(pair.caller);
+    SessionAuthenticationTestAccess::reset_control_replay(pair.listener);
+    std::array<std::byte, packet_header_size + 4U> inner {};
+    for (std::size_t index = 0; index < window_pool_size; ++index) {
+        const auto ts = static_cast<std::uint32_t>(index + 1U);
+        if (!encode_keepalive_packet(ts, 102U, inner)) {
+            return false;
+        }
+        auto& slot = pair.caller_pool[index];
+        slot.timestamp = ts;
+        if (pair.caller.seal_control(inner, slot.bytes, slot.size)
+                != Error::none
+            || slot.size != sealed_keepalive_size) {
+            return false;
+        }
+    }
+    if (!encode_keepalive_packet(1U, 101U, inner)) {
+        return false;
+    }
+    pair.listener_reflected.timestamp = 1U;
+    if (pair.listener.seal_control(
+            inner, pair.listener_reflected.bytes, pair.listener_reflected.size)
+            != Error::none
+        || pair.listener_reflected.size != sealed_keepalive_size) {
+        return false;
+    }
+    SessionAuthenticationTestAccess::reset_control_replay(pair.caller);
+    SessionAuthenticationTestAccess::reset_control_replay(pair.listener);
+    return true;
+}
+
+// Setup costs two 2,048-iteration PBKDF2-HMAC-SHA1 derivations per standalone
+// pair (eight derivations across all four ACP1 versions, plus unicast and
+// GROUP_BOUND PEERAUTH + ACP1 pairs when PEERAUTH is enabled), so the pairs
+// derive and cache their keys and sealed control pools once while resetting
+// their replay state before every fuzz input.
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-constexpr std::size_t fuzz_pair_count = 5U;
+constexpr std::size_t fuzz_pair_count = 6U;
 #else
 constexpr std::size_t fuzz_pair_count = 4U;
 #endif
@@ -62,7 +157,8 @@ std::array<EstablishedPair, fuzz_pair_count>& established_pairs()
                 && pair.caller.establish(pass, pair.listener.parameters(), 101,
                        102, rendezvous ? 200U : 0U, rendezvous ? 100U : 0U,
                        binding)
-                    == Error::none;
+                    == Error::none
+                && populate_control_pool(pair);
         }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         {
@@ -70,13 +166,19 @@ std::array<EstablishedPair, fuzz_pair_count>& established_pairs()
             key4.fill(std::byte {0x44});
             key7.fill(std::byte {0x77});
             key8.fill(std::byte {0x88});
-            auto& pair = pairs[4];
-            pair.valid = SessionAuthenticationTestAccess::import_peer_key(
-                             pair.caller, true, key4, false, key7, key8)
-                    == Error::none
-                && SessionAuthenticationTestAccess::import_peer_key(
-                       pair.listener, false, key4, false, key7, key8)
-                    == Error::none;
+            for (std::size_t i = 0; i < 2U; ++i) {
+                const bool group_bound = (i == 1U);
+                auto& pair = pairs[4U + i];
+                pair.valid =
+                    SessionAuthenticationTestAccess::import_peer_key(
+                        pair.caller, true, key4, false, key7, key8, group_bound)
+                        == Error::none
+                    && SessionAuthenticationTestAccess::import_peer_key(
+                           pair.listener, false, key4, false, key7, key8,
+                           group_bound)
+                        == Error::none
+                    && populate_control_pool(pair);
+            }
         }
 #endif
         return true;
@@ -84,6 +186,82 @@ std::array<EstablishedPair, fuzz_pair_count>& established_pairs()
     (void)initialized;
     return pairs;
 }
+
+// Exercise the 64-packet ACP1 control replay window with genuine MACs across
+// fuzz-chosen reorderings, duplicates, window slides (age < 64 and >= 64),
+// single-bit tampering, counter-zero forgery, and directional reflection,
+// asserting exact equivalence with ReferenceReplayWindow.
+void exercise_control_replay_window(
+    EstablishedPair& fixture, std::span<const std::byte> input)
+{
+    SessionAuthenticationTestAccess::reset_control_replay(fixture.listener);
+    ReferenceReplayWindow reference;
+    PacketView opened;
+
+    const std::size_t steps = std::min<std::size_t>(input.size() / 2U, 64U);
+    for (std::size_t step = 0; step < steps; ++step) {
+        const auto selector = std::to_integer<std::size_t>(input[step * 2U]);
+        const auto op = std::to_integer<std::uint8_t>(input[step * 2U + 1U]);
+        const std::size_t pool_index = selector % window_pool_size;
+        const std::uint64_t counter =
+            static_cast<std::uint64_t>(pool_index) + 1U;
+        const auto& slot = fixture.caller_pool[pool_index];
+        const std::uint8_t action = op & 0x07U;
+
+        if (action <= 4U) {
+            const auto decoded =
+                decode_packet(std::span {slot.bytes}.first(slot.size));
+            if (!decoded) {
+                std::abort();
+            }
+            const bool expected = reference.accept(counter);
+            const bool actual =
+                fixture.listener.open_control(decoded.packet, opened);
+            if (actual != expected) {
+                std::abort();
+            }
+            if (actual
+                && (opened.kind != PacketKind::control
+                    || opened.control.type != ControlType::keepalive
+                    || opened.control.timestamp.value() != slot.timestamp)) {
+                std::abort();
+            }
+        } else if (action == 5U) {
+            auto damaged = slot.bytes;
+            const std::size_t byte_pos =
+                (static_cast<std::size_t>(op >> 3U) + step) % slot.size;
+            damaged[byte_pos] ^= std::byte {1};
+            const auto decoded =
+                decode_packet(std::span {damaged}.first(slot.size));
+            if (decoded
+                && fixture.listener.open_control(decoded.packet, opened)) {
+                std::abort();
+            }
+        } else if (action == 6U) {
+            const auto decoded = decode_packet(
+                std::span {fixture.listener_reflected.bytes}.first(
+                    fixture.listener_reflected.size));
+            if (!decoded) {
+                std::abort();
+            }
+            if (fixture.listener.open_control(decoded.packet, opened)) {
+                std::abort();
+            }
+        } else {
+            auto zero_counter = slot.bytes;
+            for (std::size_t i = 20U; i < 28U; ++i) {
+                zero_counter[i] = std::byte {0};
+            }
+            const auto decoded =
+                decode_packet(std::span {zero_counter}.first(slot.size));
+            if (decoded
+                && fixture.listener.open_control(decoded.packet, opened)) {
+                std::abort();
+            }
+        }
+    }
+}
+
 // The authenticated key-material (0x7f03 request, 0x7f04 response) and FEC
 // parity paths: the raw input, then a genuine sealed record with one bit
 // damaged, then the genuine record twice. A damaged record must not open,
@@ -190,11 +368,31 @@ extern "C" int LLVMFuzzerTestOneInput(
         std::size_t written = 0;
         if (fixture.caller.seal_control(input, wire, written) == Error::none) {
             const auto decoded = decode_packet(std::span {wire}.first(written));
-            if (decoded) {
-                (void)fixture.listener.open_control(decoded.packet, opened);
-                (void)fixture.listener.open_control(decoded.packet, opened);
+            if (!decoded) {
+                std::abort();
+            }
+            // One damaged bit in a freshly sealed control envelope must fail.
+            if (size > 0U) {
+                auto damaged = wire;
+                const auto idx =
+                    std::to_integer<std::size_t>(input[0]) % written;
+                damaged[idx] ^= std::byte {1};
+                const auto bad_dec =
+                    decode_packet(std::span {damaged}.first(written));
+                if (bad_dec
+                    && fixture.listener.open_control(bad_dec.packet, opened)) {
+                    std::abort();
+                }
+            }
+            if (!fixture.listener.open_control(decoded.packet, opened)) {
+                std::abort();
+            }
+            // Exact replay of counter 1 must be refused.
+            if (fixture.listener.open_control(decoded.packet, opened)) {
+                std::abort();
             }
         }
+        exercise_control_replay_window(fixture, input);
         open_key_material_and_fec(fixture, input);
     }
     return 0;

@@ -3031,7 +3031,29 @@ if(ROBOTWEAX_SRT_BUILD_FUZZERS)
         endif()
         target_compile_options(fuzz_peer_authentication PRIVATE -fsanitize=fuzzer,address,undefined)
         target_link_options(fuzz_peer_authentication PRIVATE -fsanitize=fuzzer,address,undefined)
+
+        add_executable(fuzz_group_floor_commit fuzz/fuzz_group_floor_commit.cpp)
+        target_include_directories(fuzz_group_floor_commit PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(fuzz_group_floor_commit PRIVATE RobotweaxSRT::srt)
+        target_compile_options(fuzz_group_floor_commit PRIVATE -fsanitize=fuzzer,address,undefined)
+        target_link_options(fuzz_group_floor_commit PRIVATE -fsanitize=fuzzer,address,undefined)
     endif()
+    add_executable(fuzz_group_ack_intervals
+        fuzz/fuzz_group_ack_intervals.cpp)
+    target_link_libraries(fuzz_group_ack_intervals
+        PRIVATE RobotweaxSRT::srt)
+    target_compile_options(fuzz_group_ack_intervals
+        PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_group_ack_intervals
+        PRIVATE -fsanitize=fuzzer,address,undefined)
+    add_executable(fuzz_keygen_parse
+        fuzz/fuzz_keygen_parse.cpp)
+    target_link_libraries(fuzz_keygen_parse
+        PRIVATE RobotweaxSRT::srt)
+    target_compile_options(fuzz_keygen_parse
+        PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_keygen_parse
+        PRIVATE -fsanitize=fuzzer,address,undefined)
     add_executable(fuzz_aead_packet_open
         fuzz/fuzz_aead_packet_open.cpp)
     target_link_libraries(fuzz_aead_packet_open
