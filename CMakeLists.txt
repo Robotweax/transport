@@ -2213,20 +2213,31 @@ if(ROBOTWEAX_SRT_BUILD_TOOLS)
     target_compile_features(robotweax_srt_group_peer PRIVATE cxx_std_17)
 
     if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
-        add_executable(robotweax_srt_peer_auth_keygen tools/peerauth_keygen.cpp)
-        target_link_libraries(
-            robotweax_srt_peer_auth_keygen PRIVATE RobotweaxSRT::srt)
-        target_compile_features(
-            robotweax_srt_peer_auth_keygen PRIVATE cxx_std_20)
-        set_target_properties(robotweax_srt_peer_auth_keygen PROPERTIES
-            CXX_EXTENSIONS OFF)
+        function(robotweax_add_keygen target)
+            add_executable(${target} tools/peerauth_keygen.cpp)
+            target_link_libraries(${target} PRIVATE RobotweaxSRT::srt)
+            if(WIN32)
+                target_link_libraries(${target} PRIVATE advapi32)
+            endif()
+            target_compile_features(${target} PRIVATE cxx_std_20)
+            set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+        endfunction()
+        robotweax_add_keygen(robotweax_srt_peer_auth_keygen)
         if(ROBOTWEAX_SRT_BUILD_TESTS
                 AND Python3_Interpreter_FOUND
                 AND NOT ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
+            # Exercise the second publish failure without a production CLI
+            # switch or platform-specific timing and permission tricks.
+            robotweax_add_keygen(robotweax_srt_keygen_failure_fixture)
+            target_compile_definitions(robotweax_srt_keygen_failure_fixture
+                PRIVATE ROBOTWEAX_SRT_TEST_FAIL_KEY_PUBLISH)
+            add_dependencies(robotweax_srt_peer_auth_keygen
+                robotweax_srt_keygen_failure_fixture)
             add_test(NAME robotweax_srt_peer_auth_keygen_tests
                 COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_peerauth_keygen.py
-                    --binary $<TARGET_FILE:robotweax_srt_peer_auth_keygen>)
+                    --binary $<TARGET_FILE:robotweax_srt_peer_auth_keygen>
+                    --failure-binary $<TARGET_FILE:robotweax_srt_keygen_failure_fixture>)
             set_tests_properties(robotweax_srt_peer_auth_keygen_tests
                 PROPERTIES TIMEOUT 30
                 LABELS "encryption;experimental;peerauth;tool")

@@ -12,10 +12,10 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -23,11 +23,15 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
 #endif
 #include <windows.h>
 #else
@@ -116,6 +120,140 @@ struct ScopedStringErase {
     ScopedStringErase& operator=(const ScopedStringErase&) = delete;
 };
 
+#if defined(_WIN32)
+struct ScopedWinHandle {
+    HANDLE value = INVALID_HANDLE_VALUE;
+    explicit ScopedWinHandle(HANDLE handle = INVALID_HANDLE_VALUE) noexcept
+        : value(handle)
+    {
+    }
+    ~ScopedWinHandle()
+    {
+        if (value != INVALID_HANDLE_VALUE && value != nullptr) {
+            CloseHandle(value);
+        }
+    }
+    bool close() noexcept
+    {
+        if (value == INVALID_HANDLE_VALUE || value == nullptr) {
+            return true;
+        }
+        const HANDLE closing = std::exchange(value, INVALID_HANDLE_VALUE);
+        return CloseHandle(closing) != 0;
+    }
+    ScopedWinHandle(const ScopedWinHandle&) = delete;
+    ScopedWinHandle& operator=(const ScopedWinHandle&) = delete;
+};
+
+struct OwnerOnlySecurityDescriptor {
+    std::vector<std::byte> token_user_storage;
+    std::vector<DWORD> acl_storage;
+    SECURITY_DESCRIPTOR sd {};
+    SECURITY_ATTRIBUTES sa {};
+
+    void initialize()
+    {
+        HANDLE raw_token = nullptr;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw_token)
+            == 0) {
+            throw std::runtime_error(
+                "cannot query current process token for private key ACL");
+        }
+        ScopedWinHandle token {raw_token};
+
+        DWORD needed = 0U;
+        if (GetTokenInformation(token.value, TokenUser, nullptr, 0U, &needed)
+                == 0
+            && GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+            throw std::runtime_error(
+                "cannot size current user SID for private key ACL");
+        }
+        if (needed == 0U) {
+            throw std::runtime_error(
+                "empty user SID buffer for private key ACL");
+        }
+        token_user_storage.resize(needed);
+        if (GetTokenInformation(token.value, TokenUser,
+                token_user_storage.data(), needed, &needed)
+            == 0) {
+            throw std::runtime_error(
+                "cannot read current user SID for private key ACL");
+        }
+
+        const auto* token_user =
+            reinterpret_cast<const TOKEN_USER*>(token_user_storage.data());
+        PSID user_sid = token_user->User.Sid;
+        if (user_sid == nullptr || IsValidSid(user_sid) == 0) {
+            throw std::runtime_error("invalid current user SID");
+        }
+
+        const DWORD sid_len = GetLengthSid(user_sid);
+        const DWORD acl_size = static_cast<DWORD>(
+            sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + sid_len);
+        const std::size_t dword_count =
+            (static_cast<std::size_t>(acl_size) + sizeof(DWORD) - 1U)
+            / sizeof(DWORD);
+        acl_storage.assign(dword_count, 0U);
+        auto* acl = reinterpret_cast<PACL>(acl_storage.data());
+        if (InitializeAcl(acl, acl_size, ACL_REVISION) == 0) {
+            throw std::runtime_error("cannot initialize private key DACL");
+        }
+        if (AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, user_sid)
+            == 0) {
+            throw std::runtime_error(
+                "cannot populate owner ACE in private key DACL");
+        }
+        if (InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION)
+            == 0) {
+            throw std::runtime_error(
+                "cannot initialize private key security descriptor");
+        }
+        if (SetSecurityDescriptorOwner(&sd, user_sid, FALSE) == 0) {
+            throw std::runtime_error(
+                "cannot set owner on private key security descriptor");
+        }
+        if (SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE) == 0) {
+            throw std::runtime_error(
+                "cannot attach DACL to private key security descriptor");
+        }
+        if (SetSecurityDescriptorControl(
+                &sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED)
+            == 0) {
+            throw std::runtime_error(
+                "cannot protect private key DACL from inheritance");
+        }
+
+        sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+        sa.lpSecurityDescriptor = &sd;
+        sa.bInheritHandle = FALSE;
+    }
+};
+#else
+struct ScopedFd {
+    int value = -1;
+    explicit ScopedFd(int fd = -1) noexcept
+        : value(fd)
+    {
+    }
+    ~ScopedFd()
+    {
+        if (value >= 0) {
+            ::close(value);
+        }
+    }
+    bool close() noexcept
+    {
+        if (value < 0) {
+            return true;
+        }
+        const int closing = std::exchange(value, -1);
+        return ::close(closing) == 0;
+    }
+    ScopedFd(const ScopedFd&) = delete;
+    ScopedFd& operator=(const ScopedFd&) = delete;
+};
+#endif
+
 [[nodiscard]] bool scalar_in_range(
     std::span<const std::byte, 32> scalar) noexcept
 {
@@ -141,16 +279,25 @@ struct ScopedStringErase {
     return false;
 }
 
-[[nodiscard]] std::string to_hex(std::span<const std::byte> bytes)
+void encode_hex_into(std::span<const std::byte> bytes, std::span<char> output,
+    bool trailing_newline) noexcept
 {
     static constexpr char digits[] = "0123456789abcdef";
-    std::string out;
-    out.resize(bytes.size() * 2U);
+    const std::size_t hex_len = bytes.size() * 2U;
     for (std::size_t i = 0; i < bytes.size(); ++i) {
         const auto value = std::to_integer<unsigned int>(bytes[i]);
-        out[i * 2U] = digits[(value >> 4U) & 0x0fU];
-        out[i * 2U + 1U] = digits[value & 0x0fU];
+        output[i * 2U] = digits[(value >> 4U) & 0x0fU];
+        output[i * 2U + 1U] = digits[value & 0x0fU];
     }
+    if (trailing_newline) {
+        output[hex_len] = '\n';
+    }
+}
+
+[[nodiscard]] std::string to_hex(std::span<const std::byte> bytes)
+{
+    std::string out(bytes.size() * 2U, '\0');
+    encode_hex_into(bytes, out, false);
     return out;
 }
 
@@ -200,122 +347,468 @@ struct ScopedStringErase {
     return true;
 }
 
-[[nodiscard]] std::optional<std::string> read_env(const std::string& name)
+[[nodiscard]] bool read_env_into(const std::string& name, std::string& out)
 {
 #if defined(_WIN32)
     char* raw = nullptr;
     std::size_t length = 0U;
     if (_dupenv_s(&raw, &length, name.c_str()) != 0 || raw == nullptr) {
-        return std::nullopt;
+        return false;
     }
-    std::string value {raw};
-    erase_bytes(std::as_writable_bytes(std::span<char> {raw, value.size()}));
+    const std::size_t text_len = std::strlen(raw);
+    out.resize(text_len);
+    std::memcpy(out.data(), raw, text_len);
+    erase_bytes(std::as_writable_bytes(std::span<char> {raw, text_len}));
     std::free(raw);
-    return value;
+    return true;
 #else
     const char* raw = std::getenv(name.c_str());
     if (raw == nullptr) {
-        return std::nullopt;
+        return false;
     }
-    return std::string {raw};
+    const std::size_t text_len = std::strlen(raw);
+    out.resize(text_len);
+    std::memcpy(out.data(), raw, text_len);
+    return true;
 #endif
 }
 
-[[nodiscard]] std::vector<std::byte> read_bounded_file(
-    const std::string& path, std::size_t max_bytes, const char* label)
+[[nodiscard]] std::size_t read_bounded_file(const std::string& path,
+    std::span<std::byte> storage, std::size_t max_bytes, const char* label)
 {
-    std::ifstream input(path, std::ios::binary);
-    if (!input) {
+    if (storage.size() < max_bytes + 1U) {
+        throw std::runtime_error("internal buffer too small for bounded read");
+    }
+#if defined(_WIN32)
+    const std::wstring wide_path = std::filesystem::path(path).wstring();
+    const HANDLE handle =
+        CreateFileW(wide_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
         throw std::runtime_error(
             std::string {"cannot open "} + label + " file: " + path);
     }
-    std::vector<std::byte> data;
-    std::array<char, 512> chunk {};
-    while (input.good()) {
-        input.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
-        const auto got = static_cast<std::size_t>(input.gcount());
-        if (data.size() + got > max_bytes) {
-            erase_bytes(data);
-            throw std::runtime_error(
-                std::string {label} + " file exceeds maximum expected size");
-        }
-        const auto raw =
-            std::as_bytes(std::span<const char> {chunk.data(), got});
-        data.insert(data.end(), raw.begin(), raw.end());
-    }
-    if (input.bad()) {
-        erase_bytes(data);
-        throw std::runtime_error(
-            std::string {"failed reading "} + label + " file: " + path);
-    }
-    return data;
-}
-
-void write_file_atomic_mode(const std::string& path,
-    std::span<const std::byte> data, bool secret, bool force)
-{
-#if defined(_WIN32)
-    const DWORD disposition = force ? CREATE_ALWAYS : CREATE_NEW;
-    const HANDLE handle = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr,
-        disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        const DWORD err = GetLastError();
-        if (err == ERROR_FILE_EXISTS) {
-            throw std::runtime_error(
-                "refusing to overwrite existing file without --force: " + path);
-        }
-        throw std::runtime_error("cannot create output file: " + path);
-    }
-    std::size_t offset = 0U;
-    while (offset < data.size()) {
-        DWORD written = 0U;
-        const auto chunk = static_cast<DWORD>(data.size() - offset);
-        if (WriteFile(handle, data.data() + offset, chunk, &written, nullptr)
+    ScopedWinHandle handle_guard {handle};
+    std::size_t total = 0U;
+    while (total <= max_bytes) {
+        DWORD got = 0U;
+        const auto chunk = static_cast<DWORD>((max_bytes + 1U) - total);
+        if (ReadFile(handle, storage.data() + total, chunk, &got, nullptr)
             == 0) {
-            CloseHandle(handle);
-            throw std::runtime_error("failed writing output file: " + path);
-        }
-        offset += static_cast<std::size_t>(written);
-    }
-    (void)secret;
-    if (CloseHandle(handle) == 0) {
-        throw std::runtime_error("failed closing output file: " + path);
-    }
-#else
-    const int flags = O_WRONLY | O_CREAT | (force ? O_TRUNC : O_EXCL);
-    const mode_t mode =
-        secret ? (S_IRUSR | S_IWUSR) : (S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
-    const int fd = ::open(path.c_str(), flags, mode);
-    if (fd < 0) {
-        if (errno == EEXIST) {
+            erase_bytes(storage);
             throw std::runtime_error(
-                "refusing to overwrite existing file without --force: " + path);
+                std::string {"failed reading "} + label + " file: " + path);
         }
-        throw std::runtime_error("cannot create output file: " + path);
+        if (got == 0U) {
+            break;
+        }
+        total += static_cast<std::size_t>(got);
     }
-    if (secret && ::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
-        ::close(fd);
+    if (total > max_bytes) {
+        erase_bytes(storage);
         throw std::runtime_error(
-            "cannot restrict permissions on private key file: " + path);
+            std::string {label} + " file exceeds maximum expected size");
     }
-    std::size_t offset = 0U;
-    while (offset < data.size()) {
-        const ssize_t written =
-            ::write(fd, data.data() + offset, data.size() - offset);
-        if (written < 0) {
+    return total;
+#else
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        throw std::runtime_error(
+            std::string {"cannot open "} + label + " file: " + path);
+    }
+    ScopedFd fd_guard {fd};
+    struct stat st {};
+    if (::fstat(fd, &st) != 0) {
+        throw std::runtime_error(
+            std::string {"cannot inspect "} + label + " file: " + path);
+    }
+    if (S_ISDIR(st.st_mode)) {
+        throw std::runtime_error(std::string {"cannot read directory as "}
+            + label + " file: " + path);
+    }
+    std::size_t total = 0U;
+    while (total <= max_bytes) {
+        const ssize_t got =
+            ::read(fd, storage.data() + total, (max_bytes + 1U) - total);
+        if (got < 0) {
             if (errno == EINTR) {
                 continue;
             }
-            ::close(fd);
-            throw std::runtime_error("failed writing output file: " + path);
+            erase_bytes(storage);
+            throw std::runtime_error(
+                std::string {"failed reading "} + label + " file: " + path);
         }
-        offset += static_cast<std::size_t>(written);
+        if (got == 0) {
+            break;
+        }
+        total += static_cast<std::size_t>(got);
     }
-    if (::close(fd) != 0) {
-        throw std::runtime_error("failed closing output file: " + path);
+    if (total > max_bytes) {
+        erase_bytes(storage);
+        throw std::runtime_error(
+            std::string {label} + " file exceeds maximum expected size");
+    }
+    return total;
+#endif
+}
+
+[[nodiscard]] bool path_exists_no_follow(const std::string& path) noexcept
+{
+    if (path.empty()) {
+        return false;
+    }
+#if defined(_WIN32)
+    try {
+        const std::wstring wide_path = std::filesystem::path(path).wstring();
+        return GetFileAttributesW(wide_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    } catch (...) {
+        return false;
+    }
+#else
+    struct stat st {};
+    return ::lstat(path.c_str(), &st) == 0;
+#endif
+}
+
+bool remove_output_file(const std::filesystem::path& path) noexcept
+{
+    if (path.empty()) {
+        return true;
+    }
+#if defined(_WIN32)
+    return DeleteFileW(path.c_str()) != 0
+        || GetLastError() == ERROR_FILE_NOT_FOUND;
+#else
+    return ::unlink(path.c_str()) == 0 || errno == ENOENT;
+#endif
+}
+
+#if !defined(_WIN32)
+void fsync_directory_best_effort(const std::filesystem::path& dir_path) noexcept
+{
+    const int dir_fd =
+        ::open(dir_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir_fd < 0) {
+        return;
+    }
+    ScopedFd fd_guard {dir_fd};
+    while (::fsync(dir_fd) != 0) {
+        if (errno == EINTR) {
+            continue;
+        }
+        break;
+    }
+}
+#endif
+
+void validate_output_target(const std::string& path, bool allow_overwrite)
+{
+    const std::filesystem::path fs_path {path};
+    if (path.empty() || !fs_path.has_filename()) {
+        throw std::runtime_error("invalid output file path: " + path);
+    }
+#if defined(_WIN32)
+    const std::wstring wide_path = fs_path.wstring();
+    const DWORD attrs = GetFileAttributesW(wide_path.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES) {
+        if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
+            throw std::runtime_error(
+                "refusing to write through symbolic link or reparse point: "
+                + path);
+        }
+        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+            throw std::runtime_error(
+                "refusing to overwrite directory: " + path);
+        }
+        if (!allow_overwrite) {
+            throw std::runtime_error(
+                "refusing to overwrite existing file without --force: " + path);
+        }
+    }
+#else
+    struct stat st {};
+    if (::lstat(path.c_str(), &st) == 0) {
+        if (S_ISLNK(st.st_mode)) {
+            throw std::runtime_error(
+                "refusing to write through symbolic link: " + path);
+        }
+        if (!S_ISREG(st.st_mode)) {
+            throw std::runtime_error(
+                "refusing to overwrite non-regular file: " + path);
+        }
+        if (!allow_overwrite) {
+            throw std::runtime_error(
+                "refusing to overwrite existing file without --force: " + path);
+        }
+    } else if (errno != ENOENT) {
+        throw std::runtime_error("cannot inspect output path: " + path);
     }
 #endif
 }
+
+class StagedOutputFile {
+public:
+    StagedOutputFile() = default;
+    StagedOutputFile(const StagedOutputFile&) = delete;
+    StagedOutputFile& operator=(const StagedOutputFile&) = delete;
+
+    StagedOutputFile(StagedOutputFile&& other) noexcept
+        : target_path_(std::move(other.target_path_))
+        , parent_dir_(std::move(other.parent_dir_))
+        , tmp_path_(std::move(other.tmp_path_))
+        , allow_overwrite_(other.allow_overwrite_)
+        , committed_(std::exchange(other.committed_, true))
+    {
+        other.tmp_path_.clear();
+    }
+
+    StagedOutputFile& operator=(StagedOutputFile&& other) noexcept
+    {
+        if (this != &other) {
+            cleanup();
+            target_path_ = std::move(other.target_path_);
+            parent_dir_ = std::move(other.parent_dir_);
+            tmp_path_ = std::move(other.tmp_path_);
+            allow_overwrite_ = other.allow_overwrite_;
+            committed_ = std::exchange(other.committed_, true);
+            other.tmp_path_.clear();
+        }
+        return *this;
+    }
+
+    ~StagedOutputFile()
+    {
+        cleanup();
+    }
+
+    [[nodiscard]] static StagedOutputFile stage(const std::string& path,
+        std::span<const std::byte> data, bool secret, bool allow_overwrite,
+        CryptoProvider& provider)
+    {
+        validate_output_target(path, allow_overwrite);
+
+        StagedOutputFile staged;
+        staged.target_path_ = std::filesystem::path {path};
+        staged.parent_dir_ = staged.target_path_.parent_path().empty()
+            ? std::filesystem::path {"."}
+            : staged.target_path_.parent_path();
+        staged.allow_overwrite_ = allow_overwrite;
+        staged.committed_ = false;
+
+#if defined(_WIN32)
+        OwnerOnlySecurityDescriptor owner_sd;
+        if (secret) {
+            owner_sd.initialize();
+        }
+        HANDLE created = INVALID_HANDLE_VALUE;
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            std::array<std::byte, 8> suffix {};
+            if (provider.random_bytes(suffix) != Error::none) {
+                throw std::runtime_error(
+                    "cryptographic RNG failure creating temporary output file");
+            }
+            const std::filesystem::path candidate = staged.parent_dir_
+                / (".peerauth_keygen." + to_hex(suffix) + ".tmp");
+            const std::wstring wide_candidate = candidate.wstring();
+            const HANDLE handle = CreateFileW(wide_candidate.c_str(),
+                GENERIC_WRITE, 0U, secret ? &owner_sd.sa : nullptr, CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (handle != INVALID_HANDLE_VALUE) {
+                staged.tmp_path_ = candidate;
+                created = handle;
+                break;
+            }
+            const DWORD err = GetLastError();
+            if (err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS) {
+                continue;
+            }
+            throw std::runtime_error("cannot create output file: " + path);
+        }
+        if (created == INVALID_HANDLE_VALUE) {
+            throw std::runtime_error(
+                "cannot allocate unique temporary file for: " + path);
+        }
+        ScopedWinHandle handle_guard {created};
+        std::size_t offset = 0U;
+        while (offset < data.size()) {
+            DWORD written = 0U;
+            const auto chunk = static_cast<DWORD>(data.size() - offset);
+            if (WriteFile(handle_guard.value, data.data() + offset, chunk,
+                    &written, nullptr)
+                == 0) {
+                throw std::runtime_error("failed writing output file: " + path);
+            }
+            offset += static_cast<std::size_t>(written);
+        }
+        if (FlushFileBuffers(handle_guard.value) == 0) {
+            throw std::runtime_error("failed flushing output file: " + path);
+        }
+        if (!handle_guard.close()) {
+            throw std::runtime_error("failed closing output file: " + path);
+        }
+#else
+        const mode_t mode = secret ? (S_IRUSR | S_IWUSR)
+                                   : (S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+        int created = -1;
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            std::array<std::byte, 8> suffix {};
+            if (provider.random_bytes(suffix) != Error::none) {
+                throw std::runtime_error(
+                    "cryptographic RNG failure creating temporary output file");
+            }
+            const std::filesystem::path candidate = staged.parent_dir_
+                / (".peerauth_keygen." + to_hex(suffix) + ".tmp");
+            const int fd = ::open(candidate.c_str(),
+                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+            if (fd >= 0) {
+                staged.tmp_path_ = candidate;
+                created = fd;
+                break;
+            }
+            if (errno == EEXIST) {
+                continue;
+            }
+            throw std::runtime_error("cannot create output file: " + path);
+        }
+        if (created < 0) {
+            throw std::runtime_error(
+                "cannot allocate unique temporary file for: " + path);
+        }
+        ScopedFd fd_guard {created};
+        if (secret) {
+            if (::fchmod(fd_guard.value, S_IRUSR | S_IWUSR) != 0) {
+                throw std::runtime_error(
+                    "cannot restrict permissions on private key file: " + path);
+            }
+            struct stat st {};
+            if (::fstat(fd_guard.value, &st) != 0 || !S_ISREG(st.st_mode)
+                || (st.st_mode & 0777) != (S_IRUSR | S_IWUSR)) {
+                throw std::runtime_error(
+                    "cannot verify permissions on private key file: " + path);
+            }
+        }
+        std::size_t offset = 0U;
+        while (offset < data.size()) {
+            const ssize_t written = ::write(
+                fd_guard.value, data.data() + offset, data.size() - offset);
+            if (written < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                throw std::runtime_error("failed writing output file: " + path);
+            }
+            offset += static_cast<std::size_t>(written);
+        }
+        while (::fsync(fd_guard.value) != 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            throw std::runtime_error("failed flushing output file: " + path);
+        }
+        if (!fd_guard.close()) {
+            throw std::runtime_error("failed closing output file: " + path);
+        }
+#endif
+        return staged;
+    }
+
+    // Keep the original public file (including its metadata) available
+    // until the second publish succeeds. Never unlink a colliding name.
+    [[nodiscard]] StagedOutputFile preserve_public_output() const
+    {
+        validate_output_target(target_path_.string(), true);
+        StagedOutputFile previous;
+        previous.target_path_ = target_path_;
+        previous.parent_dir_ = parent_dir_;
+        previous.tmp_path_ = tmp_path_;
+        previous.tmp_path_ += ".rollback.tmp";
+        previous.allow_overwrite_ = true;
+        std::filesystem::create_hard_link(target_path_, previous.tmp_path_);
+        previous.committed_ = false;
+        return previous;
+    }
+
+    void restore_public_output()
+    {
+        try {
+            publish();
+        } catch (...) {
+            // Leave the original available for manual recovery.
+            committed_ = true;
+            throw std::runtime_error(
+                "public output rollback failed, original retained at "
+                + tmp_path_.string());
+        }
+    }
+
+    void publish()
+    {
+        if (committed_ || tmp_path_.empty()) {
+            return;
+        }
+        // Re-check target immediately before publishing so symbolic links or
+        // directories introduced after staging are refused.
+        validate_output_target(target_path_.string(), allow_overwrite_);
+#if defined(_WIN32)
+        const std::wstring src = tmp_path_.wstring();
+        const std::wstring dst = target_path_.wstring();
+        const DWORD flags = MOVEFILE_WRITE_THROUGH
+            | (allow_overwrite_ ? MOVEFILE_REPLACE_EXISTING : 0U);
+        if (MoveFileExW(src.c_str(), dst.c_str(), flags) == 0) {
+            const DWORD err = GetLastError();
+            if (!allow_overwrite_
+                && (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS)) {
+                throw std::runtime_error(
+                    "refusing to overwrite existing file without --force: "
+                    + target_path_.string());
+            }
+            throw std::runtime_error(
+                "failed publishing output file: " + target_path_.string());
+        }
+        committed_ = true;
+        tmp_path_.clear();
+#else
+        if (allow_overwrite_) {
+            if (::rename(tmp_path_.c_str(), target_path_.c_str()) != 0) {
+                throw std::runtime_error(
+                    "failed publishing output file: " + target_path_.string());
+            }
+            committed_ = true;
+            tmp_path_.clear();
+        } else {
+            if (::link(tmp_path_.c_str(), target_path_.c_str()) != 0) {
+                if (errno == EEXIST) {
+                    throw std::runtime_error(
+                        "refusing to overwrite existing file without --force: "
+                        + target_path_.string());
+                }
+                throw std::runtime_error(
+                    "failed publishing output file: " + target_path_.string());
+            }
+            committed_ = true;
+            (void)remove_output_file(tmp_path_);
+            tmp_path_.clear();
+        }
+        fsync_directory_best_effort(parent_dir_);
+#endif
+    }
+
+private:
+    void cleanup() noexcept
+    {
+        if (!committed_ && !tmp_path_.empty()) {
+            (void)remove_output_file(tmp_path_);
+            tmp_path_.clear();
+            committed_ = true;
+        }
+    }
+
+    std::filesystem::path target_path_;
+    std::filesystem::path parent_dir_;
+    std::filesystem::path tmp_path_;
+    bool allow_overwrite_ = false;
+    bool committed_ = true;
+};
 
 // Resolve parent aliases even when the final file does not exist yet.
 // Existing hard links also need a file identity check.
@@ -344,20 +837,22 @@ void require_distinct_paths(
 
 enum class FileFormat { raw, hex };
 
-void write_key_material(const std::string& path,
+[[nodiscard]] StagedOutputFile stage_key_material(const std::string& path,
     std::span<const std::byte> bytes, FileFormat format, bool secret,
-    bool force)
+    bool allow_overwrite, CryptoProvider& provider)
 {
     if (format == FileFormat::raw) {
-        write_file_atomic_mode(path, bytes, secret, force);
-        return;
+        return StagedOutputFile::stage(
+            path, bytes, secret, allow_overwrite, provider);
     }
-    std::string encoded = to_hex(bytes);
+    // Allocate the exact final length (hex + trailing newline) up front so
+    // secret encodings never reallocate an unwiped buffer.
+    std::string encoded(bytes.size() * 2U + 1U, '\0');
     ScopedStringErase erase_guard {encoded};
-    encoded.push_back('\n');
-    write_file_atomic_mode(path,
+    encode_hex_into(bytes, encoded, true);
+    return StagedOutputFile::stage(path,
         std::as_bytes(std::span<const char> {encoded.data(), encoded.size()}),
-        secret, force);
+        secret, allow_overwrite, provider);
 }
 
 void decode_raw_or_hex_bytes(std::span<const std::byte> input,
@@ -384,22 +879,25 @@ void print_output(bool json_output,
 {
     const std::string pub_hex = to_hex(public_key);
     const std::string id_hex = to_hex(key_id);
-    std::string priv_hex;
-    ScopedStringErase erase_priv {priv_hex};
+    std::array<char, 64> priv_hex {};
+    ScopedBytesErase erase_priv {
+        std::as_writable_bytes(std::span<char> {priv_hex})};
+    std::string_view priv_view;
     if (private_key.has_value()) {
-        priv_hex = to_hex(*private_key);
+        encode_hex_into(*private_key, priv_hex, false);
+        priv_view = std::string_view {priv_hex.data(), priv_hex.size()};
     }
     if (json_output) {
         std::cout << "{\n";
         if (private_key.has_value()) {
-            std::cout << "  \"private_key\": \"" << priv_hex << "\",\n";
+            std::cout << "  \"private_key\": \"" << priv_view << "\",\n";
         }
         std::cout << "  \"public_key\": \"" << pub_hex << "\",\n"
                   << "  \"key_id\": \"" << id_hex << "\"\n"
                   << "}\n";
     } else {
         if (private_key.has_value()) {
-            std::cout << "private_key=" << priv_hex << '\n';
+            std::cout << "private_key=" << priv_view << '\n';
         }
         std::cout << "public_key=" << pub_hex << '\n'
                   << "key_id=" << id_hex << '\n';
@@ -432,8 +930,11 @@ void usage()
            "(SRTO_ROBOTWEAX_PEERAUTH_OFFERED)\n"
         << "\n"
         << "Notes:\n"
-        << "  - --key-out creates mode 0600 files on POSIX and omits "
-           "private_key from stdout.\n"
+        << "  - --key-out restricts private key files to the current user "
+           "(mode 0600 on\n"
+        << "    POSIX, protected owner-only DACL on Windows), refuses symbolic "
+           "links or\n"
+        << "    reparse points, and omits private_key from stdout.\n"
         << "  - Existing output files are never overwritten unless --force "
            "is supplied.\n"
         << "  - Public and private keys require distinct files even with "
@@ -480,10 +981,14 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
     ScopedBytesErase erase_scalar {scalar};
     std::unique_ptr<P256Key> key;
     require_distinct_paths(key_out, pub_out);
-    // Never truncate a file created by our own first write, including
-    // case aliases on a case-insensitive volume.
-    const bool replace_public =
-        force && !pub_out.empty() && std::filesystem::exists(pub_out);
+    // Track pre-existing targets before staging so we never overwrite a file
+    // created by our own first publish (including case aliases on
+    // case-insensitive volumes) and can roll back a newly created public file
+    // if private-key publication fails.
+    const bool key_existed = path_exists_no_follow(key_out);
+    const bool pub_existed = path_exists_no_follow(pub_out);
+    const bool replace_key = force && key_existed;
+    const bool replace_public = force && pub_existed;
     bool generated = false;
     for (int attempt = 0; attempt < 64; ++attempt) {
         const Error rng_error = provider.random_bytes(scalar);
@@ -517,11 +1022,60 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
         throw std::runtime_error("failed to compute SHA-256 key identifier");
     }
 
+    // Stage both outputs before publishing either so a failure on --pub-out
+    // never leaves a private key written or overwrites an existing key.
+    std::optional<StagedOutputFile> staged_key;
+    std::optional<StagedOutputFile> staged_pub;
     if (!key_out.empty()) {
-        write_key_material(key_out, scalar, format, true, force);
+        staged_key = stage_key_material(
+            key_out, scalar, format, true, replace_key, provider);
     }
     if (!pub_out.empty()) {
-        write_key_material(pub_out, public_key, format, false, replace_public);
+        staged_pub = stage_key_material(
+            pub_out, public_key, format, false, replace_public, provider);
+    }
+    std::optional<StagedOutputFile> previous_pub;
+    if (staged_key && staged_pub && replace_public) {
+        previous_pub = staged_pub->preserve_public_output();
+    }
+    bool pub_published = false;
+    try {
+        if (staged_pub.has_value()) {
+            staged_pub->publish();
+            pub_published = true;
+        }
+        if (staged_key.has_value()) {
+#ifdef ROBOTWEAX_SRT_TEST_FAIL_KEY_PUBLISH
+            if (pub_published) {
+                throw std::runtime_error(
+                    "injected private output publish failure");
+            }
+#endif
+            staged_key->publish();
+        }
+    } catch (...) {
+        bool case_alias_collision = false;
+        if (pub_published && !key_existed && !pub_existed && !key_out.empty()
+            && !pub_out.empty()) {
+            std::error_code ec;
+            case_alias_collision = std::filesystem::exists(key_out, ec) && !ec
+                && std::filesystem::exists(pub_out, ec) && !ec
+                && std::filesystem::equivalent(key_out, pub_out, ec) && !ec;
+        }
+        if (pub_published) {
+            if (previous_pub) {
+                previous_pub->restore_public_output();
+            } else if (!remove_output_file(pub_out)) {
+                throw std::runtime_error(
+                    "failed removing new public output during rollback: "
+                    + pub_out);
+            }
+        }
+        if (case_alias_collision) {
+            throw std::runtime_error(
+                "public and private keys require distinct files");
+        }
+        throw;
     }
 
     const std::optional<std::span<const std::byte, 32>> stdout_private =
@@ -567,18 +1121,21 @@ int cmd_derive(int argc, char** argv, CryptoProvider& provider)
     std::array<std::byte, 32> scalar {};
     ScopedBytesErase erase_scalar {scalar};
     if (!key_file.empty()) {
-        std::vector<std::byte> raw =
-            read_bounded_file(key_file, 256U, "private key");
-        ScopedBytesErase erase_raw {raw};
-        decode_raw_or_hex_bytes(raw, scalar, "private key");
+        std::array<std::byte, 257> raw_storage {};
+        ScopedBytesErase erase_raw {raw_storage};
+        const std::size_t raw_size =
+            read_bounded_file(key_file, raw_storage, 256U, "private key");
+        decode_raw_or_hex_bytes(
+            std::span<const std::byte> {raw_storage.data(), raw_size}, scalar,
+            "private key");
     } else {
-        auto env_value = read_env(key_env);
-        if (!env_value) {
+        std::string env_value;
+        ScopedStringErase erase_env {env_value};
+        if (!read_env_into(key_env, env_value)) {
             throw std::runtime_error(
                 "private key environment variable is not set: " + key_env);
         }
-        ScopedStringErase erase_env {*env_value};
-        if (!decode_exact_hex(*env_value, scalar)) {
+        if (!decode_exact_hex(env_value, scalar)) {
             throw std::runtime_error(
                 "invalid private key hex in environment variable: " + key_env);
         }
@@ -608,7 +1165,9 @@ int cmd_derive(int argc, char** argv, CryptoProvider& provider)
     }
 
     if (!pub_out.empty()) {
-        write_key_material(pub_out, public_key, format, false, force);
+        StagedOutputFile staged_pub = stage_key_material(
+            pub_out, public_key, format, false, force, provider);
+        staged_pub.publish();
     }
     print_output(json_output, std::nullopt, public_key, key_id);
     return 0;
@@ -639,9 +1198,12 @@ int cmd_key_id(int argc, char** argv, CryptoProvider& provider)
 
     std::array<std::byte, 64> public_key {};
     if (!pub_file.empty()) {
-        const std::vector<std::byte> raw =
-            read_bounded_file(pub_file, 512U, "public key");
-        decode_raw_or_hex_bytes(raw, public_key, "public key");
+        std::array<std::byte, 513> raw_storage {};
+        const std::size_t raw_size =
+            read_bounded_file(pub_file, raw_storage, 512U, "public key");
+        decode_raw_or_hex_bytes(
+            std::span<const std::byte> {raw_storage.data(), raw_size},
+            public_key, "public key");
     } else if (!decode_exact_hex(pub_hex, public_key)) {
         throw std::runtime_error(
             "invalid public key hex (expected 128 hex characters)");

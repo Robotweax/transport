@@ -1345,7 +1345,8 @@ derives public keys, and computes `SHA-256(public_key)` key identifiers
 (`SRTO_ROBOTWEAX_PEERAUTH_OFFERED`):
 
 ```sh
-# Generate 32-byte raw private key (mode 0600 on POSIX) and 64-byte public key.
+# Generate 32-byte raw private key (mode 0600 on POSIX, protected
+# current-user-only DACL on Windows) and 64-byte public key.
 # Private key bytes are omitted from stdout when --key-out is supplied.
 ./build-peerauth/robotweax_srt_peer_auth_keygen generate \
   --key-out caller.key --pub-out caller.pub --json
@@ -1360,8 +1361,20 @@ derives public keys, and computes `SHA-256(public_key)` key identifiers
 ```
 
 Pass `--format hex` with `--key-out`/`--pub-out` to write lowercase hex files
-instead of raw bytes, and `--force` to overwrite an existing output file.
-The public output must be a different file from the private input or output,
-even with `--force`.
+instead of raw bytes, and `--force` to atomically replace an existing regular
+output file via a flushed temporary file in the target directory. Output paths
+refuse symbolic links and Windows reparse points, never reuse a pre-existing
+inode or ACL on `--force`, and leave neither partial temporary files nor an
+orphaned private key if writing fails. The public output must be a different
+file from the private input or output, even with `--force`.
+
+When `generate --force` replaces an existing public file as part of a pair,
+it first preserves the original with a temporary hard link. If the filesystem
+cannot create that link, both outputs remain unchanged. If publishing the
+private file fails, the tool restores the original public file or removes
+a newly created one. If restoration fails, the error reports the recovery
+path. Each replacement is atomic individually. A crash between replacements
+can still leave a mismatched pair.
+
 These files work directly with `robotweax_srt_udp_bridge --peer-auth`; see
 [UDP/SRT bridge](udp-srt-bridge.md#optional-experimental-p-256-peer-authentication).
