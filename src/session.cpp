@@ -192,6 +192,8 @@ ReliabilitySession::ReliabilitySession(Configuration configuration)
           configuration.send_capacity_packets,
           configuration.maximum_payload_size)
     , initial_send_sequence_(configuration.local_initial_sequence)
+    , peer_initial_sequence_(configuration.peer_initial_sequence)
+    , receive_floor_sequence_(configuration.peer_initial_sequence)
     , peer_acknowledged_sequence_(configuration.local_initial_sequence)
     , receive_buffer_(configuration.peer_initial_sequence,
           configuration.receive_capacity_packets)
@@ -592,6 +594,13 @@ GroupFloorAckResult ReliabilitySession::acknowledge_group_floor(
                 std::max(validated_peer_ack_position_, floor_abs_pos);
             send_buffer_.note_peer_acknowledged_position(
                 validated_peer_ack_position_);
+            if (!request.caller_committed) {
+                // Commit ACKs can advance over unreceived pre-ACK DATA via
+                // make_group_commit_acknowledgement(committed_floor); never
+                // attribute the commit floor as clean delivery on this path.
+                record_sender_dropped_range(
+                    authenticated_peer_ack_watermark_, floor_abs_pos);
+            }
             record_authenticated_peer_ack(floor_abs_pos);
         }
         if (!request.caller_committed) {
@@ -643,6 +652,13 @@ GroupFloorAckResult ReliabilitySession::acknowledge_group_floor(
             std::max(validated_peer_ack_position_, floor_abs_pos);
         send_buffer_.note_peer_acknowledged_position(
             validated_peer_ack_position_);
+        if (!request.caller_committed) {
+            // Commit ACKs can advance over pre-ACK DATA lost on this path via
+            // make_group_commit_acknowledgement(committed_floor); never
+            // attribute the commit floor as clean delivery on this member.
+            record_sender_dropped_range(
+                authenticated_peer_ack_watermark_, floor_abs_pos);
+        }
         record_authenticated_peer_ack(floor_abs_pos);
         if (!request.caller_committed) {
             result.committed_now = true;
@@ -708,9 +724,13 @@ GroupFloorAckResult ReliabilitySession::acknowledge_group_floor(
             std::max(validated_peer_ack_position_, floor_abs_pos);
         send_buffer_.note_peer_acknowledged_position(
             validated_peer_ack_position_);
-        // Never attribute sequences this member never queued as clean ACK
+        // Never attribute sequences this member never queued, or pre-ACK DATA
+        // covered only by the commit ACK's forced floor advance, as clean ACK
         // delivery on this path.
-        record_sender_dropped_range(unsent_start, floor_abs_pos);
+        const std::uint64_t drop_start = !request.caller_committed
+            ? std::min(authenticated_peer_ack_watermark_, unsent_start)
+            : unsent_start;
+        record_sender_dropped_range(drop_start, floor_abs_pos);
         record_authenticated_peer_ack(floor_abs_pos);
         if (!request.caller_committed) {
             result.committed_now = true;
@@ -1506,13 +1526,234 @@ void ReliabilitySession::update_loss_timer(
         now_microseconds, receiver_periodic_nak_interval_microseconds(), true);
 }
 
+void ReliabilitySession::sync_receive_floor_position() noexcept
+{
+    const SequenceNumber current = receive_buffer_.first_stored_sequence();
+    const std::int32_t delta = current.distance_from(receive_floor_sequence_);
+    if (delta > 0) {
+        receive_floor_position_ += static_cast<std::uint64_t>(delta);
+        receive_floor_sequence_ = current;
+        if (hold_ack_on_local_receive_drop_) {
+            peer_confirmed_receive_drops_.prune_before(receive_floor_position_);
+        }
+    }
+}
+
+std::uint64_t
+ReliabilitySession::current_receive_floor_position() const noexcept
+{
+    const SequenceNumber current = receive_buffer_.first_stored_sequence();
+    const std::int32_t delta = current.distance_from(receive_floor_sequence_);
+    return delta > 0
+        ? receive_floor_position_ + static_cast<std::uint64_t>(delta)
+        : receive_floor_position_;
+}
+
+void ReliabilitySession::record_local_receive_drop(std::uint64_t start_position,
+    std::uint64_t end_position, std::uint64_t now_microseconds) noexcept
+{
+    if (!hold_ack_on_local_receive_drop_ || start_position >= end_position
+        || local_receive_drop_overflow_) {
+        return;
+    }
+    if (!local_unconfirmed_receive_drops_.insert_difference(
+            start_position, end_position, peer_confirmed_receive_drops_)) {
+        local_receive_drop_overflow_ = true;
+        local_receive_drop_overflow_pos_ =
+            local_unconfirmed_receive_drops_.empty()
+            ? start_position
+            : std::min(local_unconfirmed_receive_drops_.entries()[0].start,
+                  start_position);
+    }
+    sync_local_drop_confirm_retry(now_microseconds);
+}
+
+void ReliabilitySession::confirm_peer_receive_drop(
+    SequenceRange range, std::uint64_t now_microseconds) noexcept
+{
+    if (!hold_ack_on_local_receive_drop_) {
+        return;
+    }
+    sync_receive_floor_position();
+    const std::int32_t rel_first =
+        range.first.distance_from(receive_floor_sequence_);
+    const std::int32_t rel_last =
+        range.last.distance_from(receive_floor_sequence_);
+    std::uint64_t req_end = 0U;
+    if (rel_last >= 0) {
+        req_end =
+            receive_floor_position_ + static_cast<std::uint64_t>(rel_last) + 1U;
+    } else {
+        const auto lag = static_cast<std::uint64_t>(-rel_last);
+        if (lag > receive_floor_position_) {
+            return;
+        }
+        req_end = receive_floor_position_ - lag + 1U;
+    }
+    std::uint64_t req_start = 0U;
+    if (rel_first >= 0) {
+        req_start =
+            receive_floor_position_ + static_cast<std::uint64_t>(rel_first);
+    } else {
+        const auto lag = static_cast<std::uint64_t>(-rel_first);
+        req_start =
+            lag <= receive_floor_position_ ? receive_floor_position_ - lag : 0U;
+    }
+    if (req_end <= req_start) {
+        return;
+    }
+    if (req_end > receive_floor_position_) {
+        (void)peer_confirmed_receive_drops_.insert(
+            std::max(req_start, receive_floor_position_), req_end);
+    }
+    if (!local_receive_drop_overflow_
+        && !local_unconfirmed_receive_drops_.erase(req_start, req_end)) {
+        local_receive_drop_overflow_ = true;
+        local_receive_drop_overflow_pos_ =
+            local_unconfirmed_receive_drops_.empty()
+            ? req_start
+            : local_unconfirmed_receive_drops_.entries()[0].start;
+    }
+    sync_local_drop_confirm_retry(now_microseconds);
+}
+
+void ReliabilitySession::sync_local_drop_confirm_retry(
+    std::uint64_t now_microseconds) noexcept
+{
+    if (!hold_ack_on_local_receive_drop_ || local_receive_drop_overflow_
+        || local_unconfirmed_receive_drops_.empty() || is_sensor_profile_
+        || packet_filter_policy_.effective_arq_level()
+            == PacketFilterArqLevel::never) {
+        next_local_drop_confirm_retry_microseconds_.reset();
+        local_drop_confirm_retry_attempts_ = 0U;
+        local_drop_confirm_hold_position_ = 0U;
+        return;
+    }
+    const std::uint64_t hold_pos =
+        local_unconfirmed_receive_drops_.entries()[0].start;
+    if (!next_local_drop_confirm_retry_microseconds_.has_value()
+        && local_drop_confirm_retry_attempts_ != 0U
+        && hold_pos == local_drop_confirm_hold_position_) {
+        // Retry budget for this unconfirmed frontier was already exhausted;
+        // keep ACK held fail-closed without reviving unbounded retries.
+        return;
+    }
+    if (!next_local_drop_confirm_retry_microseconds_.has_value()
+        || hold_pos != local_drop_confirm_hold_position_) {
+        local_drop_confirm_hold_position_ = hold_pos;
+        local_drop_confirm_retry_attempts_ = 0U;
+        const std::uint64_t interval = std::max<std::uint64_t>(
+            receiver_periodic_nak_interval_microseconds(),
+            minimum_nak_interval_microseconds);
+        next_local_drop_confirm_retry_microseconds_ = now_microseconds
+                > (std::numeric_limits<std::uint64_t>::max)() - interval
+            ? (std::numeric_limits<std::uint64_t>::max)()
+            : now_microseconds + interval;
+    }
+}
+
+void ReliabilitySession::append_local_drop_confirmation_request(
+    ReliabilityActions& actions, std::uint64_t now_microseconds) noexcept
+{
+    if (!hold_ack_on_local_receive_drop_ || local_receive_drop_overflow_
+        || local_unconfirmed_receive_drops_.empty()
+        || !next_local_drop_confirm_retry_microseconds_.has_value()
+        || now_microseconds < *next_local_drop_confirm_retry_microseconds_
+        || actions.size == actions.values.size()
+        || actions.loss_range_storage_size >= maximum_loss_ranges_per_report
+        || is_sensor_profile_
+        || packet_filter_policy_.effective_arq_level()
+            == PacketFilterArqLevel::never) {
+        return;
+    }
+    auto storage = actions.available_loss_range_storage();
+    const std::size_t limit =
+        std::min(storage.size(), local_drop_confirm_max_ranges_per_report);
+    if (limit == 0U) {
+        return;
+    }
+    const std::uint64_t current_floor_pos = current_receive_floor_position();
+    const auto entries = local_unconfirmed_receive_drops_.entries();
+    std::size_t range_count = 0U;
+    for (const auto& interval : entries) {
+        if (range_count == limit) {
+            break;
+        }
+        if (interval.start >= interval.end || interval.start > current_floor_pos
+            || current_floor_pos - interval.start
+                >= static_cast<std::uint64_t>(maximum_peer_drop_distance)) {
+            continue;
+        }
+        const std::uint64_t capped_end = std::min(interval.end,
+            interval.start
+                + static_cast<std::uint64_t>(maximum_peer_drop_distance));
+        const SequenceNumber first = peer_initial_sequence_.advanced(
+            static_cast<std::uint32_t>(interval.start & SequenceNumber::mask));
+        const SequenceNumber last =
+            peer_initial_sequence_.advanced(static_cast<std::uint32_t>(
+                (capped_end - 1U) & SequenceNumber::mask));
+        storage[range_count++] = SequenceRange {
+            .first = first,
+            .last = last,
+        };
+    }
+    if (range_count == 0U) {
+        next_local_drop_confirm_retry_microseconds_.reset();
+        return;
+    }
+    actions.commit_loss_report(range_count);
+    ++local_drop_confirm_retry_attempts_;
+    if (local_drop_confirm_retry_attempts_ >= local_drop_confirm_max_retries) {
+        next_local_drop_confirm_retry_microseconds_.reset();
+        return;
+    }
+    const std::uint64_t base =
+        std::max<std::uint64_t>(receiver_periodic_nak_interval_microseconds(),
+            minimum_nak_interval_microseconds);
+    const std::uint8_t shift =
+        std::min<std::uint8_t>(local_drop_confirm_retry_attempts_, 5U);
+    const std::uint64_t backoff = std::min<std::uint64_t>(
+        base <= (local_drop_confirm_max_interval_microseconds >> shift)
+            ? (base << shift)
+            : local_drop_confirm_max_interval_microseconds,
+        local_drop_confirm_max_interval_microseconds);
+    next_local_drop_confirm_retry_microseconds_ =
+        now_microseconds > (std::numeric_limits<std::uint64_t>::max)() - backoff
+        ? (std::numeric_limits<std::uint64_t>::max)()
+        : now_microseconds + backoff;
+}
+
 SequenceNumber ReliabilitySession::limit_member_ack(
     SequenceNumber next) const noexcept
 {
     if (member_receive_horizon_.has_value()) {
         const SequenceNumber boundary = member_receive_horizon_->next();
         if (next.distance_from(boundary) > 0) {
-            return boundary;
+            next = boundary;
+        }
+    }
+    if (hold_ack_on_local_receive_drop_
+        && (local_receive_drop_overflow_
+            || !local_unconfirmed_receive_drops_.empty())) {
+        const std::uint64_t hold_pos = local_receive_drop_overflow_
+            ? local_receive_drop_overflow_pos_
+            : local_unconfirmed_receive_drops_.entries()[0].start;
+        const SequenceNumber current_floor =
+            receive_buffer_.first_stored_sequence();
+        const std::uint64_t current_floor_pos =
+            current_receive_floor_position();
+        const std::int32_t next_delta = next.distance_from(current_floor);
+        std::uint64_t next_pos = 0U;
+        if (next_delta >= 0) {
+            next_pos =
+                current_floor_pos + static_cast<std::uint64_t>(next_delta);
+        } else {
+            const auto lag = static_cast<std::uint64_t>(-next_delta);
+            next_pos = lag <= current_floor_pos ? current_floor_pos - lag : 0U;
+        }
+        if (next_pos > hold_pos) {
+            next = peer_initial_sequence_.advanced(
+                static_cast<std::uint32_t>(hold_pos & SequenceNumber::mask));
         }
     }
     return next;
@@ -1643,6 +1884,23 @@ ReliabilityAction ReliabilitySession::make_group_commit_acknowledgement(
     std::uint64_t now_microseconds) noexcept
 {
     (void)discard_received_before(committed_receive_floor, now_microseconds);
+    if (hold_ack_on_local_receive_drop_) {
+        sync_receive_floor_position();
+        const std::int32_t rel_committed =
+            committed_receive_floor.distance_from(receive_floor_sequence_);
+        if (rel_committed >= 0) {
+            local_unconfirmed_receive_drops_.prune_before(
+                receive_floor_position_
+                + static_cast<std::uint64_t>(rel_committed));
+        } else {
+            const auto lag = static_cast<std::uint64_t>(-rel_committed);
+            if (lag <= receive_floor_position_) {
+                local_unconfirmed_receive_drops_.prune_before(
+                    receive_floor_position_ - lag);
+            }
+        }
+        sync_local_drop_confirm_retry(now_microseconds);
+    }
     if (member_receive_horizon_.has_value()
         && committed_receive_floor.distance_from(
                member_receive_horizon_->next())
@@ -2115,6 +2373,7 @@ ReliabilityProcessResult ReliabilitySession::receive(
                 fail(dropped);
                 return result;
             }
+            sync_receive_floor_position();
         }
         result.receiver_member_copy_behind_group =
             member_receive_horizon_.has_value()
@@ -2522,6 +2781,9 @@ ReliabilityProcessResult ReliabilitySession::receive(
         // breaks the connection on that) and would discard every genuine
         // packet below the forged range as a duplicate.
         const SequenceRange requested = decoded.request.sequences;
+        const SequenceNumber ack_before_drop =
+            limit_member_ack(receive_buffer_.next_ack_sequence());
+        confirm_peer_receive_drop(requested, now_microseconds);
         std::optional<SequenceRange> effective;
         std::optional<SequenceRange> remainder;
         if (requested.last.distance_from(peer_send_horizon_) <= 0) {
@@ -2557,6 +2819,23 @@ ReliabilityProcessResult ReliabilitySession::receive(
                 effective.has_value() ? 0U : decoded.request.message_number);
         }
         update_loss_timer(now_microseconds);
+        if (hold_ack_on_local_receive_drop_) {
+            const SequenceNumber ack_after_drop =
+                limit_member_ack(receive_buffer_.next_ack_sequence());
+            if (ack_after_drop.distance_from(ack_before_drop) > 0) {
+                bool has_ack_action = false;
+                for (std::size_t idx = 0; idx < result.actions.size; ++idx) {
+                    if (result.actions.values[idx].kind
+                        == ReliabilityActionKind::acknowledgement) {
+                        has_ack_action = true;
+                        break;
+                    }
+                }
+                if (!has_ack_action) {
+                    result.actions.push(make_acknowledgement(now_microseconds));
+                }
+            }
+        }
         if (is_sensor_profile_) {
             // Re-ACK duplicate DROPREQs as well. This closes the retirement
             // cycle when the previous cumulative ACK was the lost packet.
@@ -2780,7 +3059,9 @@ ReceivedMessageResult ReliabilitySession::pop_stream_at(
     std::span<std::byte> destination, std::uint64_t now_microseconds) noexcept
 {
     if (!tsbpd_clock_.has_value()) {
-        return receive_buffer_.pop_stream(destination);
+        auto result = receive_buffer_.pop_stream(destination);
+        sync_receive_floor_position();
+        return result;
     }
     StreamDueContext context {
         .clock = &*tsbpd_clock_,
@@ -2788,6 +3069,7 @@ ReceivedMessageResult ReliabilitySession::pop_stream_at(
     };
     auto result =
         receive_buffer_.pop_stream(destination, stream_packet_due, &context);
+    sync_receive_floor_position();
     if (result) {
         result.delivery_time_microseconds =
             tsbpd_clock_->delivery_time(result.timestamp);
@@ -2816,6 +3098,7 @@ ReceivedMessageResult ReliabilitySession::pop_message_at(
     auto result = is_sensor_profile_
         ? receive_buffer_.pop_message_unordered(destination, short_buffer)
         : receive_buffer_.pop_message(destination, short_buffer);
+    sync_receive_floor_position();
     if (result) {
         result.delivery_time_microseconds = delivery;
     }
@@ -2838,6 +3121,7 @@ Error ReliabilitySession::discard_received_before(
     if (error != Error::none) {
         return error;
     }
+    sync_receive_floor_position();
     const SequenceNumber last = next_sequence.advanced(
         SequenceNumber::mask);
     pending_peer_drops_.prune_before(next_sequence);
@@ -2945,6 +3229,7 @@ Error ReliabilitySession::apply_peer_drop_range(SequenceRange range,
         if (error != Error::none) {
             return error;
         }
+        sync_receive_floor_position();
         result.receiver_drop_packets += newly_dropped;
         if (receive_buffer_.next_ack_sequence() != ack_before)
             timer_scheduler_.on_receive_buffer_released(now_microseconds,
@@ -3094,6 +3379,7 @@ ReliabilityProcessResult ReliabilitySession::drop_too_late_receiver_impl(
             result.error = error;
             break;
         }
+        sync_receive_floor_position();
         if (!receive_loss_list_.remove_range(pending.sequences)
             || !filter_loss_list_.remove_range(pending.sequences)) {
             result.error = Error::buffer_too_small;
@@ -3125,9 +3411,12 @@ ReliabilityProcessResult ReliabilitySession::drop_too_late_receiver_impl(
         return result;
     }
 
+    sync_receive_floor_position();
     const SequenceNumber first = receive_buffer_.first_stored_sequence();
     const SequenceNumber last =
         message->first_sequence.advanced(SequenceNumber::mask);
+    const std::uint64_t drop_start = receive_floor_position_;
+    const std::int32_t drop_span = last.distance_from(first);
     std::size_t newly_dropped = 0U;
     const Error error = receive_buffer_.drop_range(
         {.first = first, .last = last}, 0, &newly_dropped);
@@ -3135,6 +3424,12 @@ ReliabilityProcessResult ReliabilitySession::drop_too_late_receiver_impl(
         result.error = error;
         return result;
     }
+    if (newly_dropped != 0U && drop_span >= 0) {
+        record_local_receive_drop(drop_start,
+            drop_start + static_cast<std::uint64_t>(drop_span) + 1U,
+            now_microseconds);
+    }
+    sync_receive_floor_position();
     result.receiver_drop_packets += newly_dropped;
     receive_loss_list_.remove_through(last);
     filter_loss_list_.remove_through(last);
@@ -3156,6 +3451,9 @@ ReliabilityProcessResult ReliabilitySession::expire_sensor_receive_gaps(
     auto remaining = receive_buffer_.capacity();
     while (const auto sequence = receive_buffer_.next_expired_gap(
                now_microseconds, cursor, remaining)) {
+        sync_receive_floor_position();
+        const std::int32_t rel_seq =
+            sequence->distance_from(receive_floor_sequence_);
         std::size_t dropped = 0U;
         const Error error = receive_buffer_.drop_range(
             {.first = *sequence, .last = *sequence}, 0U, &dropped);
@@ -3163,6 +3461,12 @@ ReliabilityProcessResult ReliabilitySession::expire_sensor_receive_gaps(
             result.error = error;
             return result;
         }
+        if (dropped != 0U && rel_seq >= 0) {
+            const std::uint64_t pos =
+                receive_floor_position_ + static_cast<std::uint64_t>(rel_seq);
+            record_local_receive_drop(pos, pos + 1U, now_microseconds);
+        }
+        sync_receive_floor_position();
         result.receiver_drop_packets += dropped;
         (void)receive_loss_list_.remove(*sequence);
         (void)filter_loss_list_.remove(*sequence);
@@ -3453,6 +3757,7 @@ ReliabilityActions ReliabilitySession::poll_timers(
             break;
         }
     }
+    append_local_drop_confirmation_request(actions, now_microseconds);
     return actions;
 }
 
