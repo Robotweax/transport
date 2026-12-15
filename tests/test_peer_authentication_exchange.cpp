@@ -13905,22 +13905,12 @@ TEST(
     REQUIRE(hs_actor != nullptr);
     REQUIRE(!setup_actor->peer_proof_verified());
 
-    // 4. Pause ListenerRuntime result draining with an empty setup result queue
-    //    so setup_actor verifies M3 and queues its result BEFORE
-    //    process_setup_result can run or emit KMREQ!
+    // 4. Pause the listener before the next M2 retry is drained.
     const auto pause_deadline = Clock::now() + 3000ms;
-    for (;;) {
+    while (!compat::ListenerRuntimeTestAccess::pause_results_with_active_setups(
+        *runtime)) {
         REQUIRE(Clock::now() < pause_deadline);
-        if (!compat::ListenerRuntimeTestAccess::
-                pause_results_with_active_setups(*runtime)) {
-            std::this_thread::sleep_for(1ms);
-            continue;
-        }
-        if (setup_actor->snapshot().queued_results == 0U) {
-            break;
-        }
-        compat::ListenerRuntimeTestAccess::kick_results(*runtime);
-        std::this_thread::sleep_for(2ms);
+        std::this_thread::sleep_for(1ms);
     }
 
     struct ResumeGuard {
@@ -13936,14 +13926,32 @@ TEST(
     cursor1 = harness.wire.packet_count();
     const std::size_t bytes_before_m3 = harness.wire.bytes_sent_to(peer1);
 
-    // 5. Inject Caller 1's valid M3 while ListenerRuntime is paused: setup_actor
-    //    verifies M3 and queues its result, while KMREQ is NOT yet sent!
+    // 5. Force the retry-first ordering. An outstanding result blocks the
+    // actor, so queue M3 behind the retry and simulate losing only the
+    // retransmitted M2. Leave the verified M3 result for the listener.
+    const auto wait_for_setup_result = [&] {
+        const auto deadline = Clock::now() + 3000ms;
+        while (setup_actor->snapshot().queued_results == 0U) {
+            REQUIRE(Clock::now() < deadline);
+            std::this_thread::sleep_for(1ms);
+        }
+    };
+    wait_for_setup_result();
     harness.inject(step1.outgoing[0].view(), peer1);
-    const auto m3_queue_deadline = Clock::now() + 3000ms;
-    while (setup_actor->snapshot().queued_results == 0U) {
-        REQUIRE(Clock::now() < m3_queue_deadline);
-        std::this_thread::sleep_for(1ms);
-    }
+    compat::ListenerConnectionSetupActorResult retry;
+    REQUIRE(setup_actor->try_pop(retry));
+    REQUIRE_EQ(
+        retry.setup.outcome, compat::ListenerConnectionSetupOutcome::running);
+    REQUIRE(!retry.peer_progress);
+    REQUIRE(!retry.peer_proof_verified);
+    REQUIRE_EQ(retry.peer_datagram_count, 1U);
+    const auto original_m2 = decode_packet(m2_1);
+    const auto repeated_m2 = decode_packet(retry.peer_datagrams[0].view());
+    REQUIRE(original_m2);
+    REQUIRE(repeated_m2);
+    REQUIRE(equal(original_m2.packet.payload, repeated_m2.packet.payload));
+    REQUIRE(setup_actor->complete_result());
+    wait_for_setup_result();
     REQUIRE(setup_actor->peer_proof_verified());
     REQUIRE_EQ(harness.wire.bytes_sent_to(peer1), bytes_before_m3);
 

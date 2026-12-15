@@ -1904,25 +1904,30 @@ TEST(m2_gate1_backup_interval_overflow_freezes_retirement_and_probe)
 
 TEST(m2_gate1_backup_idle_probe_scheduler_wakeup_and_negatives)
 {
-    // Strictly through the normal production scheduler (ZERO direct calls to
-    // recheck_backup_group()): active stability timeout (60 ms) expires BEFORE
-    // probe stability timeout (140 ms); both paths cleanly ACK and drain, early
-    // callback fires before 140 ms, DATA stops completely, and probe receives
-    // verified 0x7f05 KEEPALIVE within 140 ms -> promotes once automatically.
+    // The active response callback must retire the acknowledged data
+    // before the later probe timer promotes the idle path. Only the
+    // production scheduler runs the rechecks.
     {
+        constexpr std::int32_t probe_timeout_ms = 1'000;
+        constexpr auto refresh_after = std::chrono::milliseconds {450};
         GroupBoundBackupFixture f {100U, 60, 64U, true};
-        auto& active = f.attach_member(100U, 10, true, 60, 60);
+        auto& active = f.attach_member(100U, 10, true, 200, 200);
         f.send_one();
-        auto& probe = f.attach_member(100U, 20, true, 140, 140);
+        auto& probe =
+            f.attach_member(100U, 20, true, probe_timeout_ms, probe_timeout_ms);
+        const auto probe_started = std::chrono::steady_clock::now();
         for (int i = 0; i < 5; ++i) {
             f.send_one();
         }
         std::uint64_t rev_before = 0;
+        std::uint64_t expiry_us = 0;
         {
             std::lock_guard lock(f.record->mutex);
             REQUIRE_EQ(f.record->active_send_member, active.socket);
             REQUIRE_EQ(f.record->probe_send_member, probe.socket);
             rev_before = f.record->send_authority_revision;
+            expiry_us = f.record->probe_send_since_microseconds
+                + static_cast<std::uint64_t>(probe_timeout_ms) * 1'000U;
         }
         // Both paths cleanly ACK and drain their send buffers; DATA stops now!
         f.ack(active, 106U);
@@ -1930,19 +1935,36 @@ TEST(m2_gate1_backup_idle_probe_scheduler_wakeup_and_negatives)
         REQUIRE(active.runtime->response_health().send_buffer_empty);
         REQUIRE(probe.runtime->response_health().send_buffer_empty);
 
-        // Wait past active's 60 ms early callback (still < 140 ms probe
-        // deadline), delivering fresh authenticated KEEPALIVE on probe.
-        std::this_thread::sleep_for(std::chrono::milliseconds {80});
-        f.keepalive(probe);
-        {
-            std::lock_guard lock(f.record->mutex);
-            REQUIRE_EQ(f.record->active_send_member, active.socket);
-            REQUIRE_EQ(f.record->probe_send_member, probe.socket);
+        // A contended callback can arm a short retry. Its deadline is
+        // independent of the probe's stability window, so check the
+        // authenticated control timestamp against the probe clock.
+        const auto before = ProbeWakeupSnapshot::capture();
+        std::this_thread::sleep_until(probe_started + refresh_after);
+        for (;;) {
+            {
+                std::lock_guard lock(f.record->mutex);
+                REQUIRE_EQ(f.record->active_send_member, active.socket);
+                REQUIRE_EQ(f.record->probe_send_member, probe.socket);
+                if (f.record->replay_acknowledged_sequence == 106U) {
+                    break;
+                }
+            }
+            REQUIRE(
+                probe.runtime->response_health().now_microseconds < expiry_us);
+            std::this_thread::sleep_for(std::chrono::milliseconds {5});
         }
-
-        // Wait strictly for the production scheduler's 140 ms probe wakeup.
-        const auto wait_limit =
-            std::chrono::steady_clock::now() + std::chrono::seconds {2};
+        const auto refresh_us =
+            probe.runtime->response_health().now_microseconds;
+        REQUIRE(refresh_us < expiry_us);
+        f.keepalive(probe);
+        const auto health = probe.runtime->response_health();
+        REQUIRE(health.last_authenticated_peer_control_known);
+        REQUIRE(
+            health.last_authenticated_peer_control_microseconds >= refresh_us);
+        REQUIRE(
+            health.last_authenticated_peer_control_microseconds < expiry_us);
+        const auto keepalive_at = std::chrono::steady_clock::now();
+        const auto wait_limit = keepalive_at + std::chrono::seconds {3};
         bool promoted = false;
         while (std::chrono::steady_clock::now() < wait_limit) {
             {
@@ -1954,7 +1976,9 @@ TEST(m2_gate1_backup_idle_probe_scheduler_wakeup_and_negatives)
             }
             std::this_thread::sleep_for(std::chrono::milliseconds {5});
         }
-        REQUIRE(promoted);
+        require_probe_wakeup_condition(promoted, "idle probe not promoted",
+            f.record, probe, before, probe_started, keepalive_at, keepalive_at,
+            probe_timeout_ms, __FILE__, __LINE__);
         {
             std::lock_guard lock(f.record->mutex);
             REQUIRE_EQ(f.record->active_send_member, probe.socket);
