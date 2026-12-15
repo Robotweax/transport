@@ -55,11 +55,14 @@ Tags must exactly match `v` plus the CMake project version and refer to a commit
 on main history. Both candidates pass their existing installation tests first.
 The protected signing job then signs both final executables, verifies their
 publisher and timestamps, generates `SHA256SUMS`, and repeats the side-by-side
-installation tests on those exact signed bytes. Only the verified signed pair
-and its checksums can be attached to a draft release. Publishing remains a manual review step;
-an existing published release is never modified. Re-running an upload with
-existing asset names fails rather than replacing them. Manual runs only produce
-CI artifacts. For the normal 0.3.5 release sequence, perform protected signing
+installation tests on those exact signed bytes.
+The **Windows SDK installers** workflow attaches the verified installers,
+checksums, tag provenance and any portable zips to a draft release. Publishing remains a manual review step. This workflow
+never modifies a published release. For existing releases, see
+[Backfilling portable zips](#backfilling-portable-zips). Manual runs of the
+installer workflow only produce CI artifacts.
+
+For the normal 0.3.5 release sequence, perform protected signing
 once from the final tag, after pre-tag checks; do not request a second signed
 qualification run beforehand. The alternative manual `sign=true` path remains
 main-only for deliberately requested diagnostics, requires the existing signing
@@ -172,6 +175,23 @@ the complete set to the draft. Verify a download with:
 ```powershell
 (Get-FileHash .\robotweax-srt-VERSION-windows-sdk-openssl-portable.zip).Hash
 ```
+
+### Backfilling portable zips
+
+For a published release that already has both signed installers and
+`SHA256SUMS`, run **Windows portable zips for a published release** with
+`release_tag=v0.4.0` (or the relevant tag). Leave `publish` unchecked to
+build and test the zips without changing the release.
+
+The workflow verifies the tag, installer signatures and release checksums,
+then installs each SDK into a temporary directory on the runner. It checks
+each payload against its own `checksums.json` and runs `test-portable.ps1`
+on both archives. It neither rebuilds nor re-signs the SDK.
+
+Set `publish=true` to add the two zips and `SHA256SUMS-portable` after the
+tests pass. The upload skips matching assets and stops before uploading any
+missing files if an existing asset is incomplete or its digest differs.
+It never replaces the signed installers or their original `SHA256SUMS`.
 
 ## WinGet
 

@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Existing v* tag whose draft release receives the qualified Linux and FreeBSD packages (empty: qualify only)'
+        description: 'Existing v* release tag for Linux and FreeBSD packages. Leave empty to qualify only.'
         required: false
         default: ''
       published_release:
