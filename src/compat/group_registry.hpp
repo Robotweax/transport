@@ -69,6 +69,15 @@ struct GroupMemberSnapshot {
     // Hidden from public group snapshots until deferred listener admission
     // commits this GROUP_BOUND member.
     bool deferred_pending = false;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    struct GroupBoundCommitEffects {
+        bool set_opened = false;
+        bool initialized_receive_sequence = false;
+        bool bound_peer_auth_key_id = false;
+        bool set_peer_auth_peer = false;
+    };
+    GroupBoundCommitEffects commit_effects {};
+#endif
     ROBOTWEAX_SRT_GROUP_PATHDATA_V1 path_data {};
 };
 
@@ -270,6 +279,7 @@ struct GroupRecord {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     bool peer_auth_key_id_bound = false;
     std::array<std::byte, 32> peer_auth_key_id {};
+    std::array<std::byte, 32> unverified_peer_auth_key_id {};
     bool peer_auth_peer_known = false;
     std::array<std::byte, 64> peer_auth_peer {};
 #endif
@@ -352,6 +362,10 @@ struct GroupRecord {
     void* connect_callback_opaque = nullptr;
     bool opened = false;
     bool accept_published = false;
+    // Latched once any member's commit has completed and been exposed to the
+    // application (either via mark_opened / srt_accept or deferred commit
+    // publication). Never cleared on subsequent member rollbacks.
+    bool ever_committed = false;
     bool closed = false;
     bool send_synchronous = true;
     bool receive_synchronous = true;
@@ -415,6 +429,12 @@ struct GroupRecord {
     std::uint64_t backup_recheck_coalesced_response_token = 0;
     std::uint64_t backup_recheck_coalesced_probe_token = 0;
     std::vector<GroupMemberSnapshot> members;
+    // Bounded staging table for unverified / pre-commit GROUP_BOUND members.
+    // Kept separate from `members` so unverified M1s never consume
+    // ROBOTWEAX_SRT_MAX_GROUP_MEMBERS capacity, alter aggregate_state,
+    // advance snapshot_version, or disturb group readiness.
+    static constexpr std::size_t maximum_pending_members = 256U;
+    std::vector<GroupMemberSnapshot> pending_members;
 };
 
 // Callers hold GroupRecord::mutex. Explicit now permits deterministic age tests.

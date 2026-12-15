@@ -24,6 +24,17 @@ struct ListenerRuntimeTestAccess {
         return runtime.accepts_.snapshot().capacity;
     }
 
+    static std::size_t accept_reserved(ListenerRuntime& runtime)
+    {
+        return runtime.accepts_.snapshot().reserved;
+    }
+
+    static bool admission_paused(ListenerRuntime& runtime)
+    {
+        std::lock_guard lock(runtime.mutex_);
+        return runtime.admission_paused_;
+    }
+
     static bool pause_results(ListenerRuntime& runtime)
     {
         std::lock_guard lock(runtime.mutex_);

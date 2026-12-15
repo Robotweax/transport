@@ -13202,7 +13202,7 @@ struct InMemoryPeerAuthListener {
     explicit InMemoryPeerAuthListener(int conntimeo_ms = 6000,
         std::int32_t max_per_ip = 2, bool require_peerauth_on_listener = true,
         srt_listen_callback_fn* callback = nullptr,
-        void* callback_opaque = nullptr)
+        void* callback_opaque = nullptr, int backlog = 64)
     {
         (void)public_key(1);
         listener = srt_create_socket();
@@ -13270,7 +13270,7 @@ struct InMemoryPeerAuthListener {
         REQUIRE(channel != nullptr);
         channel->set_send_hook_for_testing(InMemoryWireCapture::on_send, &wire);
 
-        REQUIRE_EQ(srt_listen(listener, 64), 0);
+        REQUIRE_EQ(srt_listen(listener, backlog), 0);
     }
 
     ~InMemoryPeerAuthListener()
@@ -14002,6 +14002,279 @@ TEST(
         }
     }
     REQUIRE(harness.wait_accept(3000ms) != SRT_INVALID_SOCK);
+}
+
+TEST(
+    peer_auth_in_memory_listener_unverified_m1_does_not_pin_backlog_or_pause_intake)
+{
+    using Clock = std::chrono::steady_clock;
+    using namespace std::chrono_literals;
+
+    const auto ipv4_endpoint = [](std::uint8_t third, std::uint8_t fourth,
+                                   std::uint16_t port) {
+        IpEndpoint ep {};
+        ep.family = IpAddressFamily::ipv4;
+        ep.address = {10U, 0U, third, fourth};
+        ep.port = port;
+        return ep;
+    };
+
+    const auto start_silent_m1 = [&](InMemoryPeerAuthListener& harness,
+                                     const IpEndpoint& peer,
+                                     std::uint32_t socket_id, bool require_m2) {
+        auto opts = peer_handshake_options(true);
+        auto cfg = peer_handshake_configuration(true, opts);
+        cfg.local_socket_id = socket_id;
+        PeerHandshake caller(cfg, opts);
+        const auto t0 = Clock::now();
+        const auto init = caller.start(t0, t0 + 5s);
+        REQUIRE_EQ(init.size, 1U);
+        std::size_t cursor = harness.wire.packet_count();
+        harness.inject(init.outgoing[0].view(), peer);
+        std::vector<std::byte> induction_resp;
+        REQUIRE(
+            harness.wire.wait_for_peer(peer, cursor, induction_resp, 2000ms));
+        const auto offer = caller.receive(induction_resp, Clock::now());
+        REQUIRE(!offer.failed);
+        REQUIRE_EQ(offer.size, 1U);
+        cursor = harness.wire.packet_count();
+        harness.inject(offer.outgoing[0].view(), peer);
+        if (require_m2) {
+            std::vector<std::byte> m2;
+            REQUIRE(harness.wire.wait_for_peer(peer, cursor, m2, 2000ms));
+        }
+    };
+
+    const auto complete_caller = [&](InMemoryPeerAuthListener& harness,
+                                     const IpEndpoint& peer,
+                                     std::uint32_t socket_id) {
+        auto opts = peer_handshake_options(true);
+        auto cfg = peer_handshake_configuration(true, opts);
+        cfg.local_socket_id = socket_id;
+        PeerHandshake caller(cfg, opts);
+        const auto t0 = Clock::now();
+        const auto init = caller.start(t0, t0 + 5s);
+        REQUIRE_EQ(init.size, 1U);
+        std::size_t cursor = harness.wire.packet_count();
+        harness.inject(init.outgoing[0].view(), peer);
+        while (!caller.ready(Clock::now())) {
+            std::vector<std::byte> pkt;
+            REQUIRE(harness.wire.wait_for_peer(peer, cursor, pkt, 3000ms));
+            const auto next = caller.receive(pkt, Clock::now());
+            REQUIRE(!next.failed);
+            for (std::size_t i = 0; i < next.size; ++i) {
+                harness.inject(next.outgoing[i].view(), peer);
+            }
+        }
+        return harness.wait_accept(3000ms);
+    };
+
+    // Part A (P2-M2 backlog pinning): backlog = 5, 3 distinct attacker IPs
+    // send 2 silent cookie-valid M1s each (6 unverified setups > backlog 5).
+    // Accept queue must hold 0 reserved slots and a 4th legitimate caller must
+    // complete and be accepted immediately.
+    {
+        InMemoryPeerAuthListener harness(6000, 2, true, nullptr, nullptr, 5);
+        const auto record =
+            compat::SocketRegistry::instance().find(harness.listener);
+        REQUIRE(record != nullptr);
+        std::shared_ptr<compat::ListenerRuntime> runtime;
+        {
+            std::lock_guard lock(record->mutex);
+            runtime = record->listener_runtime;
+        }
+        REQUIRE(runtime != nullptr);
+
+        std::uint32_t sid = 71'000U;
+        for (std::uint8_t ip = 1; ip <= 3; ++ip) {
+            for (std::uint16_t slot = 0; slot < 2; ++slot) {
+                start_silent_m1(
+                    harness, ipv4_endpoint(1, ip, 40'000U + slot), sid++, true);
+            }
+        }
+        REQUIRE_EQ(
+            compat::ListenerRuntimeTestAccess::active_setup_count(*runtime),
+            6U);
+        REQUIRE_EQ(
+            compat::ListenerRuntimeTestAccess::accept_reserved(*runtime), 0U);
+        REQUIRE(!compat::ListenerRuntimeTestAccess::admission_paused(*runtime));
+
+        const SRTSOCKET accepted =
+            complete_caller(harness, ipv4_endpoint(1, 99, 41'000U), sid++);
+        REQUIRE(accepted != SRT_INVALID_SOCK);
+    }
+
+    // Part B (P2-M2 unverified cap + no intake freeze + global stale eviction):
+    // Fill all 48 unverified setup slots from 24 distinct IPs. Intake must NOT
+    // pause (WAVEAHAND cookies keep flowing, excess M1 is dropped cleanly),
+    // and once entries pass the 1 s stale age, global oldest-first eviction
+    // admits a legitimate caller from a 25th IP and accepts it.
+    {
+        InMemoryPeerAuthListener harness(6000, 2, true, nullptr, nullptr, 64);
+        const auto record =
+            compat::SocketRegistry::instance().find(harness.listener);
+        REQUIRE(record != nullptr);
+        std::shared_ptr<compat::ListenerRuntime> runtime;
+        {
+            std::lock_guard lock(record->mutex);
+            runtime = record->listener_runtime;
+        }
+        REQUIRE(runtime != nullptr);
+
+        std::uint32_t sid = 72'000U;
+        const auto fill_start = Clock::now();
+        for (std::uint8_t ip = 1; ip <= 24; ++ip) {
+            for (std::uint16_t slot = 0; slot < 2; ++slot) {
+                start_silent_m1(
+                    harness, ipv4_endpoint(2, ip, 42'000U + slot), sid++, true);
+            }
+        }
+        REQUIRE_EQ(
+            compat::ListenerRuntimeTestAccess::active_setup_count(*runtime),
+            48U);
+        REQUIRE_EQ(
+            compat::ListenerRuntimeTestAccess::accept_reserved(*runtime), 0U);
+        REQUIRE(!compat::ListenerRuntimeTestAccess::admission_paused(*runtime));
+
+        // 49th fresh M1 at the unverified cap must be dropped without pausing
+        // handshake intake (so a subsequent WAVEAHAND still gets a cookie).
+        const IpEndpoint excess_peer = ipv4_endpoint(2, 25, 42'100U);
+        start_silent_m1(harness, excess_peer, sid++, false);
+        REQUIRE(!compat::ListenerRuntimeTestAccess::admission_paused(*runtime));
+        {
+            auto probe_opts = peer_handshake_options(true);
+            auto probe_cfg = peer_handshake_configuration(true, probe_opts);
+            probe_cfg.local_socket_id = sid++;
+            PeerHandshake probe(probe_cfg, probe_opts);
+            const auto t0 = Clock::now();
+            const auto init = probe.start(t0, t0 + 5s);
+            REQUIRE_EQ(init.size, 1U);
+            const IpEndpoint probe_peer = ipv4_endpoint(2, 26, 42'101U);
+            std::size_t cursor = harness.wire.packet_count();
+            harness.inject(init.outgoing[0].view(), probe_peer);
+            std::vector<std::byte> cookie_resp;
+            REQUIRE(harness.wire.wait_for_peer(
+                probe_peer, cursor, cookie_resp, 1500ms));
+        }
+
+        // Wait past the 1 s stale eviction age so the oldest unverified entry
+        // is globally evictable, then verify a 25th legitimate caller succeeds.
+        std::this_thread::sleep_until(fill_start + 1'150ms);
+        const SRTSOCKET accepted =
+            complete_caller(harness, ipv4_endpoint(2, 99, 42'200U), sid++);
+        REQUIRE(accepted != SRT_INVALID_SOCK);
+    }
+}
+
+TEST(peer_auth_setup_actor_stop_from_saturated_worker_pool_does_not_deadlock)
+{
+    using Clock = std::chrono::steady_clock;
+    using namespace std::chrono_literals;
+
+    const auto scheduler = std::make_shared<compat::RuntimeScheduler>(
+        compat::RuntimeScheduler::Configuration {
+            .shard_count = 1,
+            .queue_capacity_per_shard = 64,
+            .timer_capacity_per_shard = 32,
+        });
+    REQUIRE(scheduler->start());
+    const auto executor = compat::acquire_runtime_work_executor();
+    REQUIRE(executor != nullptr);
+    const std::size_t worker_count = executor->snapshot().worker_count;
+    REQUIRE(worker_count >= 1U);
+
+    // Create one PEERAUTH setup actor per RuntimeWorkExecutor worker so every
+    // pool thread simultaneously invokes actor->stop() while the pool has zero
+    // free workers to execute a queued close task.
+    std::vector<std::shared_ptr<compat::ListenerConnectionSetupActor>> actors;
+    actors.reserve(worker_count);
+    for (std::size_t i = 0; i < worker_count; ++i) {
+        auto opts = peer_handshake_options(false);
+        auto cfg = peer_handshake_configuration(false, opts);
+        cfg.local_socket_id = static_cast<std::uint32_t>(81'000U + i);
+        auto peer_auth = std::make_shared<compat::PeerAuthenticationHandshake>(
+            cfg, opts, default_crypto_provider(), Clock::now());
+
+        compat::ListenerConnectionSetupSteps::Configuration setup_cfg {};
+        setup_cfg.hsv5 = cfg;
+        setup_cfg.hsv5.require_session_authentication = false;
+        setup_cfg.peer_authentication = peer_auth;
+
+        compat::ListenerHandshakeAdmission admission {};
+        admission.protocol = compat::ListenerHandshakeProtocol::hsv5;
+        admission.validated_cookie =
+            0x5152'5354U + static_cast<std::uint32_t>(i);
+        admission.initial.peer =
+            IpEndpoint::loopback(static_cast<std::uint16_t>(45'000U + i));
+        admission.conclusion.peer = admission.initial.peer;
+
+        auto actor = std::make_shared<compat::ListenerConnectionSetupActor>(
+            scheduler, 0U, std::make_shared<compat::DatagramInbox>(4),
+            admission, setup_cfg, 1U);
+        REQUIRE_EQ(actor->start(Clock::now() + 5s),
+            compat::ListenerConnectionSetupDispatchStatus::completed);
+        actors.push_back(std::move(actor));
+    }
+
+    // Let initial setup tasks run so actors are active and idle on the pool.
+    std::this_thread::sleep_for(30ms);
+
+    struct BarrierContext {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::size_t expected = 0;
+        std::size_t arrived = 0;
+        std::size_t completed = 0;
+        std::vector<std::shared_ptr<compat::ListenerConnectionSetupActor>>
+            actors;
+        std::atomic<std::size_t> next_index {0};
+    };
+    auto barrier = std::make_shared<BarrierContext>();
+    barrier->expected = worker_count;
+    barrier->actors = actors;
+
+    const auto worker_task = +[](void* raw) noexcept {
+        auto* ctx = static_cast<BarrierContext*>(raw);
+        const std::size_t index =
+            ctx->next_index.fetch_add(1U, std::memory_order_relaxed);
+        {
+            std::unique_lock lock(ctx->mutex);
+            ++ctx->arrived;
+            if (ctx->arrived == ctx->expected) {
+                ctx->cv.notify_all();
+            } else {
+                ctx->cv.wait_for(lock, 2s, [&] {
+                    return ctx->arrived >= ctx->expected;
+                });
+            }
+        }
+        if (index < ctx->actors.size()) {
+            ctx->actors[index]->stop();
+        }
+        {
+            std::lock_guard lock(ctx->mutex);
+            ++ctx->completed;
+            ctx->cv.notify_all();
+        }
+    };
+
+    for (std::size_t i = 0; i < worker_count; ++i) {
+        REQUIRE_EQ(
+            executor->submit({.function = worker_task, .context = barrier}),
+            compat::RuntimeWorkExecutor::SubmitStatus::accepted);
+    }
+
+    {
+        std::unique_lock lock(barrier->mutex);
+        const bool finished = barrier->cv.wait_for(lock, 3s, [&] {
+            return barrier->completed == worker_count;
+        });
+        REQUIRE(finished);
+    }
+    for (const auto& actor : actors) {
+        REQUIRE(actor->snapshot().terminal);
+    }
+    scheduler->stop();
 }
 
 TEST(peer_auth_in_memory_listener_unauthenticated_amplification_cap)

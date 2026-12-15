@@ -103,6 +103,17 @@ ListenerAcceptQueue::Reservation ListenerAcceptQueue::reserve() noexcept
     return reservation;
 }
 
+ListenerAcceptQueue::Reservation ListenerAcceptQueue::unreserved() noexcept
+{
+    return Reservation {state_};
+}
+
+bool ListenerAcceptQueue::is_closed() const noexcept
+{
+    std::lock_guard lock(state_->mutex);
+    return state_->closed;
+}
+
 ListenerAcceptPublishStatus ListenerAcceptQueue::publish(
     Reservation&& reservation, ListenerAcceptedConnection connection,
     std::atomic_size_t* observed_size) noexcept
