@@ -2498,6 +2498,10 @@ ConnectionRuntime::ConnectionRuntime(Configuration configuration)
         backup_member_id_ = configuration.group_member_id;
         backup_member_generation_ = configuration.group_member_generation;
         session_.enable_group_ack_tracking();
+        if (configuration.group != nullptr
+            && configuration.group->type == SRT_GTYPE_BACKUP) {
+            session_.enable_local_receive_drop_ack_hold();
+        }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         group_bound_caller_ = configuration.group_bound_caller;
         prepared_group_member_ = std::move(configuration.prepared_group_member);

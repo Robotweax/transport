@@ -1407,6 +1407,44 @@ TEST(m2_gate1_coalesced_intervals_and_256_overflow_fail_closed)
     session.prune_group_ack_tracking_before(20'000U);
     REQUIRE(session.sender_dropped_ranges().empty());
     REQUIRE(session.ack_interval_overflow());
+
+    // CoalescedPositionIntervals::erase: split, left/right trim, multi-remove,
+    // and fail-closed refusal when splitting at max_intervals capacity.
+    CoalescedPositionIntervals iv;
+    REQUIRE(iv.insert(10U, 20U));
+    REQUIRE(iv.insert(25U, 30U));
+    REQUIRE(iv.insert(32U, 40U));
+    REQUIRE(iv.erase(12U, 15U)); // split [10,20) -> [10,12), [15,20)
+    REQUIRE_EQ(iv.size(), 4U);
+    REQUIRE_EQ(iv.entries()[0].start, 10U);
+    REQUIRE_EQ(iv.entries()[0].end, 12U);
+    REQUIRE_EQ(iv.entries()[1].start, 15U);
+    REQUIRE_EQ(iv.entries()[1].end, 20U);
+    REQUIRE(iv.erase(
+        18U, 35U)); // right-trim [15,20), remove [25,30), left-trim [32,40)
+    REQUIRE_EQ(iv.size(), 3U);
+    REQUIRE_EQ(iv.entries()[1].start, 15U);
+    REQUIRE_EQ(iv.entries()[1].end, 18U);
+    REQUIRE_EQ(iv.entries()[2].start, 35U);
+    REQUIRE_EQ(iv.entries()[2].end, 40U);
+
+    // Fill to max_intervals; splitting an interval must fail without mutating.
+    iv.clear();
+    for (std::uint64_t i = 0U; i < CoalescedPositionIntervals::max_intervals;
+        ++i) {
+        REQUIRE(iv.insert(i * 10U, i * 10U + 6U));
+    }
+    REQUIRE_EQ(iv.size(), CoalescedPositionIntervals::max_intervals);
+    REQUIRE(!iv.erase(2U, 4U)); // split would require 257 intervals
+    REQUIRE_EQ(iv.size(), CoalescedPositionIntervals::max_intervals);
+    REQUIRE_EQ(iv.entries()[0].start, 0U);
+    REQUIRE_EQ(iv.entries()[0].end, 6U);
+    // Trimming or full removal at max_intervals still succeeds.
+    REQUIRE(iv.erase(0U, 2U));
+    REQUIRE_EQ(iv.entries()[0].start, 2U);
+    REQUIRE_EQ(iv.entries()[0].end, 6U);
+    REQUIRE(iv.erase(2U, 6U));
+    REQUIRE_EQ(iv.size(), CoalescedPositionIntervals::max_intervals - 1U);
 }
 
 TEST(m2_gate1_acknowledge_group_floor_a1_a2_a3_b1_b2_and_rollover)
@@ -1570,7 +1608,9 @@ TEST(m2_gate1_acknowledge_group_floor_a1_a2_a3_b1_b2_and_rollover)
                 Error::none);
         }
         // None of 200..203 were submitted on UDP locally, yet sibling
-        // delivered 200..201 -> A2 retires [200, 202) cleanly and charges 2 once.
+        // delivered 200..201 -> A2 retires [200, 202), charges 2 once, and
+        // records [0, 2) as commit-discarded rather than clean delivery on
+        // this member (P3-C2).
         Acknowledgement a2 {};
         a2.kind = AcknowledgementKind::full;
         a2.acknowledgement_number = 20U;
@@ -1588,8 +1628,11 @@ TEST(m2_gate1_acknowledge_group_floor_a1_a2_a3_b1_b2_and_rollover)
         REQUIRE_EQ(
             session.send_buffer().first_sequence(), SequenceNumber {202U});
         REQUIRE_EQ(crypto->packets_on_active_key(), 2U);
-        REQUIRE_EQ(session.clean_ack_ranges().size(), 1U);
-        REQUIRE_EQ(session.clean_ack_ranges().entries()[0].end, 2U);
+        REQUIRE(session.clean_ack_ranges().empty());
+        REQUIRE_EQ(session.sender_dropped_ranges().size(), 1U);
+        REQUIRE_EQ(session.sender_dropped_ranges().entries()[0].start, 0U);
+        REQUIRE_EQ(session.sender_dropped_ranges().entries()[0].end, 2U);
+        REQUIRE_EQ(session.authenticated_peer_ack_watermark(), 2U);
     }
 
     // 3. Sub-case A3 across 31-bit sequence rollover (0x7FFFFFF0 -> 0x00000020)
@@ -4217,9 +4260,13 @@ TEST(
             REQUIRE_EQ(s.sender_dropped_ranges().entries()[0].end, 10U);
         }
 
-        // A.3: Sub-case A3 with queued [100, 103) and floor 110 -> only sent
-        // [0, 3) is clean; unsent [3, 10) is recorded dropped.
-        {
+        // A.3: Sub-case A3 (uncommitted commit ACK) vs B2-sibling-ahead
+        // (post-commit) with queued [100, 103) and floor 110.
+        // - Uncommitted commit ACK (P3-C2): [0, 10) is recorded dropped; zero
+        //   clean credit because commit ACK may discard lost pre-ACK DATA.
+        // - Post-commit sibling-ahead jump: queued [0, 3) is clean; unsent
+        //   [3, 10) is recorded dropped.
+        for (const bool committed : {false, true}) {
             ReliabilitySession s {cfg};
             s.enable_group_ack_tracking();
             const std::array<std::byte, 8> payload {};
@@ -4236,16 +4283,23 @@ TEST(
                 .acknowledgement = ack,
                 .group_next_sequence = SequenceNumber {110U},
                 .now_microseconds = 1'000U,
-                .caller_committed = false,
+                .caller_committed = committed,
             });
             REQUIRE(r);
-            REQUIRE(r.committed_now);
-            REQUIRE_EQ(s.clean_ack_ranges().size(), 1U);
-            REQUIRE_EQ(s.clean_ack_ranges().entries()[0].start, 0U);
-            REQUIRE_EQ(s.clean_ack_ranges().entries()[0].end, 3U);
-            REQUIRE_EQ(s.sender_dropped_ranges().size(), 1U);
-            REQUIRE_EQ(s.sender_dropped_ranges().entries()[0].start, 3U);
-            REQUIRE_EQ(s.sender_dropped_ranges().entries()[0].end, 10U);
+            REQUIRE_EQ(r.committed_now, !committed);
+            if (!committed) {
+                REQUIRE(s.clean_ack_ranges().empty());
+                REQUIRE_EQ(s.sender_dropped_ranges().size(), 1U);
+                REQUIRE_EQ(s.sender_dropped_ranges().entries()[0].start, 0U);
+                REQUIRE_EQ(s.sender_dropped_ranges().entries()[0].end, 10U);
+            } else {
+                REQUIRE_EQ(s.clean_ack_ranges().size(), 1U);
+                REQUIRE_EQ(s.clean_ack_ranges().entries()[0].start, 0U);
+                REQUIRE_EQ(s.clean_ack_ranges().entries()[0].end, 3U);
+                REQUIRE_EQ(s.sender_dropped_ranges().size(), 1U);
+                REQUIRE_EQ(s.sender_dropped_ranges().entries()[0].start, 3U);
+                REQUIRE_EQ(s.sender_dropped_ranges().entries()[0].end, 10U);
+            }
         }
     }
 
@@ -4499,5 +4553,571 @@ TEST(
         REQUIRE_EQ(srt_close(a_rx_sock), 0);
         REQUIRE_EQ(srt_close(p_rx_sock), 0);
         REQUIRE_EQ(srt_close(rx_group), 0);
+    }
+}
+
+TEST(
+    m2_gate1_p3_c1_receiver_tlpktdrop_below_skip_barrier_never_credits_clean_ack)
+{
+    // Stage B Phase 2 remediation candidate P3-C1:
+    // On a GROUP_BOUND Backup probe with TSBPD + TLPKTDROP enabled, the
+    // receiver's own too-late drop (service_receiver_tlpktdrop_locked after
+    // the skip-barrier clamp in receive_snapshot) may drop an unreceived gap
+    // below the barrier. That local drop MUST NOT cause the receiver to emit a
+    // Full ACK that credits undelivered packets as clean or flips
+    // zero_loss_failover_covered back to 1.
+    GroupBoundBackupFixture sender {100U, 60, 10U, false};
+    auto& active = sender.attach_member(100U, 10, true, 60);
+    sender.send_one(); // active (weight 10) establishes send authority at 100
+    auto& probe = sender.attach_member(100U, 20, true, 60);
+
+    // Send 101..109 cleanly (100..109 total) and confirm on both paths.
+    for (int i = 1; i < 10; ++i) {
+        sender.send_one();
+    }
+
+    const SRTSOCKET rx_group = srt_create_group(SRT_GTYPE_BACKUP);
+    REQUIRE(rx_group != SRT_INVALID_SOCK);
+    const auto rx_record = GroupRegistry::instance().find(rx_group);
+    REQUIRE(rx_record != nullptr);
+    {
+        std::lock_guard lock(rx_record->mutex);
+        rx_record->group_bound_peer_auth = true;
+        rx_record->initial_sequence = 100U;
+        rx_record->next_receive_sequence = 100U;
+        rx_record->receive_sequence_initialized = true;
+    }
+
+    struct AckCapture {
+        std::mutex mutex;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> full_acks;
+    } ack_capture;
+    const auto capture_datagram =
+        +[](std::span<const std::byte> bytes, IpEndpoint,
+             void* opaque) noexcept -> robotweax::srt::UdpIoResult {
+        auto* cap = static_cast<AckCapture*>(opaque);
+        const auto parsed = robotweax::srt::decode_packet(bytes);
+        if (parsed && parsed.packet.kind == PacketKind::control
+            && parsed.packet.control.type == ControlType::acknowledgement) {
+            const auto decoded =
+                robotweax::srt::decode_acknowledgement(parsed.packet);
+            if (decoded
+                && decoded.acknowledgement.kind == AcknowledgementKind::full) {
+                std::lock_guard lock(cap->mutex);
+                cap->full_acks.emplace_back(
+                    parsed.packet.control.destination_socket_id,
+                    decoded.acknowledgement.next_sequence.value());
+            }
+        }
+        return {.bytes_transferred = bytes.size()};
+    };
+
+    std::atomic<std::uint64_t> rx_clock {10'000U};
+    auto rx_channel = std::make_shared<DatagramChannel>();
+    rx_channel->set_send_hook_for_testing(capture_datagram, &ack_capture);
+
+    auto attach_rx = [&](std::uint32_t local_id, std::uint32_t peer_id)
+        -> std::pair<SRTSOCKET, std::shared_ptr<ConnectionRuntime>> {
+        const SRTSOCKET sock = srt_create_socket();
+        REQUIRE(sock != SRT_INVALID_SOCK);
+        SocketOptions opts;
+        REQUIRE_EQ(opts.set(SocketOption::tsbpd_mode, 1), Error::none);
+        REQUIRE_EQ(
+            opts.set(SocketOption::too_late_packet_drop, 1), Error::none);
+        const IpEndpoint peer = IpEndpoint::loopback(9'201);
+        auto rt = std::make_shared<ConnectionRuntime>(
+            ConnectionRuntime::Configuration {
+                .channel = rx_channel,
+                .group = rx_record,
+                .peer = peer,
+                .local_socket_id = local_id,
+                .peer_socket_id = peer_id,
+                .initial_sequence = SequenceNumber {1U},
+                .peer_initial_sequence = SequenceNumber {100U},
+                .has_distinct_peer_initial_sequence = true,
+                .options = opts,
+                .negotiated_options =
+                    {
+                        .receive_tsbpd = true,
+                        .too_late_packet_drop = true,
+                        .receive_delay_milliseconds = 0U,
+                        .peer_receive_delay_milliseconds = 0U,
+                    },
+                .origin = ConnectionRuntime::Clock::now(),
+                .handshake_arrival_microseconds = 0U,
+                .now_function = GroupBoundBackupFixture::read_atomic_clock,
+                .now_context = &rx_clock,
+                .group_bound_peer_auth = true,
+                .group_bound_caller = false,
+            });
+        sockaddr_storage peer_storage {};
+        auto& peer4 = reinterpret_cast<sockaddr_in&>(peer_storage);
+        peer4.sin_family = AF_INET;
+        peer4.sin_port = htons(peer.port);
+        peer4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        std::uint64_t ggen = 0;
+        std::uint64_t mgen = 0;
+        REQUIRE(GroupRegistry::instance().add_member(
+            rx_group, sock, peer_storage, 10, local_id, ggen, mgen));
+        const auto sr = SocketRegistry::instance().find(sock);
+        REQUIRE(sr != nullptr);
+        {
+            std::lock_guard lock(sr->mutex);
+            sr->state = SRTS_CONNECTED;
+            sr->runtime = rt;
+            sr->group_id = rx_group;
+            sr->group_generation = ggen;
+            sr->member_generation = mgen;
+            sr->group_type = SRT_GTYPE_BACKUP;
+        }
+        GroupRegistry::instance().update_member(
+            rx_group, ggen, sock, mgen, SRTS_CONNECTED, SRT_SUCCESS);
+        GroupRegistry::instance().mark_opened(rx_group, ggen);
+        return {sock, std::move(rt)};
+    };
+
+    auto [a_rx_sock, a_rx] = attach_rx(801U, 1801U);
+    auto [p_rx_sock, p_rx] = attach_rx(802U, 1802U);
+
+    auto deliver_data = [&](const std::shared_ptr<ConnectionRuntime>& rt,
+                            std::uint32_t seq, std::uint32_t ts_us) {
+        const char text[] = "payload";
+        PacketView pkt {};
+        pkt.kind = PacketKind::data;
+        pkt.data.sequence = SequenceNumber {seq};
+        pkt.data.message_number = seq - 99U;
+        pkt.data.boundary = MessageBoundary::solo;
+        pkt.data.in_order = true;
+        pkt.data.timestamp = PacketTimestamp {ts_us};
+        pkt.payload = std::as_bytes(std::span {text, 7U});
+        rt->process_packet(pkt, IpEndpoint::loopback(9'201));
+    };
+
+    std::array<char, SRT_LIVE_DEF_PLSIZE> recv_buf {};
+    for (std::uint32_t seq = 100U; seq < 110U; ++seq) {
+        deliver_data(a_rx, seq, 1'000U + seq);
+        deliver_data(p_rx, seq, 1'000U + seq);
+        SRT_MSGCTRL ctrl = srt_msgctrl_default;
+        REQUIRE_EQ(srt_recvmsg2(rx_group, recv_buf.data(),
+                       static_cast<int>(recv_buf.size()), &ctrl),
+            7);
+        REQUIRE_EQ(ctrl.pktseq, static_cast<std::int32_t>(seq));
+    }
+    sender.ack(active, 110U);
+    sender.ack(probe, 110U);
+    recheck_backup(sender.record);
+    {
+        std::lock_guard lock(sender.record->mutex);
+        REQUIRE_EQ(sender.record->replay_confirmed_position, 10U);
+        REQUIRE_EQ(sender.record->probe_send_member, probe.socket);
+        sender.record->probe_send_start_sequence = 110U;
+        sender.record->probe_send_start_position = 10U;
+        sender.record->probe_clean_ack_observed = false;
+    }
+
+    // Send 15 more messages (110..124) into a 10-packet replay ring so
+    // [110, 115) is evicted (RING_EVICTION -> zero_loss_failover_covered == 0).
+    for (int i = 0; i < 15; ++i) {
+        sender.send_one();
+    }
+    const auto query_status = [&]() {
+        ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1 status {};
+        int sz = static_cast<int>(sizeof(status));
+        REQUIRE_EQ(srt_getsockflag(sender.group,
+                       SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS, &status, &sz),
+            0);
+        return status;
+    };
+    {
+        const auto st = query_status();
+        REQUIRE_EQ(st.zero_loss_failover_covered, 0U);
+        REQUIRE_EQ(st.last_discard_reason,
+            ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION);
+        REQUIRE_EQ(st.replay_abandoned_position, 15U);
+    }
+
+    // Active TTL-drops [110, 115); probe has NOT dropped [110, 115) on sender
+    // (they are lost on the probe wire).
+    M2Gate1RuntimeTestAccess::submit_group_data(
+        *active.runtime, SequenceNumber {115U});
+    M2Gate1RuntimeTestAccess::expire_submitted_prefix(
+        *active.runtime, 2'000U, 500U);
+
+    // A_rx receives DROPREQ [110, 114] + DATA 115; group skips [110, 115) and
+    // delivers 115, setting group->last_receive_skip_end = 115.
+    std::array<std::byte, 8> drop_payload {};
+    const auto enc_drop = robotweax::srt::encode_drop_request_payload(
+        {.message_number = 0U,
+            .sequences = {.first = SequenceNumber {110U},
+                .last = SequenceNumber {114U}}},
+        drop_payload);
+    REQUIRE(enc_drop);
+    PacketView drop_pkt {};
+    drop_pkt.kind = PacketKind::control;
+    drop_pkt.control.type = ControlType::drop_request;
+    drop_pkt.payload = std::span {drop_payload}.first(enc_drop.bytes_written);
+    a_rx->process_packet(drop_pkt, IpEndpoint::loopback(9'201));
+    deliver_data(a_rx, 115U, 1'115U);
+
+    rx_clock.store(20'000U, std::memory_order_release);
+    SRT_MSGCTRL ctrl115 = srt_msgctrl_default;
+    REQUIRE_EQ(srt_recvmsg2(rx_group, recv_buf.data(),
+                   static_cast<int>(recv_buf.size()), &ctrl115),
+        7);
+    REQUIRE_EQ(ctrl115.pktseq, 115);
+
+    {
+        std::lock_guard lock(ack_capture.mutex);
+        ack_capture.full_acks.clear();
+    }
+
+    // Now DATA 115 arrives on P_rx (TSBPD + TLPKTDROP ON) while [110, 115) was
+    // lost on P's wire, and receive_snapshot() runs service_receiver_tlpktdrop_locked
+    // after the skip-barrier clamp.
+    deliver_data(p_rx, 115U, 1'115U);
+    (void)robotweax::srt::compat::group_receive_readiness(rx_record);
+    (void)robotweax::srt::compat::group_poll_readiness(rx_record);
+
+    // P_rx MUST NOT advertise an ACK past 110 after a receiver-autonomous
+    // too-late drop of [110, 114] (neither in receive_ack_sequence nor on wire).
+    const SequenceNumber p_rx_ack =
+        M2Gate1RuntimeTestAccess::receive_ack_sequence(*p_rx);
+    REQUIRE_EQ(p_rx_ack, SequenceNumber {110U});
+    {
+        std::lock_guard lock(ack_capture.mutex);
+        for (const auto& [dst_id, ack_seq] : ack_capture.full_acks) {
+            if (dst_id == 1802U) {
+                REQUIRE_EQ(ack_seq, 110U);
+            }
+        }
+    }
+
+    // Feed P_rx's real ACK floor back to sender probe (active's 116 stays
+    // withheld until probe also covers [110, 116) or drops [110, 115)).
+    sender.clock_us.fetch_add(100'000U, std::memory_order_acq_rel);
+    sender.ack(active, 116U);
+    sender.ack(probe, p_rx_ack.value());
+    recheck_backup(sender.record);
+    {
+        const auto probe_tracking = probe.runtime->group_ack_tracking();
+        REQUIRE(!probe_tracking.clean_ack_ranges.contains(10U));
+        REQUIRE(!probe_tracking.clean_ack_ranges.contains(14U));
+        REQUIRE(!probe_tracking.clean_ack_ranges.contains(15U));
+        std::lock_guard lock(sender.record->mutex);
+        REQUIRE_EQ(sender.record->active_send_member, active.socket);
+        REQUIRE_EQ(sender.record->probe_send_member, probe.socket);
+        REQUIRE(!sender.record->probe_clean_ack_observed);
+        REQUIRE_EQ(sender.record->replay_confirmed_position, 10U);
+    }
+    REQUIRE_EQ(query_status().zero_loss_failover_covered, 0U);
+
+    // Positive control: once sender probe itself drops [110, 115) and delivers
+    // DROPREQ [110, 114] to P_rx, P_rx releases the local-drop ACK hold and
+    // advertises 116. Feeding 116 to sender probe credits ONLY [15, 16)
+    // (packet 115) — NEVER [10, 15).
+    M2Gate1RuntimeTestAccess::submit_group_data(
+        *probe.runtime, SequenceNumber {115U});
+    M2Gate1RuntimeTestAccess::expire_submitted_prefix(
+        *probe.runtime, 2'000U, 500U);
+    p_rx->process_packet(drop_pkt, IpEndpoint::loopback(9'201));
+    const SequenceNumber p_rx_ack_after_dropreq =
+        M2Gate1RuntimeTestAccess::receive_ack_sequence(*p_rx);
+    REQUIRE_EQ(p_rx_ack_after_dropreq, SequenceNumber {116U});
+    sender.ack(probe, p_rx_ack_after_dropreq.value());
+    {
+        const auto probe_tracking = probe.runtime->group_ack_tracking();
+        for (std::uint64_t pos = 10U; pos < 15U; ++pos) {
+            REQUIRE(!probe_tracking.clean_ack_ranges.contains(pos));
+        }
+        REQUIRE(probe_tracking.clean_ack_ranges.contains(15U));
+    }
+
+    REQUIRE_EQ(srt_close(a_rx_sock), 0);
+    REQUIRE_EQ(srt_close(p_rx_sock), 0);
+    REQUIRE_EQ(srt_close(rx_group), 0);
+
+    // Part B (Non-evicted ring): verify [10, 15) stays in probe's
+    // sender_dropped_ranges (never clean) and replay_confirmed_position stays
+    // at 10 even after probe drops [110, 115) and P_rx releases its ACK to 116.
+    {
+        GroupBoundBackupFixture s2 {100U, 60, 64U, false};
+        auto& a2 = s2.attach_member(100U, 10, true, 60);
+        s2.send_one();
+        auto& p2 = s2.attach_member(100U, 20, true, 60);
+        for (int i = 1; i < 10; ++i) {
+            s2.send_one();
+        }
+        s2.ack(a2, 110U);
+        s2.ack(p2, 110U);
+        recheck_backup(s2.record);
+        for (int i = 0; i < 6; ++i) {
+            s2.send_one();
+        }
+        M2Gate1RuntimeTestAccess::submit_group_data(
+            *a2.runtime, SequenceNumber {115U});
+        M2Gate1RuntimeTestAccess::expire_submitted_prefix(
+            *a2.runtime, 2'000U, 500U);
+        M2Gate1RuntimeTestAccess::submit_group_data(
+            *p2.runtime, SequenceNumber {115U});
+        M2Gate1RuntimeTestAccess::expire_submitted_prefix(
+            *p2.runtime, 2'000U, 500U);
+        s2.ack(a2, 116U);
+        s2.ack(p2, 116U);
+        recheck_backup(s2.record);
+        const auto pt = p2.runtime->group_ack_tracking();
+        for (std::uint64_t pos = 10U; pos < 15U; ++pos) {
+            REQUIRE(!pt.clean_ack_ranges.contains(pos));
+            REQUIRE(pt.sender_dropped_ranges.contains(pos));
+        }
+        REQUIRE(pt.clean_ack_ranges.contains(15U));
+        std::lock_guard lock(s2.record->mutex);
+        REQUIRE_EQ(s2.record->replay_confirmed_position, 10U);
+        REQUIRE_EQ(s2.record->replay_first_sequence, std::optional {110U});
+    }
+}
+
+TEST(m2_gate1_p3_c2_commit_ack_over_lost_pre_ack_data_never_credits_clean_ack)
+{
+    // Stage B Phase 2 remediation candidate P3-C2:
+    // When pre-ACK DATA below committed_floor is lost on a joining member's
+    // wire and the listener's make_group_commit_acknowledgement(committed_floor)
+    // discards to committed_floor and emits the commit Full ACK, the sender
+    // MUST NOT credit [0, committed_floor) as clean ACK delivery.
+    {
+        // Part A: 64-packet ring (no eviction). Active TTL-drops [100, 105);
+        // uncommitted joiner loses pre-ACK DATA [100, 105) on its wire and
+        // receives the listener's commit Full ACK(105). Without the fix,
+        // joiner credits [0, 5) as clean and advances replay_confirmed_position
+        // over undelivered [100, 105).
+        GroupBoundBackupFixture sender {100U, 60, 64U, false};
+        auto& active = sender.attach_member(100U, 10, true, 60);
+        sender.send_one(); // active (weight 10) takes authority at 100
+        auto& joiner = sender.attach_member(100U, 20, false, 60);
+        for (int i = 1; i < 10; ++i) {
+            sender.send_one();
+        }
+        M2Gate1RuntimeTestAccess::submit_group_data(
+            *active.runtime, SequenceNumber {105U});
+        M2Gate1RuntimeTestAccess::expire_submitted_prefix(
+            *active.runtime, 2'000U, 500U);
+        sender.ack(active, 105U);
+        recheck_backup(sender.record);
+        {
+            std::lock_guard lock(sender.record->mutex);
+            REQUIRE_EQ(sender.record->replay_confirmed_position, 0U);
+            REQUIRE_EQ(sender.record->replay_abandoned_position, 0U);
+            REQUIRE_EQ(sender.record->probe_send_member, joiner.socket);
+            REQUIRE(!sender.record->probe_clean_ack_observed);
+        }
+        REQUIRE(!joiner.runtime->caller_committed());
+        REQUIRE_EQ(joiner.runtime->sender_buffer_status().packets, 10U);
+
+        // Listener-side GROUP_BOUND Backup runtime commits joiner at
+        // committed_floor = 105 without ever receiving [100, 105).
+        const SRTSOCKET rx_group = srt_create_group(SRT_GTYPE_BACKUP);
+        REQUIRE(rx_group != SRT_INVALID_SOCK);
+        const auto rx_record = GroupRegistry::instance().find(rx_group);
+        REQUIRE(rx_record != nullptr);
+        {
+            std::lock_guard lock(rx_record->mutex);
+            rx_record->group_bound_peer_auth = true;
+            rx_record->initial_sequence = 100U;
+            rx_record->next_receive_sequence = 105U;
+            rx_record->receive_sequence_initialized = true;
+        }
+        std::atomic<std::uint64_t> rx_clock {10'000U};
+        std::uint32_t captured_commit_ack_seq = 0U;
+        auto rx_channel = std::make_shared<DatagramChannel>();
+        const auto capture_commit_ack =
+            +[](std::span<const std::byte> bytes, IpEndpoint,
+                 void* opaque) noexcept -> robotweax::srt::UdpIoResult {
+            const auto parsed = robotweax::srt::decode_packet(bytes);
+            if (parsed && parsed.packet.kind == PacketKind::control
+                && parsed.packet.control.type == ControlType::acknowledgement) {
+                const auto decoded =
+                    robotweax::srt::decode_acknowledgement(parsed.packet);
+                if (decoded
+                    && decoded.acknowledgement.kind
+                        == AcknowledgementKind::full) {
+                    *static_cast<std::uint32_t*>(opaque) =
+                        decoded.acknowledgement.next_sequence.value();
+                }
+            }
+            return {.bytes_transferred = bytes.size()};
+        };
+        rx_channel->set_send_hook_for_testing(
+            capture_commit_ack, &captured_commit_ack_seq);
+
+        SocketOptions rx_opts;
+        REQUIRE_EQ(rx_opts.set(SocketOption::tsbpd_mode, 1), Error::none);
+        auto joiner_rx = std::make_shared<ConnectionRuntime>(
+            ConnectionRuntime::Configuration {
+                .channel = rx_channel,
+                .group = rx_record,
+                .peer = IpEndpoint::loopback(9'202),
+                .local_socket_id = 803U,
+                .peer_socket_id = 1803U,
+                .initial_sequence = SequenceNumber {1U},
+                .peer_initial_sequence = SequenceNumber {100U},
+                .has_distinct_peer_initial_sequence = true,
+                .options = rx_opts,
+                .negotiated_options =
+                    {
+                        .receive_tsbpd = true,
+                        .too_late_packet_drop = true,
+                    },
+                .origin = ConnectionRuntime::Clock::now(),
+                .handshake_arrival_microseconds = 0U,
+                .now_function = GroupBoundBackupFixture::read_atomic_clock,
+                .now_context = &rx_clock,
+                .group_bound_peer_auth = true,
+                .group_bound_caller = false,
+            });
+        joiner_rx->notify_group_bound_committed(SequenceNumber {105U});
+        REQUIRE_EQ(captured_commit_ack_seq, 105U);
+        REQUIRE_EQ(M2Gate1RuntimeTestAccess::receive_ack_sequence(*joiner_rx),
+            SequenceNumber {105U});
+
+        // Feed the listener's real commit Full ACK(105) back to sender joiner.
+        sender.clock_us.fetch_add(100'000U, std::memory_order_acq_rel);
+        sender.ack(joiner, captured_commit_ack_seq);
+        REQUIRE(joiner.runtime->caller_committed());
+
+        // Commit ACK over lost pre-ACK DATA [100, 105) MUST NOT be credited
+        // as clean delivery, MUST NOT qualify/promote joiner, and MUST NOT
+        // advance replay_confirmed_position over undelivered [100, 105).
+        const auto tracking = joiner.runtime->group_ack_tracking();
+        REQUIRE(tracking.authenticated_peer_ack_known);
+        REQUIRE_EQ(tracking.authenticated_peer_ack_watermark, 5U);
+        REQUIRE(tracking.clean_ack_ranges.empty());
+        REQUIRE(tracking.sender_dropped_ranges.contains(0U));
+        REQUIRE(tracking.sender_dropped_ranges.contains(4U));
+
+        recheck_backup(sender.record);
+        {
+            std::lock_guard lock(sender.record->mutex);
+            REQUIRE_EQ(sender.record->active_send_member, active.socket);
+            REQUIRE_EQ(sender.record->probe_send_member, joiner.socket);
+            REQUIRE(!sender.record->probe_clean_ack_observed);
+            REQUIRE_EQ(sender.record->replay_confirmed_position, 0U);
+            REQUIRE_EQ(
+                sender.record->replay_first_sequence, std::optional {100U});
+        }
+        REQUIRE_EQ(srt_close(rx_group), 0);
+    }
+
+    {
+        // Part B: 10-packet ring with RING_EVICTION ([100, 105) evicted,
+        // zero_loss_failover_covered == 0). Active drops [100, 105) and gets
+        // ACK(106); uncommitted joiner loses ALL of [100, 106) and receives
+        // commit Full ACK(106). Joiner MUST NOT credit [5, 6) as clean or
+        // qualify as a probe.
+        GroupBoundBackupFixture sender {100U, 60, 10U, false};
+        auto& active = sender.attach_member(100U, 10, true, 60);
+        sender.send_one();
+        auto& joiner = sender.attach_member(100U, 20, false, 60);
+        for (int i = 1; i < 15; ++i) {
+            sender.send_one();
+        }
+        M2Gate1RuntimeTestAccess::submit_group_data(
+            *active.runtime, SequenceNumber {105U});
+        M2Gate1RuntimeTestAccess::expire_submitted_prefix(
+            *active.runtime, 2'000U, 500U);
+        sender.ack(active, 105U);
+        recheck_backup(sender.record);
+        {
+            ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1 st {};
+            int sz = static_cast<int>(sizeof(st));
+            REQUIRE_EQ(srt_getsockflag(sender.group,
+                           SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS, &st, &sz),
+                0);
+            REQUIRE_EQ(st.zero_loss_failover_covered, 0U);
+            REQUIRE_EQ(st.replay_abandoned_position, 5U);
+        }
+        sender.clock_us.fetch_add(100'000U, std::memory_order_acq_rel);
+        sender.ack(joiner, 106U);
+        REQUIRE(joiner.runtime->caller_committed());
+        const auto tracking = joiner.runtime->group_ack_tracking();
+        REQUIRE(tracking.clean_ack_ranges.empty());
+        recheck_backup(sender.record);
+        {
+            std::lock_guard lock(sender.record->mutex);
+            REQUIRE_EQ(sender.record->active_send_member, active.socket);
+            REQUIRE(!sender.record->probe_clean_ack_observed);
+        }
+        {
+            ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1 st {};
+            int sz = static_cast<int>(sizeof(st));
+            REQUIRE_EQ(srt_getsockflag(sender.group,
+                           SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS, &st, &sz),
+                0);
+            REQUIRE_EQ(st.zero_loss_failover_covered, 0U);
+        }
+    }
+
+    // Session-level check across sub-case A2 (lost pre-ACK DATA within
+    // SendBuffer) and sub-case A3 (lost pre-ACK DATA + unsent jump), followed
+    // by a genuine post-commit ACK that DOES credit post-commit delivery.
+    for (const std::uint32_t queued_count : {6U, 3U}) {
+        ReliabilitySession::Configuration cfg {};
+        cfg.local_initial_sequence = SequenceNumber {100U};
+        cfg.peer_initial_sequence = SequenceNumber {100U};
+        cfg.send_capacity_packets = 64U;
+        cfg.receive_capacity_packets = 64U;
+        ReliabilitySession session {cfg};
+        session.enable_group_ack_tracking();
+
+        const std::array<std::byte, 8> payload {};
+        for (std::uint32_t i = 0; i < queued_count; ++i) {
+            REQUIRE_EQ(session.queue_message(
+                           payload, PacketTimestamp {i + 1U}, true, 100U, 0U),
+                Error::none);
+        }
+        // Listener commits at floor 105 (sub-case A2 when queued_count==6,
+        // sub-case A3 when queued_count==3 with [100, 103) lost + [103, 105)
+        // unsent). Neither case may credit [0, 5) as clean.
+        Acknowledgement commit_ack {};
+        commit_ack.kind = AcknowledgementKind::full;
+        commit_ack.acknowledgement_number = 1U;
+        commit_ack.next_sequence = SequenceNumber {105U};
+        const auto commit_r = session.acknowledge_group_floor({
+            .acknowledgement = commit_ack,
+            .group_next_sequence = SequenceNumber {108U},
+            .now_microseconds = 1'000U,
+            .caller_committed = false,
+            .crypto = nullptr,
+        });
+        REQUIRE(commit_r);
+        REQUIRE(commit_r.committed_now);
+        REQUIRE(session.clean_ack_ranges().empty());
+        for (std::uint64_t pos = 0U; pos < 5U; ++pos) {
+            REQUIRE(session.sender_dropped_ranges().contains(pos));
+        }
+        REQUIRE_EQ(session.authenticated_peer_ack_watermark(), 5U);
+
+        // Positive post-commit control: queue/confirm 105..107 post-commit.
+        while (session.send_buffer().next_sequence().distance_from(
+                   SequenceNumber {108U})
+            < 0) {
+            REQUIRE_EQ(session.queue_message(
+                           payload, PacketTimestamp {10U}, true, 1'100U, 0U),
+                Error::none);
+        }
+        Acknowledgement post_ack {};
+        post_ack.kind = AcknowledgementKind::full;
+        post_ack.acknowledgement_number = 2U;
+        post_ack.next_sequence = SequenceNumber {108U};
+        const auto post_r = session.acknowledge_group_floor({
+            .acknowledgement = post_ack,
+            .group_next_sequence = SequenceNumber {108U},
+            .now_microseconds = 1'200U,
+            .caller_committed = true,
+            .crypto = nullptr,
+        });
+        REQUIRE(post_r);
+        REQUIRE(!post_r.committed_now);
+        REQUIRE_EQ(session.clean_ack_ranges().size(), 1U);
+        REQUIRE_EQ(session.clean_ack_ranges().entries()[0].start, 5U);
+        REQUIRE_EQ(session.clean_ack_ranges().entries()[0].end, 8U);
     }
 }

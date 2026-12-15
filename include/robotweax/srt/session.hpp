@@ -134,6 +134,53 @@ public:
         }
     }
 
+    // Remove [start, end) from the set. Returns false without modifying the
+    // set if splitting an existing interval would exceed max_intervals.
+    [[nodiscard]] bool erase(std::uint64_t start, std::uint64_t end) noexcept
+    {
+        if (start >= end || size_ == 0U) {
+            return true;
+        }
+        for (std::size_t idx = 0; idx < size_;) {
+            auto& iv = intervals_[idx];
+            if (iv.end <= start) {
+                ++idx;
+                continue;
+            }
+            if (iv.start >= end) {
+                break;
+            }
+            if (start <= iv.start && iv.end <= end) {
+                for (std::size_t k = idx + 1U; k < size_; ++k) {
+                    intervals_[k - 1U] = intervals_[k];
+                }
+                --size_;
+                continue;
+            }
+            if (iv.start < start && end < iv.end) {
+                if (size_ >= max_intervals) {
+                    return false;
+                }
+                const std::uint64_t right_end = iv.end;
+                iv.end = start;
+                for (std::size_t k = size_; k > idx + 1U; --k) {
+                    intervals_[k] = intervals_[k - 1U];
+                }
+                intervals_[idx + 1U] = {end, right_end};
+                ++size_;
+                break;
+            }
+            if (iv.start < start) {
+                iv.end = start;
+                ++idx;
+            } else {
+                iv.start = end;
+                ++idx;
+            }
+        }
+        return true;
+    }
+
     [[nodiscard]] std::uint64_t interval_end_containing(
         std::uint64_t position) const noexcept
     {
@@ -1063,6 +1110,12 @@ public:
     {
         return group_ack_tracking_enabled_;
     }
+    // Hold advertised ACKs on receiver-autonomous too-late drops (GROUP_BOUND
+    // Backup) until the sender confirms the drop via authenticated DROPREQ.
+    void enable_local_receive_drop_ack_hold() noexcept
+    {
+        hold_ack_on_local_receive_drop_ = true;
+    }
     // Member-local GROUP_BOUND Full ACK synchronization (A1-A3 / B1-B2)
     // enforcing commit-before-ACKACK and prospective crypto ceiling checks.
     [[nodiscard]] GroupFloorAckResult acknowledge_group_floor(
@@ -1227,9 +1280,22 @@ private:
         std::uint64_t now_microseconds) noexcept;
     void observe_tsbpd_drift(PacketTimestamp timestamp,
         std::uint64_t arrival_microseconds, bool advance_epoch = true) noexcept;
+    void sync_receive_floor_position() noexcept;
+    [[nodiscard]] std::uint64_t current_receive_floor_position() const noexcept;
+    void record_local_receive_drop(
+        std::uint64_t start_position, std::uint64_t end_position) noexcept;
+    void confirm_peer_receive_drop(SequenceRange range) noexcept;
 
     SendBuffer send_buffer_;
     SequenceNumber initial_send_sequence_;
+    SequenceNumber peer_initial_sequence_;
+    SequenceNumber receive_floor_sequence_;
+    std::uint64_t receive_floor_position_ = 0;
+    bool hold_ack_on_local_receive_drop_ = false;
+    bool local_receive_drop_overflow_ = false;
+    std::uint64_t local_receive_drop_overflow_pos_ = 0;
+    CoalescedPositionIntervals local_unconfirmed_receive_drops_ {};
+    CoalescedPositionIntervals peer_confirmed_receive_drops_ {};
     // ACK floor for pending drop requests, including local epoch adjustments.
     SequenceNumber peer_acknowledged_sequence_;
     std::uint64_t validated_peer_ack_position_ = 0;
