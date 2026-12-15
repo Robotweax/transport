@@ -2552,10 +2552,23 @@ public:
             // turn "no key yet" into silently garbled plaintext for the
             // multicast copy that may arrive first. Without a receive key
             // such DATA stays unacknowledged until it can be decrypted.
+            const bool local_distinct_keys =
+                (setup_.configuration.extension_parameters.flags
+                    & static_cast<std::uint32_t>(
+                        HandshakeExtensionFlag::distinct_encryption_keys))
+                != 0U;
+            const bool peer_distinct_keys = local_distinct_keys
+                && !message.has_multicast_dispatch
+                && message.has_handshake_extension
+                && (message.extension_parameters.flags
+                    & static_cast<std::uint32_t>(
+                        HandshakeExtensionFlag::distinct_encryption_keys))
+                    != 0U;
             if (!key_length_matches || !has_response
                 || setup_.crypto->acknowledge_key_material(
                        message.key_material.view(),
-                       !message.has_multicast_dispatch)
+                       !message.has_multicast_dispatch,
+                       peer_distinct_keys)
                     != Error::none) {
                 if (setup_.enforced_encryption
                     || !setup_.crypto->allows_plaintext_fallback()) {
@@ -4312,10 +4325,40 @@ public:
                 const bool invalid_material = !material
                     || material.key_material.key_length
                         != setup_.crypto_key_length;
+                const bool local_distinct_keys =
+                    !setup_.options.experimental_acp1()
+                    && !setup_.options.session_authentication()
+                    && (setup_.configuration.extension_parameters.flags
+                        & static_cast<std::uint32_t>(
+                            HandshakeExtensionFlag::distinct_encryption_keys))
+                        != 0U;
+                const bool peer_distinct_keys = local_distinct_keys
+                    && (decoded.message.extension_parameters.flags
+                        & static_cast<std::uint32_t>(
+                            HandshakeExtensionFlag::distinct_encryption_keys))
+                        != 0U;
                 const Error accepted = invalid_material
                     ? Error::invalid_key_material
                     : setup_.crypto->accept_key_material(
-                          decoded.message.key_material.view(), true);
+                          decoded.message.key_material.view(), true,
+                          peer_distinct_keys);
+                if (accepted == Error::none && peer_distinct_keys) {
+                    KeyMaterialBuffer km_response {};
+                    const auto response_view =
+                        setup_.crypto->key_material_response();
+                    if (response_view.size() > km_response.bytes.size()) {
+                        return fail_connect(
+                            *socket_, SRT_ESECFAIL, 0, SRT_REJ_BADSECRET);
+                    }
+                    std::copy(response_view.begin(), response_view.end(),
+                        km_response.bytes.begin());
+                    km_response.size = response_view.size();
+                    if (machine_.set_key_material_response(km_response)
+                        != Error::none) {
+                        return fail_connect(
+                            *socket_, SRT_ESECFAIL, 0, SRT_REJ_BADSECRET);
+                    }
+                }
                 if (accepted != Error::none) {
                     if (!setup_.enforced_encryption
                         && setup_.crypto->allows_plaintext_fallback()) {
@@ -4340,9 +4383,22 @@ public:
                 && decoded.message.key_material_extension_type
                     == HandshakeExtensionType::key_material_response;
             if (setup_.crypto != nullptr) {
+                const bool local_distinct_keys =
+                    !setup_.options.experimental_acp1()
+                    && !setup_.options.session_authentication()
+                    && (setup_.configuration.extension_parameters.flags
+                        & static_cast<std::uint32_t>(
+                            HandshakeExtensionFlag::distinct_encryption_keys))
+                        != 0U;
+                const bool peer_distinct_keys = local_distinct_keys
+                    && (decoded.message.extension_parameters.flags
+                        & static_cast<std::uint32_t>(
+                            HandshakeExtensionFlag::distinct_encryption_keys))
+                        != 0U;
                 const Error acknowledged = valid_key_material_response
                     ? setup_.crypto->acknowledge_key_material(
-                          decoded.message.key_material.view(), true)
+                          decoded.message.key_material.view(), true,
+                          peer_distinct_keys)
                     : Error::invalid_key_material;
                 if (acknowledged != Error::none) {
                     if (setup_.enforced_encryption
@@ -5717,6 +5773,13 @@ int connect_socket(
             }
             setup.configuration.require_session_authentication =
                 socket->native_options.experimental_acp1();
+            if (socket->public_options.shared_handshake_key
+                || socket->native_options.session_authentication()
+                || socket->native_options.experimental_acp1()) {
+                setup.configuration.extension_parameters.flags &=
+                    ~static_cast<std::uint32_t>(
+                        HandshakeExtensionFlag::distinct_encryption_keys);
+            }
             setup.configuration.implementation_identity =
                 local_implementation_identity(
                     socket->public_options.identity_advertisement);
@@ -5894,6 +5957,15 @@ int connect_socket(
             socket->public_options.path_identifier;
         setup.configuration.require_session_authentication =
             socket->native_options.session_authentication();
+        if (socket->public_options.shared_handshake_key
+            || socket->public_options.multicast_independent
+            || socket->group_type == ROBOTWEAX_SRT_GTYPE_MULTICAST
+            || socket->native_options.session_authentication()
+            || socket->native_options.experimental_acp1()) {
+            setup.configuration.extension_parameters.flags &=
+                ~static_cast<std::uint32_t>(
+                    HandshakeExtensionFlag::distinct_encryption_keys);
+        }
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
         setup.live_ag1 = socket->live_ag1_caller;
         // The option can change between configuration and connect.
@@ -6869,6 +6941,8 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         session_confirmation {};
     std::shared_ptr<CryptoSession> crypto;
     CryptoState receiver_key_state = CryptoState::unsecured;
+    KeyMaterialBuffer distinct_key_material_response {};
+    bool allow_distinct_encryption_keys = false;
     if (!policy_rejected && !peer_enabled) {
         if (native_options.encryption_enabled()) {
             // A listen callback can enable encryption after the early gate.
@@ -6886,6 +6960,22 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                 return close_with_error(SRT_ESYSOBJ);
             }
         }
+        allow_distinct_encryption_keys = crypto != nullptr
+            && !public_options.shared_handshake_key
+            && !public_options.multicast_group_set
+            && !public_options.multicast_independent
+            && !native_options.session_authentication()
+            && !native_options.experimental_acp1()
+            && !conclusion.has_multicast_dispatch
+            && !conclusion.has_multicast_source
+            && !(conclusion.has_group_membership
+                && conclusion.group_membership.type == GroupType::multicast);
+        const bool peer_distinct_keys = allow_distinct_encryption_keys
+            && conclusion.has_handshake_extension
+            && (conclusion.extension_parameters.flags
+                & static_cast<std::uint32_t>(
+                    HandshakeExtensionFlag::distinct_encryption_keys))
+                != 0U;
         const bool has_request = conclusion.has_key_material_extension
             && conclusion.key_material_extension_type
                 == HandshakeExtensionType::key_material_request;
@@ -6906,10 +6996,22 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                     == decoded_key_material.key_material.key_length);
         const Error accepted_key_material =
             crypto != nullptr && key_length_matches
-            ? crypto->accept_key_material(conclusion.key_material.view(), true)
+            ? crypto->accept_key_material(
+                  conclusion.key_material.view(), true, peer_distinct_keys)
             : Error::invalid_key_material;
+        if (crypto != nullptr && key_length_matches
+            && accepted_key_material == Error::none && peer_distinct_keys) {
+            const auto response_km = crypto->key_material_response();
+            if (response_km.size()
+                <= distinct_key_material_response.bytes.size()) {
+                std::copy(response_km.begin(), response_km.end(),
+                    distinct_key_material_response.bytes.begin());
+                distinct_key_material_response.size = response_km.size();
+            }
+        }
         if (crypto != nullptr
             && (!key_length_matches || accepted_key_material != Error::none)) {
+            allow_distinct_encryption_keys = false;
             if (native_options.enforced_encryption()
                 || !crypto->allows_plaintext_fallback()) {
                 policy_rejected = true;
@@ -6959,6 +7061,10 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
     }
 
     auto response_parameters = native_options.handshake_parameters();
+    if (!allow_distinct_encryption_keys) {
+        response_parameters.flags &= ~static_cast<std::uint32_t>(
+            HandshakeExtensionFlag::distinct_encryption_keys);
+    }
     if (native_options.transmission_type() == TransmissionType::live
         && !native_options.packet_filter_configuration().sensor_profile()
         && !conclusion.has_group_membership) {
@@ -7071,6 +7177,7 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         .extension_parameters = response_parameters,
         .minimum_peer_srt_version =
             static_cast<std::uint32_t>(public_options.minimum_peer_srt_version),
+        .key_material_response = distinct_key_material_response,
         .congestion_controller = native_options.congestion_controller(),
         .packet_filter_configuration =
             native_options.packet_filter_configuration(),

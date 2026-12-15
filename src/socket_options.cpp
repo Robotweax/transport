@@ -803,6 +803,14 @@ HandshakeExtensionParameters SocketOptions::handshake_parameters() const noexcep
     if (encryption_enabled()) {
         result.flags |= static_cast<std::uint32_t>(
             HandshakeExtensionFlag::crypt);
+        if (!session_authentication_ && !experimental_acp1_
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            && !peer_authentication_required_
+#endif
+        ) {
+            result.flags |= static_cast<std::uint32_t>(
+                HandshakeExtensionFlag::distinct_encryption_keys);
+        }
     }
     result.flags |= static_cast<std::uint32_t>(
         HandshakeExtensionFlag::packet_filter);

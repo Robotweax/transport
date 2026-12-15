@@ -5637,3 +5637,214 @@ TEST(crypto_session_idle_sequence_skip_rotates_and_clears_anchor)
         REQUIRE(!sender.idle_skip_rotation_threshold().has_value());
     }
 }
+
+TEST(crypto_session_secdist_establishes_distinct_keys_in_handshake)
+{
+    for (const CryptoMode mode : {CryptoMode::aes_ctr, CryptoMode::aes_gcm}) {
+        const CryptoConfiguration cfg {
+            .passphrase = "secdist handshake verification secret",
+            .mode = mode,
+            .enable_aes_gcm = true,
+            .key_length = 16,
+            .refresh_rate_packets = 16,
+            .preannouncement_packets = 4,
+        };
+        CryptoSession caller {cfg};
+        CryptoSession listener {cfg};
+
+        REQUIRE_EQ(caller.start_initiator(), Error::none);
+        const std::vector<std::byte> caller_kmreq(
+            caller.pending_key_material().begin(),
+            caller.pending_key_material().end());
+        REQUIRE(!caller_kmreq.empty());
+
+        REQUIRE_EQ(listener.accept_key_material(caller_kmreq, true, true),
+            Error::none);
+        REQUIRE_EQ(listener.receiver_state(), CryptoState::secured);
+        REQUIRE_EQ(listener.sender_state(), CryptoState::secured);
+        REQUIRE(!listener.directional_key_pending());
+        REQUIRE(listener.pending_key_material().empty());
+        REQUIRE(listener.ready_to_send_data());
+
+        const std::vector<std::byte> listener_kmrsp(
+            listener.key_material_response().begin(),
+            listener.key_material_response().end());
+        REQUIRE(!listener_kmrsp.empty());
+        REQUIRE(listener_kmrsp != caller_kmreq);
+
+        // Repeated handshake KMREQ must return the exact same responder TX KM.
+        REQUIRE_EQ(listener.accept_key_material(caller_kmreq, true, true),
+            Error::none);
+        REQUIRE_EQ(listener.key_material_response().size(),
+            listener_kmrsp.size());
+        REQUIRE(std::equal(listener.key_material_response().begin(),
+            listener.key_material_response().end(), listener_kmrsp.begin()));
+
+        // Initiator accepts responder's independent TX KM in KMRSP.
+        REQUIRE_EQ(caller.acknowledge_key_material(listener_kmrsp, true, true),
+            Error::none);
+        REQUIRE_EQ(caller.sender_state(), CryptoState::secured);
+        REQUIRE_EQ(caller.receiver_state(), CryptoState::secured);
+        REQUIRE(!caller.directional_key_pending());
+        REQUIRE(caller.pending_key_material().empty());
+        REQUIRE(caller.ready_to_send_data());
+        // Repeated KMRSP is idempotent.
+        REQUIRE_EQ(caller.acknowledge_key_material(listener_kmrsp, true, true),
+            Error::none);
+
+        // Immediate bidirectional encrypted DATA works with distinct keys.
+        const std::array<std::byte, 16> plain {
+            std::byte {0x10}, std::byte {0x21}, std::byte {0x32},
+            std::byte {0x43}, std::byte {0x54}, std::byte {0x65},
+            std::byte {0x76}, std::byte {0x87}, std::byte {0x98},
+            std::byte {0xa9}, std::byte {0xba}, std::byte {0xcb},
+            std::byte {0xdc}, std::byte {0xed}, std::byte {0xfe},
+            std::byte {0x0f},
+        };
+        std::array<std::byte, 16> c2l_cipher {};
+        std::array<std::byte, 16> l2c_cipher {};
+        std::array<std::byte, 16> decoded {};
+        EncryptionKey c2l_key = EncryptionKey::none;
+        EncryptionKey l2c_key = EncryptionKey::none;
+        if (mode == CryptoMode::aes_ctr) {
+            REQUIRE_EQ(caller.encrypt(SequenceNumber {100U}, plain, c2l_cipher,
+                           c2l_key),
+                Error::none);
+            REQUIRE_EQ(listener.encrypt(SequenceNumber {100U}, plain,
+                           l2c_cipher, l2c_key),
+                Error::none);
+            REQUIRE(c2l_cipher != l2c_cipher);
+            REQUIRE_EQ(listener.decrypt(
+                           c2l_key, SequenceNumber {100U}, c2l_cipher, decoded),
+                Error::none);
+            REQUIRE_EQ(decoded, plain);
+            REQUIRE_EQ(caller.decrypt(
+                           l2c_key, SequenceNumber {100U}, l2c_cipher, decoded),
+                Error::none);
+            REQUIRE_EQ(decoded, plain);
+        } else {
+            DataHeader header {
+                .sequence = SequenceNumber {100U},
+                .message_number = 1U,
+                .boundary = MessageBoundary::solo,
+                .in_order = false,
+                .encryption_key = EncryptionKey::even,
+                .retransmitted = false,
+                .timestamp = PacketTimestamp {1234U},
+                .destination_socket_id = 42U,
+            };
+            std::array<std::byte, srt_gcm_authentication_tag_size> c2l_tag {};
+            std::array<std::byte, srt_gcm_authentication_tag_size> l2c_tag {};
+            REQUIRE_EQ(
+                caller.seal(header, plain, c2l_cipher, c2l_tag, c2l_key),
+                Error::none);
+            REQUIRE_EQ(
+                listener.seal(header, plain, l2c_cipher, l2c_tag, l2c_key),
+                Error::none);
+            REQUIRE(c2l_cipher != l2c_cipher);
+            header.encryption_key = c2l_key;
+            REQUIRE_EQ(
+                listener.open(header, c2l_cipher, c2l_tag, decoded),
+                Error::none);
+            REQUIRE_EQ(decoded, plain);
+            // Cross-direction replay under own receive key must fail.
+            REQUIRE(caller.open(header, c2l_cipher, c2l_tag, decoded)
+                != Error::none);
+            header.encryption_key = l2c_key;
+            REQUIRE_EQ(
+                caller.open(header, l2c_cipher, l2c_tag, decoded), Error::none);
+            REQUIRE_EQ(decoded, plain);
+        }
+
+        // Subsequent key rotation after SECDIST succeeds normally.
+        for (std::uint64_t pos = 0; pos < 12U; ++pos) {
+            REQUIRE_EQ(listener.prepare_data_packet(pos), Error::none);
+            REQUIRE_EQ(listener.note_data_packet_sent(), Error::none);
+        }
+        REQUIRE_EQ(listener.prepare_rotation(), Error::none);
+        REQUIRE(!listener.pending_key_material().empty());
+        REQUIRE_EQ(
+            caller.accept_key_material(listener.pending_key_material(), false),
+            Error::none);
+        REQUIRE_EQ(
+            listener.acknowledge_key_material(
+                caller.key_material_response(), false),
+            Error::none);
+        for (std::uint64_t pos = 12U; pos < 16U; ++pos) {
+            REQUIRE_EQ(listener.prepare_data_packet(pos), Error::none);
+            REQUIRE_EQ(listener.note_data_packet_sent(), Error::none);
+        }
+        REQUIRE_EQ(listener.active_sender_key(), EncryptionKey::odd);
+    }
+
+    // Security rejections for SECDIST KMRSP on the initiator:
+    const CryptoConfiguration cfg16 {
+        .passphrase = "secdist rejection verification secret",
+        .mode = CryptoMode::aes_ctr,
+        .enable_aes_gcm = true,
+        .key_length = 16,
+    };
+    const CryptoConfiguration cfg24 {
+        .passphrase = "secdist rejection verification secret",
+        .mode = CryptoMode::aes_ctr,
+        .enable_aes_gcm = true,
+        .key_length = 24,
+    };
+    const CryptoConfiguration cfg_gcm {
+        .passphrase = "secdist rejection verification secret",
+        .mode = CryptoMode::aes_gcm,
+        .enable_aes_gcm = true,
+        .key_length = 16,
+    };
+
+    // 1. Non-SECDIST peer sending different KMRSP must be rejected.
+    {
+        CryptoSession caller {cfg16};
+        CryptoSession other {cfg16};
+        REQUIRE_EQ(caller.start_initiator(), Error::none);
+        REQUIRE_EQ(other.start_initiator(), Error::none);
+        REQUIRE_EQ(
+            caller.acknowledge_key_material(
+                other.pending_key_material(), true, false),
+            Error::invalid_key_material);
+    }
+
+    // 2. SECDIST peer sending mismatched key length must be rejected.
+    {
+        CryptoSession caller {cfg16};
+        CryptoSession peer24 {cfg24};
+        REQUIRE_EQ(caller.start_initiator(), Error::none);
+        REQUIRE_EQ(peer24.start_initiator(), Error::none);
+        REQUIRE_EQ(
+            caller.acknowledge_key_material(
+                peer24.pending_key_material(), true, true),
+            Error::invalid_key_material);
+        REQUIRE_EQ(caller.sender_state(), CryptoState::bad_crypto_mode);
+    }
+
+    // 3. SECDIST peer sending mismatched cipher mode (GCM vs CTR) rejected.
+    {
+        CryptoSession caller {cfg16};
+        CryptoSession peer_gcm {cfg_gcm};
+        REQUIRE_EQ(caller.start_initiator(), Error::none);
+        REQUIRE_EQ(peer_gcm.start_initiator(), Error::none);
+        REQUIRE_EQ(
+            caller.acknowledge_key_material(
+                peer_gcm.pending_key_material(), true, true),
+            Error::unsupported);
+        REQUIRE_EQ(caller.sender_state(), CryptoState::bad_crypto_mode);
+    }
+
+    // 4. SECDIST peer echoing caller's KMREQ falls back cleanly to runtime KM.
+    {
+        CryptoSession caller {cfg16};
+        REQUIRE_EQ(caller.start_initiator(), Error::none);
+        const std::vector<std::byte> echoed(
+            caller.pending_key_material().begin(),
+            caller.pending_key_material().end());
+        REQUIRE_EQ(
+            caller.acknowledge_key_material(echoed, true, true), Error::none);
+        REQUIRE(caller.directional_key_pending());
+        REQUIRE_EQ(caller.sender_state(), CryptoState::securing);
+    }
+}

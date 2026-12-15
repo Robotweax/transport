@@ -931,6 +931,24 @@ TEST(fec_policy_arqfirst_locks_the_accepted_bundle)
     REQUIRE(options.supports_arqfirst_fec());
 }
 
+TEST(socket_options_advertises_distinct_encryption_keys_only_when_compatible)
+{
+    constexpr std::uint32_t secdist = static_cast<std::uint32_t>(
+        HandshakeExtensionFlag::distinct_encryption_keys);
+    SocketOptions options;
+    REQUIRE_EQ(options.handshake_parameters().flags & secdist, 0U);
+    REQUIRE_EQ(options.set_passphrase("distinct key negotiation"), Error::none);
+    REQUIRE((options.handshake_parameters().flags & secdist) != 0U);
+    REQUIRE_EQ(
+        options.set(SocketOption::session_authentication, 1), Error::none);
+    REQUIRE_EQ(options.handshake_parameters().flags & secdist, 0U);
+    REQUIRE_EQ(
+        options.set(SocketOption::session_authentication, 0), Error::none);
+    REQUIRE((options.handshake_parameters().flags & secdist) != 0U);
+    REQUIRE_EQ(options.set(SocketOption::experimental_acp1, 1), Error::none);
+    REQUIRE_EQ(options.handshake_parameters().flags & secdist, 0U);
+}
+
 #ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 TEST(socket_options_peer_authentication_is_unavailable_by_default)
 {

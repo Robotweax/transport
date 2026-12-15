@@ -807,7 +807,9 @@ HandshakeActions HandshakeMachine::receive(const HandshakeMessage& message) noex
                     message.has_key_material_extension,
                 .key_material_extension_type =
                     HandshakeExtensionType::key_material_response,
-                .key_material = message.key_material,
+                .key_material = configuration_.key_material_response.size != 0U
+                    ? configuration_.key_material_response
+                    : message.key_material,
                 .has_congestion_extension = has_congestion_extension,
                 .congestion_controller = configuration_.congestion_controller,
                 .has_packet_filter_extension =
@@ -891,7 +893,9 @@ HandshakeActions HandshakeMachine::receive(const HandshakeMessage& message) noex
                     message.has_key_material_extension,
                 .key_material_extension_type =
                     HandshakeExtensionType::key_material_response,
-                .key_material = message.key_material,
+                .key_material = configuration_.key_material_response.size != 0U
+                    ? configuration_.key_material_response
+                    : message.key_material,
                 .has_congestion_extension = configuration_.congestion_controller
                     != CongestionController::live,
                 .congestion_controller = configuration_.congestion_controller,

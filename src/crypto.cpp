@@ -657,6 +657,8 @@ void CryptoSession::erase_key_material() noexcept
     key_material_pending_ = false;
     provider_.secure_erase(key_material_response_.bytes);
     key_material_response_.size = 0;
+    provider_.secure_erase(handshake_key_material_response_.bytes);
+    handshake_key_material_response_.size = 0;
     for (auto& material : received_key_material_history_) {
         provider_.secure_erase(material.bytes);
         material.size = 0;
@@ -1369,6 +1371,46 @@ Error CryptoSession::prepare_bidirectional_sender(
     return result;
 }
 
+Error CryptoSession::prepare_distinct_bidirectional_sender(
+    std::size_t key_length) noexcept
+{
+    // Peer declared SRT_OPT_SECDIST: generate an independent transmit key and
+    // return its KM in the HSv5 conclusion KMRSP so both directions start with
+    // distinct keys without a post-handshake KMREQ exchange.
+    erase_slot(transmit_even_);
+    erase_slot(transmit_odd_);
+    active_sender_key_ = EncryptionKey::even;
+    packets_on_active_key_ = 0;
+    rotation_prepared_ = false;
+    directional_key_pending_ = false;
+    Error result = generate_initial_sender_key(key_length);
+    if (result == Error::none) {
+        result = build_sender_key_material(EncryptionKey::even);
+    }
+    if (result != Error::none) {
+        erase_slot(transmit_even_);
+        provider_.secure_erase(pending_key_material_.bytes);
+        pending_key_material_.size = 0;
+        key_material_pending_ = false;
+        sender_state_ = result == Error::unsupported
+            ? CryptoState::bad_crypto_mode
+            : CryptoState::no_secret;
+        return result;
+    }
+    copy_key_material(
+        handshake_key_material_response_, pending_key_material_.view());
+    remember_key_material(acknowledged_key_material_history_,
+        acknowledged_key_material_history_size_,
+        handshake_key_material_response_.view());
+    provider_.secure_erase(pending_key_material_.bytes);
+    pending_key_material_.size = 0;
+    key_material_pending_ = false;
+    pending_acknowledged_ = true;
+    independent_handshake_key_ = true;
+    sender_state_ = CryptoState::secured;
+    return Error::none;
+}
+
 Error CryptoSession::install_shared_generation(
     std::uint64_t generation) noexcept
 {
@@ -1751,7 +1793,8 @@ bool CryptoSession::needs_receive_key_derivation(
 
 Error CryptoSession::accept_key_material(
     std::span<const std::byte> request,
-    bool clone_for_bidirectional_sender) noexcept
+    bool clone_for_bidirectional_sender,
+    bool peer_distinct_keys) noexcept
 {
     if (key_material_erased_)
         return Error::invalid_state;
@@ -1785,7 +1828,13 @@ Error CryptoSession::accept_key_material(
     }
     if (history_contains(received_key_material_history_,
             received_key_material_history_size_, request)) {
-        copy_key_material(key_material_response_, request);
+        if (clone_for_bidirectional_sender && independent_handshake_key_
+            && handshake_key_material_response_.size != 0U) {
+            copy_key_material(key_material_response_,
+                handshake_key_material_response_.view());
+        } else {
+            copy_key_material(key_material_response_, request);
+        }
         return Error::none;
     }
     const auto decoded = decode_key_material(request);
@@ -2009,12 +2058,18 @@ Error CryptoSession::accept_key_material(
     // does not run a second PBKDF2.
     cache_key_encryption_key(KeyEncryptionKeyUse::receive, pbkdf_salt,
         std::span {kek}.first(material.key_length));
+    bool used_distinct_response = false;
     if (clone_for_bidirectional_sender
         && !transmit_even_.ready()
         && !transmit_odd_.ready()) {
-        result = shared_handshake_key_
-            ? clone_receive_keys_to_transmit()
-            : prepare_bidirectional_sender(key_length());
+        if (shared_handshake_key_) {
+            result = clone_receive_keys_to_transmit();
+        } else if (peer_distinct_keys && shared_schedule_ == nullptr) {
+            result = prepare_distinct_bidirectional_sender(key_length());
+            used_distinct_response = (result == Error::none);
+        } else {
+            result = prepare_bidirectional_sender(key_length());
+        }
         if (result != Error::none) {
             provider_.secure_erase(kek);
             provider_.secure_erase(plaintext);
@@ -2027,13 +2082,19 @@ Error CryptoSession::accept_key_material(
     provider_.secure_erase(salt);
     remember_key_material(received_key_material_history_,
         received_key_material_history_size_, request);
-    copy_key_material(key_material_response_, request);
+    if (used_distinct_response) {
+        copy_key_material(key_material_response_,
+            handshake_key_material_response_.view());
+    } else {
+        copy_key_material(key_material_response_, request);
+    }
     return Error::none;
 }
 
 Error CryptoSession::acknowledge_key_material(
     std::span<const std::byte> response,
-    bool clone_for_bidirectional_receiver) noexcept
+    bool clone_for_bidirectional_receiver,
+    bool peer_distinct_keys) noexcept
 {
     if (key_material_erased_) {
         return Error::invalid_state;
@@ -2057,11 +2118,51 @@ Error CryptoSession::acknowledge_key_material(
         return Error::cryptographic_failure;
     }
     if (history_contains(acknowledged_key_material_history_,
-            acknowledged_key_material_history_size_, response)) {
+            acknowledged_key_material_history_size_, response)
+        || (independent_handshake_key_
+            && history_contains(received_key_material_history_,
+                received_key_material_history_size_, response))) {
         return Error::none;
     }
-    if (pending_key_material_.size == 0U
-        || !constant_time_equal(response, pending_key_material_.view())) {
+    if (pending_key_material_.size == 0U) {
+        if (!preserve_secured_state) {
+            sender_state_ = CryptoState::bad_secret;
+        }
+        return Error::invalid_key_material;
+    }
+    if (!constant_time_equal(response, pending_key_material_.view())) {
+        if (clone_for_bidirectional_receiver && peer_distinct_keys
+            && !shared_handshake_key_ && shared_schedule_ == nullptr
+            && !receive_even_.ready() && !receive_odd_.ready()
+            && !preserve_secured_state) {
+            const auto decoded = decode_key_material(response);
+            if (!decoded) {
+                sender_state_ = CryptoState::bad_crypto_mode;
+                receiver_state_ = CryptoState::bad_crypto_mode;
+                return decoded.error;
+            }
+            if (decoded.key_material.key_length != key_length()) {
+                sender_state_ = CryptoState::bad_crypto_mode;
+                receiver_state_ = CryptoState::bad_crypto_mode;
+                return Error::invalid_key_material;
+            }
+            const Error accepted = accept_key_material(response, false, false);
+            if (accepted != Error::none) {
+                sender_state_ = receiver_state_;
+                return accepted;
+            }
+            remember_key_material(acknowledged_key_material_history_,
+                acknowledged_key_material_history_size_,
+                pending_key_material_.view());
+            provider_.secure_erase(pending_key_material_.bytes);
+            pending_key_material_.size = 0;
+            pending_acknowledged_ = true;
+            key_material_pending_ = false;
+            directional_key_pending_ = false;
+            independent_handshake_key_ = true;
+            sender_state_ = CryptoState::secured;
+            return Error::none;
+        }
         if (!preserve_secured_state) {
             sender_state_ = CryptoState::bad_secret;
         }
