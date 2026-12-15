@@ -1,0 +1,120 @@
+{
+  "models": {
+    "formal/acp1_rendezvous.pv": {
+      "expected_queries": 6
+    },
+    "formal/acp1_session_auth.pv": {
+      "expected_queries": 10
+    },
+    "formal/peer_authentication_acp1.pv": {
+      "expected_queries": 5
+    },
+    "formal/peer_authentication_ag1.pv": {
+      "expected_queries": 5
+    },
+    "formal/peer_authentication_m1_flags.pv": {
+      "expected_queries": 3
+    },
+    "formal/peer_authentication_m2_group_bound.pv": {
+      "expected_queries": 5
+    },
+    "formal/peer_authentication_m2_group_join.pv": {
+      "expected_queries": 4
+    },
+    "formal/peer_authentication_m2_group_passwordless.pv": {
+      "expected_queries": 5
+    },
+    "formal/peer_authentication_m2_group_pfs.pv": {
+      "expected_queries": 4
+    },
+    "formal/peer_authentication_passwordless.pv": {
+      "expected_queries": 5
+    },
+    "formal/peer_authentication_passwordless_pfs.pv": {
+      "expected_queries": 2
+    },
+    "formal/peer_authentication_pfs.pv": {
+      "expected_queries": 4
+    },
+    "formal/peer_authentication_weaksecret.pv": {
+      "expected_queries": 1
+    }
+  },
+  "mutants": {
+    "formal/mutants/acp1_rendezvous_unauthenticated_transcript_mutant.pv": {
+      "base_model": "formal/acp1_rendezvous.pv",
+      "expected_queries": 6,
+      "expected_false": [
+        "^inj-event\\(InitiatorConfirmed\\(([^()]*)\\)\\)\\s*==>\\s*inj-event\\(ResponderChallenged\\(\\1\\)\\)$",
+        "^inj-event\\(ResponderConfirmed\\(([^()]*)\\)\\)\\s*==>\\s*inj-event\\(InitiatorConfirmed\\(\\1\\)\\)$"
+      ]
+    },
+    "formal/mutants/acp1_unauthenticated_transcript_mutant.pv": {
+      "base_model": "formal/acp1_session_auth.pv",
+      "expected_queries": 10,
+      "expected_false": [
+        "^inj-event\\(CallerConfirmed\\(([^()]*)\\)\\)\\s*==>\\s*inj-event\\(ListenerChallenged\\(\\1\\)\\)$",
+        "^inj-event\\(ListenerConfirmed\\(([^()]*)\\)\\)\\s*==>\\s*inj-event\\(CallerConfirmed\\(\\1\\)\\)$"
+      ]
+    },
+    "formal/mutants/ag1_join_missing_key_id_mutant.pv": {
+      "base_model": "formal/peer_authentication_ag1.pv",
+      "expected_queries": 5,
+      "expected_false": [
+        "^event\\(ListenerCommittedJoin\\(([^()]*)\\)\\)\\s*==>\\s*event\\(ListenerCommittedCreate\\(\\1\\)\\)$"
+      ]
+    },
+    "formal/mutants/m1_flag_02_admission_mutant.pv": {
+      "base_model": "formal/peer_authentication_m1_flags.pv",
+      "expected_queries": 3,
+      "expected_false": [
+        "^event\\(ListenerAdmittedFlag\\([^()]*\\)\\)\\s*==>\\s*event\\(AllowedFlag\\([^()]*\\)\\)$"
+      ]
+    },
+    "formal/mutants/m1_flag_strip_mutant.pv": {
+      "base_model": "formal/peer_authentication_m1_flags.pv",
+      "expected_queries": 3,
+      "expected_false": [
+        "^inj-event\\(CallerConfirmedM1\\([^()]*\\)\\)\\s*==>\\s*inj-event\\(ListenerChallengedM1\\([^()]*\\)\\)$",
+        "^inj-event\\(ListenerConfirmedM1\\(([^()]*)\\)\\)\\s*==>\\s*inj-event\\(CallerConfirmedM1\\(\\1\\)\\)$"
+      ]
+    },
+    "formal/mutants/m1_shared_control_key_mutant.pv": {
+      "base_model": "formal/peer_authentication_passwordless.pv",
+      "expected_queries": 5,
+      "expected_false": [
+        "^event\\(ListenerAcceptedCtrl03\\(([^()]*)\\)\\)\\s*==>\\s*event\\(CallerSentCtrl03\\(\\1\\)\\)$",
+        "^event\\(CallerAcceptedCtrl03\\(([^()]*)\\)\\)\\s*==>\\s*event\\(ListenerSentCtrl03\\(\\1\\)\\)$"
+      ]
+    },
+    "formal/mutants/m2_group_flag_04_admission_mutant.pv": {
+      "base_model": "formal/peer_authentication_m2_group_join.pv",
+      "expected_queries": 4,
+      "expected_false": [
+        "^event\\(ListenerAdmittedFlag\\([^()]*\\)\\)\\s*==>\\s*event\\(AllowedFlag\\([^()]*\\)\\)$"
+      ]
+    },
+    "formal/mutants/m2_group_join_missing_key_id_mutant.pv": {
+      "base_model": "formal/peer_authentication_m2_group_join.pv",
+      "expected_queries": 4,
+      "expected_false": [
+        "^event\\(ListenerCommittedGroupJoin\\(([^()]*)\\)\\)\\s*==>\\s*event\\(ListenerCommittedGroupCreate\\(\\1\\)\\)$"
+      ]
+    },
+    "formal/mutants/m2_premature_ackack_mutant.pv": {
+      "base_model": "formal/peer_authentication_m2_group_bound.pv",
+      "expected_queries": 5,
+      "expected_false": [
+        "^inj-event\\(ListenerConfirmedCommit\\(([^()]*)\\)\\)\\s*==>\\s*inj-event\\(CallerCommittedMember\\(\\1\\)\\)$"
+      ]
+    },
+    "formal/mutants/m2_unauthenticated_commit_ack_mutant.pv": {
+      "base_model": "formal/peer_authentication_m2_group_bound.pv",
+      "expected_queries": 5,
+      "expected_false": [
+        "^inj-event\\(CallerCommittedMember\\(([^()]*)\\)\\)\\s*==>\\s*inj-event\\(ListenerCommittedMember\\(\\1\\)\\)$",
+        "^inj-event\\(ListenerConfirmedCommit\\(([^()]*)\\)\\)\\s*==>\\s*inj-event\\(CallerCommittedMember\\(\\1\\)\\)$"
+      ]
+    }
+  }
+}

@@ -42,6 +42,8 @@ PYTHON_TOOLING_FILES = {
     "tools/run_proverif.py",
     "tools/verify_release_tag.py",
     "interop/tests/test_build_proverif.py",
+    "interop/tests/test_run_proverif.py",
+    "interop/tests/test_rendezvous_mutant.py",
     "interop/tests/test_macos_ci_batches.py",
     "interop/tests/test_release_tag.py",
     "tools/tests/test_action_pins.py",
@@ -146,23 +148,55 @@ FUZZ_TOKENS = {
     "acp1",
     "ag1",
     "codec",
+    "/connection.",
     "connection_group",
     "crypto",
     "extension",
     "fec",
+    "group_prepared_admission",
+    "group_registry",
     "handshake",
     "hybrid_control",
     "hybrid_exchange",
     "hybrid_native",
     "implementation_identity",
     "key_material",
+    "message_io",
     "npd",
     "packet",
     "peer_authentication",
     "peerauth",
+    "session",
     "session_authentication",
     "socket_options",
     "standby_rtt",
+    "transport_runtime",
+}
+# Production sources implementing the ACP1, PEERAUTH, AG1, and GROUP_BOUND
+# protocol properties verified by the ProVerif models under formal/.
+FORMAL_MODELLED_SOURCES = {
+    "include/robotweax/srt/crypto.hpp",
+    "include/robotweax/srt/handshake.hpp",
+    "include/robotweax/srt/session.hpp",
+    "include/robotweax/srt/session_authentication.hpp",
+    "src/compat/connection.cpp",
+    "src/compat/connection.hpp",
+    "src/compat/group_prepared_admission.cpp",
+    "src/compat/group_prepared_admission.hpp",
+    "src/compat/group_registry.cpp",
+    "src/compat/group_registry.hpp",
+    "src/compat/peer_authentication_handshake.cpp",
+    "src/compat/peer_authentication_handshake.hpp",
+    "src/compat/transport_runtime.cpp",
+    "src/compat/transport_runtime.hpp",
+    "src/crypto.cpp",
+    "src/handshake.cpp",
+    "src/peer_authentication.cpp",
+    "src/peer_authentication.hpp",
+    "src/peer_authentication_admission.cpp",
+    "src/peer_authentication_admission.hpp",
+    "src/session.cpp",
+    "src/session_authentication.cpp",
 }
 CRYPTO_TOKENS = (
     "crypto",
@@ -660,6 +694,8 @@ def enable_cpp(change_set: ChangeSet, path: str) -> None:
         token in normalized for token in FUZZ_TOKENS
     ):
         change_set.fuzz = True
+    if path in FORMAL_MODELLED_SOURCES:
+        change_set.formal = True
     if path.startswith("src/compat/"):
         change_set.shared = True
 
@@ -1199,6 +1235,8 @@ def main() -> int:
     )
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--full", action="store_true")
+    selection.add_argument("--fuzz-only", action="store_true",
+                           help="run the scheduled campaign when full CI evidence is reusable")
     selection.add_argument("--integrations-only", action="store_true")
     selection.add_argument("--multicast-only", action="store_true")
     parser.add_argument("--without-integrations", action="store_true",
@@ -1211,7 +1249,9 @@ def main() -> int:
         if arguments.paths == ["-"]
         else arguments.paths
     )
-    if arguments.multicast_only:
+    if arguments.fuzz_only:
+        result = ChangeSet(docs_only=False, fuzz=True)
+    elif arguments.multicast_only:
         result = ChangeSet(docs_only=False, multicast=True)
     elif arguments.integrations_only:
         result = ChangeSet(

@@ -1015,7 +1015,18 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             tsbpd_rtt multicast_dispatch hybrid_ hybrid_network_ hybrid_key_network_ hybrid_load_network_ hybrid_soak_network_ hybrid_harness_network_ compat_idle_readiness_ arq_transport_ npd_
             kmreq_long_horizon_
             compat_group_ platform_timing_report
+            connect_callback_lifecycle_ shared_handshake_key_
             peer_auth_ parallel_listener_setup_ g1_ g2_ ag1_ m2_gate1_ m2_group_bound_)
+    # Callback waits and bidirectional loopback transfers consume wall time
+    # even on idle hosts. Give each family its own bounded CTest process.
+    add_test(NAME robotweax_srt_connect_callback_lifecycle_tests
+        COMMAND robotweax_srt_tests --include connect_callback_lifecycle_)
+    set_tests_properties(robotweax_srt_connect_callback_lifecycle_tests
+        PROPERTIES LABELS "unit;connection")
+    add_test(NAME robotweax_srt_shared_handshake_key_tests
+        COMMAND robotweax_srt_tests --include shared_handshake_key_)
+    set_tests_properties(robotweax_srt_shared_handshake_key_tests
+        PROPERTIES LABELS "unit;encryption")
     # Reports sleep and timed-wait granularity of the host. Its own gate so a
     # workflow can print it with `ctest -V -R` without repeating other cases.
     add_test(NAME robotweax_srt_platform_timing_report
@@ -1374,6 +1385,8 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             compat_group_closed_member_retains_bounded_copy_after_oversized_message)
     set_tests_properties(
         robotweax_srt_tests robotweax_srt_group_unit_tests
+        robotweax_srt_connect_callback_lifecycle_tests
+        robotweax_srt_shared_handshake_key_tests
         robotweax_srt_tsbpd_rtt_tests robotweax_srt_socket_api_tests
         robotweax_srt_hybrid_model_tests robotweax_srt_idle_readiness_tests
         robotweax_srt_transport_runtime_tests
@@ -3031,7 +3044,29 @@ if(ROBOTWEAX_SRT_BUILD_FUZZERS)
         endif()
         target_compile_options(fuzz_peer_authentication PRIVATE -fsanitize=fuzzer,address,undefined)
         target_link_options(fuzz_peer_authentication PRIVATE -fsanitize=fuzzer,address,undefined)
+
+        add_executable(fuzz_group_floor_commit fuzz/fuzz_group_floor_commit.cpp)
+        target_include_directories(fuzz_group_floor_commit PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(fuzz_group_floor_commit PRIVATE RobotweaxSRT::srt)
+        target_compile_options(fuzz_group_floor_commit PRIVATE -fsanitize=fuzzer,address,undefined)
+        target_link_options(fuzz_group_floor_commit PRIVATE -fsanitize=fuzzer,address,undefined)
     endif()
+    add_executable(fuzz_group_ack_intervals
+        fuzz/fuzz_group_ack_intervals.cpp)
+    target_link_libraries(fuzz_group_ack_intervals
+        PRIVATE RobotweaxSRT::srt)
+    target_compile_options(fuzz_group_ack_intervals
+        PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_group_ack_intervals
+        PRIVATE -fsanitize=fuzzer,address,undefined)
+    add_executable(fuzz_keygen_parse
+        fuzz/fuzz_keygen_parse.cpp)
+    target_link_libraries(fuzz_keygen_parse
+        PRIVATE RobotweaxSRT::srt)
+    target_compile_options(fuzz_keygen_parse
+        PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_keygen_parse
+        PRIVATE -fsanitize=fuzzer,address,undefined)
     add_executable(fuzz_aead_packet_open
         fuzz/fuzz_aead_packet_open.cpp)
     target_link_libraries(fuzz_aead_packet_open

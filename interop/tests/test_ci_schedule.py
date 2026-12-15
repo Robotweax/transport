@@ -264,7 +264,13 @@ class ScheduledWorkflowTests(unittest.TestCase):
             self.assertFalse(any(value == "true" for key, value in flags.items()
                                  if key != "docs_only"))
 
-    def test_actual_classification_shell_skips_only_schedule_with_evidence(self):
+    def test_weekly_campaign_and_required_gate_share_selection(self):
+        jobs = job_blocks(self.workflow)
+        self.assertIn("if: needs.changes.outputs.fuzz == 'true'", jobs["fuzz_smoke"])
+        self.assertIn("EXPECT_fuzz_smoke: ${{ needs.changes.outputs.fuzz == 'true' }}",
+                      jobs["ci_gate"])
+
+    def test_actual_classification_shell_reuses_only_full_ci_on_schedule(self):
         step = self.workflow.split("      - name: Classify changed paths\n", 1)[1]
         script = textwrap.dedent(step.split("        run: |\n", 1)[1].split(
             "\n  dco:", 1)[0])
@@ -292,11 +298,14 @@ class ScheduledWorkflowTests(unittest.TestCase):
                 self.assertEqual(flags["obs_platforms"], str(full and (event == "workflow_dispatch" or ref_type == "tag")).lower())
                 self.assertEqual(flags["full"], str(full).lower())
                 self.assertEqual(flags["interop"], str(full).lower())
+                if event == "schedule":
+                    self.assertEqual(flags["fuzz"], "true")
                 if not full:
+                    self.assertEqual([k for k, v in flags.items() if v == "true"], ["fuzz"])
                     self.assertIn("actions/runs/19", summary.read_text())
                     self.assertEqual(flags["core_tests"], "false")
                 else:
-                    self.assertNotIn("duplicate omitted", summary.read_text())
+                    self.assertNotIn("Reusing full CI", summary.read_text())
 
 
 if __name__ == "__main__":

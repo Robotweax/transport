@@ -21,10 +21,11 @@ struct SessionAuthenticationTestAccess {
     static Error import_peer_key(SessionAuthentication& session, bool caller,
         std::span<const std::byte, 32> key, bool ag1,
         std::span<const std::byte> caller_control_key,
-        std::span<const std::byte> listener_control_key) noexcept
+        std::span<const std::byte> listener_control_key,
+        bool group_bound = false) noexcept
     {
-        return session.import_peer_key(
-            caller, key, ag1, caller_control_key, listener_control_key);
+        return session.import_peer_key(caller, key, ag1, caller_control_key,
+            listener_control_key, group_bound);
     }
 #endif
 #endif

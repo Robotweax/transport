@@ -34,7 +34,30 @@ class CiChangeClassifierTests(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertTrue((INTEROP_DIRECTORY.parent / path).is_file())
                     self.assertTrue(ci_changes.classify([path]).fuzz)
+        for path in (
+            "src/compat/transport_runtime.cpp",
+            "src/session.cpp",
+            "include/robotweax/srt/session.hpp",
+            "src/compat/group_registry.cpp",
+            "src/compat/group_prepared_admission.cpp",
+            "src/compat/connection.cpp",
+            "src/compat/message_io.cpp",
+            "tools/peerauth_keygen.cpp",
+            "tools/peerauth_keygen_codec.hpp",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue((INTEROP_DIRECTORY.parent / path).is_file())
+                self.assertTrue(ci_changes.classify([path]).fuzz)
         self.assertFalse(ci_changes.classify(["src/file.cpp"]).fuzz)
+
+    def test_formal_modelled_sources_trigger_proverif(self) -> None:
+        for path in sorted(ci_changes.FORMAL_MODELLED_SOURCES):
+            with self.subTest(path=path):
+                self.assertTrue((INTEROP_DIRECTORY.parent / path).is_file())
+                result = ci_changes.classify([path])
+                self.assertTrue(result.formal)
+                self.assertTrue(result.cpp)
+        self.assertFalse(ci_changes.classify(["src/file.cpp"]).formal)
 
     def test_shared_library_inputs_select_abi_job(self) -> None:
         for path in (
@@ -1027,7 +1050,8 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertTrue(result.shared)
         self.assertTrue(result.sanitizers)
         self.assertTrue(result.thread_sanitizer)
-        self.assertFalse(result.fuzz)
+        self.assertTrue(result.fuzz)
+        self.assertTrue(result.formal)
         self.assertTrue(result.interop)
         self.assertTrue(result.handshake_interop)
         self.assertTrue(result.encrypted_interop)
