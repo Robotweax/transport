@@ -4994,6 +4994,57 @@ TEST(sensor_profile_rejects_fragmented_samples_and_peer_nak_replay)
         receiver.receive(invalid, 100U).error, Error::invalid_control_payload);
 }
 
+TEST(sensor_profile_ttl_probe_respects_retirement_interval_and_zero_window)
+{
+    ReliabilitySession sender {{
+        .local_initial_sequence = SequenceNumber {100},
+        .peer_initial_sequence = SequenceNumber {10},
+        .send_capacity_packets = 8,
+        .receive_capacity_packets = 8,
+    }};
+    const auto filter = parse_packet_filter_configuration(
+        "fec-sensor-v1,cols:4,rows:1,arq:never");
+    REQUIRE(filter);
+    sender.configure_live({}, 0, PacketTimestamp {0});
+    sender.configure_packet_filter(filter.configuration, true);
+    sender.configure_peer_flow_window(1U);
+    PacketPacer pacer {1'000'000'000ULL, 1U};
+    const std::array payload {std::byte {'x'}};
+    const auto queue_sample = [&](std::uint64_t now) {
+        REQUIRE_EQ(sender.queue_message(
+                       payload, PacketTimestamp {1}, false, now, now + 1'000U),
+            Error::none);
+    };
+    queue_sample(1'000U);
+    REQUIRE(sender.next_paced_data_packet(pacer, 1'000U));
+    REQUIRE(!sender.total_abandonment_probe_eligible());
+    REQUIRE_EQ(sender.drop_expired_sender_message(2'001U).size, 1U);
+    queue_sample(2'100U);
+    const auto probe = sender.next_paced_data_packet(pacer, 2'100U);
+    REQUIRE(probe);
+    REQUIRE(!probe->header.retransmitted);
+    REQUIRE_EQ(probe->header.sequence, SequenceNumber {101});
+    REQUIRE_EQ(sender.peer_window_edge_position(), 1U);
+    REQUIRE_EQ(sender.drop_expired_sender_message(3'101U).size, 1U);
+    queue_sample(12'000U);
+    REQUIRE(!sender.next_paced_data_packet(pacer, 12'099U));
+    REQUIRE(sender.next_paced_data_packet(pacer, 12'100U));
+    REQUIRE_EQ(sender.total_abandonment_probes_sent(), 2U);
+
+    std::array<std::byte, 64> storage {};
+    const auto zero = encode_and_decode(
+        {.kind = ReliabilityActionKind::acknowledgement,
+            .acknowledgement = {.kind = AcknowledgementKind::full,
+                .acknowledgement_number = 1U,
+                .next_sequence = SequenceNumber {100},
+                .available_receive_buffer_packets = 0U}},
+        storage);
+    REQUIRE(sender.receive(zero, 12'200U));
+    REQUIRE_EQ(sender.drop_expired_sender_message(13'001U).size, 1U);
+    queue_sample(23'000U);
+    REQUIRE(!sender.next_paced_data_packet(pacer, 23'000U));
+}
+
 TEST(sensor_profile_repeats_single_sequence_retirement_until_cumulative_ack)
 {
     ReliabilitySession sender {{

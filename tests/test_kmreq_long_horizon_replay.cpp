@@ -444,20 +444,18 @@ std::vector<int> supported_crypto_modes()
 #endif
 }
 
-void require_clean_km_stats(SRTSOCKET socket, bool expect_sender_secured = true)
+void require_clean_km_stats(SRTSOCKET socket)
 {
-    const auto expected_sender =
-        expect_sender_secured ? SRT_KM_S_SECURED : SRT_KM_S_SECURING;
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds {1000};
     while (std::chrono::steady_clock::now() < deadline) {
-        if (get_int(socket, SRTO_SNDKMSTATE) == expected_sender
+        if (get_int(socket, SRTO_SNDKMSTATE) == SRT_KM_S_SECURED
             && get_int(socket, SRTO_RCVKMSTATE) == SRT_KM_S_SECURED) {
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds {2});
     }
-    REQUIRE_EQ(get_int(socket, SRTO_SNDKMSTATE), expected_sender);
+    REQUIRE_EQ(get_int(socket, SRTO_SNDKMSTATE), SRT_KM_S_SECURED);
     REQUIRE_EQ(get_int(socket, SRTO_RCVKMSTATE), SRT_KM_S_SECURED);
     SRT_TRACEBSTATS stats {};
     REQUIRE_EQ(srt_bstats(socket, &stats, 0), 0);
@@ -717,7 +715,9 @@ TEST(kmreq_long_horizon_legacy_ctr_and_gcm_bounded_and_recovery)
                 exchange_exact_payloads(pair.caller, pair.accepted, 5, seq, 8);
             }
             require_clean_km_stats(pair.caller);
-            require_clean_km_stats(pair.accepted, false);
+            // SECDIST establishes the reverse direction during the handshake,
+            // even when the application only sends from the caller.
+            require_clean_km_stats(pair.accepted);
             caller_obs.detach();
         }
 

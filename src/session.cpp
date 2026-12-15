@@ -821,9 +821,13 @@ std::optional<OutboundPacket> ReliabilitySession::next_paced_data_packet(
         if (abandonment_probe && !packet->header.retransmitted) {
             constexpr std::uint64_t minimum_probe_cooldown_microseconds =
                 50'000U;
-            const std::uint64_t cooldown =
-                std::max<std::uint64_t>(rtt_.smoothed_microseconds(),
-                    minimum_probe_cooldown_microseconds);
+            // Sensor samples expire independently of Live TLPKTDROP. A
+            // fresh source establishes the DATA horizon needed to apply
+            // repeated retirements, at most once per retirement interval.
+            const std::uint64_t cooldown = is_sensor_profile_
+                ? sensor_retirement_repeat_interval_microseconds
+                : std::max<std::uint64_t>(rtt_.smoothed_microseconds(),
+                      minimum_probe_cooldown_microseconds);
             total_abandonment_probe_ready_microseconds_ =
                 cooldown > (std::numeric_limits<std::uint64_t>::max)()
                         - now_microseconds
@@ -1256,9 +1260,11 @@ bool ReliabilitySession::peer_window_allows_new_packet() const noexcept
 
 bool ReliabilitySession::total_abandonment_probe_eligible() const noexcept
 {
+    const bool can_probe = is_sensor_profile_
+        ? sensor_retired_prefix_.has_value() || send_buffer_.has_retained_drop()
+        : live_options_.sender_too_late_packet_drop;
     if (!peer_window_edge_configured_
-        || reliability_mode_ != ReliabilityMode::live
-        || !live_options_.sender_too_late_packet_drop
+        || reliability_mode_ != ReliabilityMode::live || !can_probe
         || !peer_window_last_grant_positive_
         || peer_window_edge_position_ <= validated_peer_ack_position_
         || send_buffer_.packets_in_flight() != 0U
@@ -1411,7 +1417,10 @@ void ReliabilitySession::append_pending_drop_requests(
 std::optional<std::uint64_t>
 ReliabilitySession::receiver_startup_nak_cap_microseconds() const noexcept
 {
-    if (reliability_mode_ != ReliabilityMode::live || rtt_.has_sample()) {
+    // A negotiated packet filter already coordinates recovery with ARQ.
+    // Keep its normal loss-report cadence during startup.
+    if (reliability_mode_ != ReliabilityMode::live || rtt_.has_sample()
+        || packet_filter_policy_.enabled()) {
         return std::nullopt;
     }
     std::uint64_t receive_delay_microseconds = 0U;
