@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Complete a Windows SDK draft upload without replacing existing assets."""
+"""Add release assets without replacing existing ones.
+
+Drafts only, unless --allow-published is given: that adds files missing from a
+published release (packages built after it was published) and still refuses to
+replace or touch any asset already there.
+"""
 from __future__ import annotations
 
 import argparse
@@ -13,9 +18,9 @@ def gh_json(*args: str):
     return json.loads(subprocess.check_output(["gh", *args], text=True))
 
 
-def upload(repo: str, tag: str, files: list[Path]) -> None:
+def upload(repo: str, tag: str, files: list[Path], allow_published: bool = False) -> None:
     release = gh_json("release", "view", tag, "--repo", repo, "--json", "databaseId,isDraft")
-    if not release["isDraft"]:
+    if not release["isDraft"] and not allow_published:
         raise ValueError(f"Refusing to modify published release {tag}")
     pages = gh_json("api", "--paginate", "--slurp",
                     f"repos/{repo}/releases/{release['databaseId']}/assets?per_page=100")
@@ -40,6 +45,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--allow-published", action="store_true",
+                        help="add missing assets to a published release; existing assets are never replaced")
     parser.add_argument("files", nargs="+", type=Path)
     args = parser.parse_args()
-    upload(args.repo, args.tag, args.files)
+    upload(args.repo, args.tag, args.files, args.allow_published)
