@@ -273,6 +273,19 @@ public:
         std::size_t* newly_queued_bytes = nullptr,
         std::uint64_t now_microseconds = 0,
         std::uint64_t minimum_repeat_microseconds = 0) noexcept;
+    // Promotes any coalesced early repeat NAKs whose repeat guard has elapsed.
+    void promote_due_deferred_retransmissions(std::uint64_t now_microseconds,
+        std::uint64_t minimum_repeat_microseconds,
+        std::size_t* newly_queued_packets = nullptr,
+        std::size_t* newly_queued_bytes = nullptr) noexcept;
+    [[nodiscard]] std::optional<std::uint64_t>
+    next_deferred_retransmission_deadline(
+        std::uint64_t minimum_repeat_microseconds) const noexcept;
+    [[nodiscard]] std::size_t
+    deferred_retransmission_count() const noexcept
+    {
+        return deferred_retransmission_count_;
+    }
     // Commit the repeat clock only after the retransmission reached the wire.
     void note_retransmission_sent(
         SequenceNumber sequence, std::uint64_t now_microseconds) noexcept;
@@ -366,6 +379,7 @@ private:
         bool group_recovery_gap : 1 = false;
         bool retransmission_queued : 1 = false;
         bool has_retransmission_send_time : 1 = false;
+        bool retransmission_deferred : 1 = false;
     };
     static_assert(std::is_trivially_copyable_v<Slot>);
     static_assert(sizeof(Slot) == 64U, "sender slot must fit one cache line");
@@ -438,6 +452,8 @@ private:
     std::size_t retransmission_head_ = 0;
     std::size_t retransmission_size_ = 0;
     std::uint64_t retransmission_revision_ = 0;
+    std::size_t deferred_retransmission_count_ = 0;
+    std::uint64_t earliest_deferred_retransmission_send_microseconds_ = 0;
     std::size_t drop_request_head_ = 0;
     std::size_t drop_request_size_ = 0;
     std::size_t packets_in_flight_ = 0;

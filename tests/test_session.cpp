@@ -8953,3 +8953,128 @@ TEST(session_live_compaction_preserves_unacknowledged_group_recovery_gaps)
         REQUIRE_EQ(pending->header.sequence, first.next());
     }
 }
+
+TEST(session_startup_nak_coordinates_wake_and_range_age_before_first_rtt)
+{
+    for (const std::uint16_t latency_ms : {std::uint16_t {40}, std::uint16_t {120}}) {
+        const std::uint64_t expected_cap =
+            std::max<std::uint64_t>(20'000U, static_cast<std::uint64_t>(latency_ms) * 250U);
+        ReliabilitySession receiver {{
+            .local_initial_sequence = SequenceNumber {100},
+            .peer_initial_sequence = SequenceNumber {10},
+            .send_capacity_packets = 16,
+            .receive_capacity_packets = 16,
+        }};
+        receiver.configure_live(
+            {.receive_tsbpd = true,
+                .periodic_nak = true,
+                .retransmit_flag = true,
+                .receive_delay_milliseconds = latency_ms},
+            0, PacketTimestamp {0});
+        REQUIRE(!receiver.rtt().has_sample());
+
+        const std::array payload {std::byte {'g'}};
+        const PacketView data {
+            .kind = PacketKind::data,
+            .data = {.sequence = SequenceNumber {12},
+                .message_number = 3,
+                .boundary = MessageBoundary::solo},
+            .payload = payload,
+        };
+        const auto count_naks = [](const ReliabilityActions& actions) {
+            std::size_t count = 0;
+            for (std::size_t i = 0; i < actions.size; ++i) {
+                if (actions.values[i].kind == ReliabilityActionKind::loss_report) {
+                    ++count;
+                }
+            }
+            return count;
+        };
+
+        const auto initial = receiver.receive(data, 1'000);
+        REQUIRE(initial);
+        REQUIRE_EQ(count_naks(initial.actions), 1U);
+        // Before the coordinated startup cap elapses, no repeat NAK fires.
+        REQUIRE_EQ(count_naks(receiver.poll_timers(1'000 + expected_cap - 1U)), 0U);
+        // Exactly at startup_cap, both wake and per-range age allow the repeat.
+        REQUIRE_EQ(count_naks(receiver.poll_timers(1'000 + expected_cap)), 1U);
+        // Second repeat obeys the same startup cap until an RTT sample arrives.
+        REQUIRE_EQ(count_naks(receiver.poll_timers(1'000 + 2U * expected_cap - 1U)), 0U);
+        REQUIRE_EQ(count_naks(receiver.poll_timers(1'000 + 2U * expected_cap)), 1U);
+    }
+}
+
+TEST(session_sender_startup_guard_defers_and_coalesces_early_repeat_naks)
+{
+    ReliabilitySession sender {{
+        .local_initial_sequence = SequenceNumber {500},
+        .peer_initial_sequence = SequenceNumber {100},
+        .send_capacity_packets = 16,
+        .receive_capacity_packets = 16,
+        .maximum_payload_size = 16,
+    }};
+    sender.configure_efficient_retransmission(true, true);
+    sender.configure_live(
+        {.send_tsbpd = true,
+            .periodic_nak = true,
+            .peer_receive_delay_milliseconds = 120,
+            .peer_periodic_nak = true},
+        0, PacketTimestamp {0});
+    REQUIRE(!sender.rtt().has_sample());
+
+    const std::array payload {std::byte {'a'}};
+    REQUIRE_EQ(sender.queue_message(payload, PacketTimestamp {10}), Error::none);
+    const auto original = sender.next_data_packet();
+    REQUIRE(original.has_value());
+    sender.note_data_packet_sent(10'000);
+
+    std::array<std::byte, 64> nak_storage {};
+    const auto nak = encode_and_decode(
+        {.kind = ReliabilityActionKind::loss_report,
+            .loss = {SequenceNumber {500}, SequenceNumber {500}}},
+        nak_storage);
+
+    // First NAK queues immediate RETX #1.
+    REQUIRE(sender.receive(nak, 20'000));
+    const auto retx1 = sender.next_data_packet();
+    REQUIRE(retx1.has_value());
+    REQUIRE(retx1->header.retransmitted);
+    sender.note_retransmission_sent(SequenceNumber {500}, 20'000);
+
+    // Early repeat NAK arrives at +27 ms (before the 30 ms startup guard = 120/4).
+    // It must be coalesced and deferred until 50'000 us, not discarded.
+    REQUIRE(sender.receive(nak, 47'000));
+    REQUIRE(!sender.next_data_packet().has_value());
+    REQUIRE_EQ(sender.send_buffer().deferred_retransmission_count(), 1U);
+    REQUIRE(sender.next_control_deadline(47'000) <= 50'000U);
+
+    // A duplicate NAK inside the guard must not push the deadline out.
+    REQUIRE(sender.receive(nak, 49'000));
+    REQUIRE_EQ(sender.send_buffer().deferred_retransmission_count(), 1U);
+    REQUIRE_EQ(sender.service_pending_naks(49'999).sender_loss_packets, 0U);
+    REQUIRE(!sender.next_data_packet().has_value());
+
+    // At 50'000 us (+30 ms), the single coalesced repeat promotes automatically.
+    const auto promoted = sender.service_pending_naks(50'000);
+    REQUIRE_EQ(promoted.sender_loss_packets, 1U);
+    REQUIRE_EQ(sender.send_buffer().deferred_retransmission_count(), 0U);
+    const auto retx2 = sender.next_data_packet();
+    REQUIRE(retx2.has_value());
+    REQUIRE(retx2->header.retransmitted);
+    REQUIRE_EQ(retx2->header.sequence, SequenceNumber {500});
+    sender.note_retransmission_sent(SequenceNumber {500}, 50'000);
+
+    // A deferred repeat must cancel cleanly if cumulative ACK retires the packet.
+    REQUIRE(sender.receive(nak, 60'000));
+    REQUIRE_EQ(sender.send_buffer().deferred_retransmission_count(), 1U);
+    std::array<std::byte, 64> ack_storage {};
+    const auto ack = encode_and_decode(
+        {.kind = ReliabilityActionKind::acknowledgement,
+            .acknowledgement = {.kind = AcknowledgementKind::lite,
+                .next_sequence = SequenceNumber {501}}},
+        ack_storage);
+    REQUIRE(sender.receive(ack, 65'000));
+    REQUIRE_EQ(sender.send_buffer().deferred_retransmission_count(), 0U);
+    REQUIRE_EQ(sender.service_pending_naks(90'000).sender_loss_packets, 0U);
+    REQUIRE(!sender.next_data_packet().has_value());
+}

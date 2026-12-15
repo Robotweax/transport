@@ -857,8 +857,14 @@ public:
         if (pending_nak_count_ != 0U) {
             return now;
         }
-        const auto deadline =
+        auto deadline =
             timer_scheduler_.next_deadline(now, should_retry_window_reopen());
+        if (const auto deferred =
+                send_buffer_.next_deferred_retransmission_deadline(
+                    sender_retransmission_repeat_guard_microseconds());
+            deferred.has_value()) {
+            deadline = std::min(deadline, *deferred);
+        }
         if (!peer_window_may_be_spent()) {
             return deadline;
         }
@@ -1181,6 +1187,14 @@ private:
     void compact_file_retired_prefix(bool force_live = false) noexcept;
     void compact_sensor_retired_prefix() noexcept;
     void prune_peer_window_sequence() noexcept;
+    [[nodiscard]] std::optional<std::uint64_t>
+    receiver_startup_nak_cap_microseconds() const noexcept;
+    [[nodiscard]] std::uint32_t
+    receiver_periodic_nak_interval_microseconds() const noexcept;
+    [[nodiscard]] std::uint64_t
+    receiver_loss_report_retry_interval_microseconds() const noexcept;
+    [[nodiscard]] std::uint64_t
+    sender_retransmission_repeat_guard_microseconds() const noexcept;
     void update_loss_timer(
         std::uint64_t now_microseconds) noexcept;
     void observe_tsbpd_drift(PacketTimestamp timestamp,

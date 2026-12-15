@@ -1266,6 +1266,77 @@ void ReliabilitySession::append_pending_drop_requests(
     }
 }
 
+std::optional<std::uint64_t>
+ReliabilitySession::receiver_startup_nak_cap_microseconds() const noexcept
+{
+    if (reliability_mode_ != ReliabilityMode::live || rtt_.has_sample()) {
+        return std::nullopt;
+    }
+    std::uint64_t receive_delay_microseconds = 0U;
+    if (tsbpd_clock_.has_value()) {
+        receive_delay_microseconds = tsbpd_clock_->delay_microseconds();
+    } else if (live_options_.receive_tsbpd) {
+        receive_delay_microseconds =
+            static_cast<std::uint64_t>(live_options_.receive_delay_milliseconds)
+            * 1'000ULL;
+    }
+    if (receive_delay_microseconds == 0U) {
+        return std::nullopt;
+    }
+    return std::max<std::uint64_t>(
+        minimum_nak_interval_microseconds, receive_delay_microseconds / 4ULL);
+}
+
+std::uint32_t
+ReliabilitySession::receiver_periodic_nak_interval_microseconds() const noexcept
+{
+    const std::uint32_t normal_wake = rtt_.nak_interval_microseconds();
+    const auto startup_cap = receiver_startup_nak_cap_microseconds();
+    if (!startup_cap.has_value()) {
+        return normal_wake;
+    }
+    return static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(normal_wake, *startup_cap));
+}
+
+std::uint64_t
+ReliabilitySession::receiver_loss_report_retry_interval_microseconds()
+    const noexcept
+{
+    const std::uint64_t normal_age =
+        static_cast<std::uint64_t>(rtt_.smoothed_microseconds())
+        + 4ULL * rtt_.variation_microseconds();
+    const auto startup_cap = receiver_startup_nak_cap_microseconds();
+    if (!startup_cap.has_value()) {
+        return normal_age;
+    }
+    return std::min(normal_age, *startup_cap);
+}
+
+std::uint64_t
+ReliabilitySession::sender_retransmission_repeat_guard_microseconds()
+    const noexcept
+{
+    if (!efficient_retransmission_
+        || !(peer_periodic_nak_ || live_options_.peer_periodic_nak
+            || live_options_.periodic_nak)) {
+        return 0U;
+    }
+    const std::uint64_t normal_guard = rtt_.smoothed_microseconds();
+    if (reliability_mode_ == ReliabilityMode::live && live_options_.send_tsbpd
+        && live_options_.peer_receive_delay_milliseconds > 0U
+        && !rtt_.has_sample()) {
+        const std::uint64_t peer_delay_microseconds =
+            static_cast<std::uint64_t>(
+                live_options_.peer_receive_delay_milliseconds)
+            * 1'000ULL;
+        const std::uint64_t startup_cap = std::max<std::uint64_t>(
+            minimum_nak_interval_microseconds, peer_delay_microseconds / 4ULL);
+        return std::min(normal_guard, startup_cap);
+    }
+    return normal_guard;
+}
+
 void ReliabilitySession::update_loss_timer(
     std::uint64_t now_microseconds) noexcept
 {
@@ -1283,7 +1354,7 @@ void ReliabilitySession::update_loss_timer(
     timer_scheduler_.set_loss_state(
         losses_outstanding && periodic_nak_enabled_,
         now_microseconds,
-        rtt_.nak_interval_microseconds(),
+        receiver_periodic_nak_interval_microseconds(),
         true);
 }
 
@@ -2148,6 +2219,7 @@ ReliabilityProcessResult ReliabilitySession::receive(
                 decoded.acknowledgement.round_trip_time_microseconds,
                 decoded.acknowledgement.round_trip_time_variance_microseconds,
                 has_received_data_, now_microseconds);
+            update_loss_timer(now_microseconds);
             if (file_rate_controller_.has_value()) {
                 file_rate_controller_->on_ack(acknowledged, now_microseconds,
                     decoded.acknowledgement.receive_rate_packets_per_second,
@@ -3077,11 +3149,14 @@ ReliabilityProcessResult ReliabilitySession::service_pending_naks(
     pending_nak_count_ = kept;
     const SequenceNumber removed_sentinel =
         floor.advanced(SequenceNumber::mask);
-    const std::uint64_t minimum_repeat = efficient_retransmission_
-            && (peer_periodic_nak_ || live_options_.peer_periodic_nak
-                || live_options_.periodic_nak)
-        ? rtt_.smoothed_microseconds()
-        : 0U;
+    const std::uint64_t minimum_repeat =
+        sender_retransmission_repeat_guard_microseconds();
+    std::size_t promoted_packets = 0;
+    std::size_t promoted_bytes = 0;
+    send_buffer_.promote_due_deferred_retransmissions(
+        now_microseconds, minimum_repeat, &promoted_packets, &promoted_bytes);
+    result.sender_loss_packets += promoted_packets;
+    result.sender_loss_bytes += promoted_bytes;
     std::size_t alive = pending_nak_count_;
     const auto compact_removed = [&]() noexcept {
         if (alive == pending_nak_count_) {
@@ -3216,8 +3291,7 @@ ReliabilityActions ReliabilitySession::poll_timers(
             // The scheduler already owns the 20 ms polling floor. A second
             // per-range floor would delay new gaps on low-RTT connections.
             const std::uint64_t retry_interval =
-                static_cast<std::uint64_t>(rtt_.smoothed_microseconds())
-                + 4ULL * rtt_.variation_microseconds();
+                receiver_loss_report_retry_interval_microseconds();
             switch (
                 packet_filter_policy_
                     .effective_arq_level()) {

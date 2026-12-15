@@ -68,6 +68,8 @@ bool SendBuffer::synchronize_empty(
     retained_drop_count_ = 0U;
     first_buffered_enqueue_microseconds_ = 0U;
     last_buffered_enqueue_microseconds_ = 0U;
+    deferred_retransmission_count_ = 0U;
+    earliest_deferred_retransmission_send_microseconds_ = 0U;
     return true;
 }
 
@@ -336,6 +338,13 @@ void SendBuffer::discard_slot(
     slot.group_abandoned = retain_drop_marker && slot.group_abandoned;
     slot.retransmission_queued = false;
     slot.has_retransmission_send_time = false;
+    if (slot.retransmission_deferred) {
+        slot.retransmission_deferred = false;
+        --deferred_retransmission_count_;
+        if (deferred_retransmission_count_ == 0U) {
+            earliest_deferred_retransmission_send_microseconds_ = 0U;
+        }
+    }
     if (retain_drop_marker) {
         if (!was_dropped) {
             std::construct_at(&slot.metadata.dropped);
@@ -495,6 +504,13 @@ bool SendBuffer::queue_retransmission(
     if (new_work)
         ++retransmission_revision_;
     slot->retransmission_queued = true;
+    if (slot->retransmission_deferred) {
+        slot->retransmission_deferred = false;
+        --deferred_retransmission_count_;
+        if (deferred_retransmission_count_ == 0U) {
+            earliest_deferred_retransmission_send_microseconds_ = 0U;
+        }
+    }
     return true;
 }
 
@@ -1053,7 +1069,7 @@ Error SendBuffer::request_retransmission(SequenceRange range,
     for (std::uint32_t index = 0; index < count; ++index) {
         const SequenceNumber sequence =
             range.first.advanced(index);
-        const auto* slot = find(sequence);
+        auto* slot = find(sequence);
         if (slot != nullptr && !slot->dropped
             && minimum_repeat_microseconds != 0U
             && slot->has_retransmission_send_time
@@ -1063,6 +1079,20 @@ Error SendBuffer::request_retransmission(SequenceRange range,
                         - slot->metadata.live
                             .last_retransmission_send_microseconds
                     < minimum_repeat_microseconds)) {
+            if (slot->occupied && slot->sent && !slot->retransmission_queued
+                && (!slot->external_original || slot->submitted)
+                && !slot->retransmission_deferred) {
+                slot->retransmission_deferred = true;
+                const std::uint64_t sent_at =
+                    slot->metadata.live.last_retransmission_send_microseconds;
+                if (deferred_retransmission_count_ == 0U
+                    || sent_at
+                        < earliest_deferred_retransmission_send_microseconds_) {
+                    earliest_deferred_retransmission_send_microseconds_ =
+                        sent_at;
+                }
+                ++deferred_retransmission_count_;
+            }
             continue;
         }
         const bool newly_queued =
@@ -1085,6 +1115,88 @@ Error SendBuffer::request_retransmission(SequenceRange range,
     return Error::none;
 }
 
+void SendBuffer::promote_due_deferred_retransmissions(
+    std::uint64_t now_microseconds,
+    std::uint64_t minimum_repeat_microseconds,
+    std::size_t* newly_queued_packets,
+    std::size_t* newly_queued_bytes) noexcept
+{
+    if (newly_queued_packets != nullptr) {
+        *newly_queued_packets = 0U;
+    }
+    if (newly_queued_bytes != nullptr) {
+        *newly_queued_bytes = 0U;
+    }
+    if (deferred_retransmission_count_ == 0U) {
+        return;
+    }
+    const auto maximum = (std::numeric_limits<std::uint64_t>::max)();
+    const std::uint64_t earliest_due =
+        earliest_deferred_retransmission_send_microseconds_
+        + std::min(minimum_repeat_microseconds,
+            maximum - earliest_deferred_retransmission_send_microseconds_);
+    if (now_microseconds < earliest_due) {
+        return;
+    }
+    bool found_remaining = false;
+    std::uint64_t next_earliest = 0U;
+    for (std::size_t offset = 0;
+        offset < sequence_span_ && deferred_retransmission_count_ != 0U;
+        ++offset) {
+        auto& slot = slots_[wrap(head_, offset)];
+        if (!slot.occupied || slot.dropped || !slot.sent
+            || !slot.retransmission_deferred) {
+            continue;
+        }
+        const std::uint64_t sent_at =
+            slot.metadata.live.last_retransmission_send_microseconds;
+        const bool due = !slot.has_retransmission_send_time
+            || minimum_repeat_microseconds == 0U
+            || (now_microseconds >= sent_at
+                && now_microseconds - sent_at >= minimum_repeat_microseconds);
+        if (!due) {
+            if (!found_remaining || sent_at < next_earliest) {
+                next_earliest = sent_at;
+                found_remaining = true;
+            }
+            continue;
+        }
+        const SequenceNumber sequence =
+            first_sequence_.advanced(static_cast<std::uint32_t>(offset));
+        const bool newly_queued = !slot.retransmission_queued;
+        const std::size_t plaintext_size =
+            newly_queued ? slot.plaintext_size : 0U;
+        if (queue_retransmission(sequence)) {
+            if (newly_queued) {
+                if (newly_queued_packets != nullptr) {
+                    ++*newly_queued_packets;
+                }
+                if (newly_queued_bytes != nullptr) {
+                    *newly_queued_bytes += plaintext_size;
+                }
+            }
+        } else if (!found_remaining || sent_at < next_earliest) {
+            next_earliest = sent_at;
+            found_remaining = true;
+        }
+    }
+    earliest_deferred_retransmission_send_microseconds_ =
+        found_remaining ? next_earliest : 0U;
+}
+
+std::optional<std::uint64_t>
+SendBuffer::next_deferred_retransmission_deadline(
+    std::uint64_t minimum_repeat_microseconds) const noexcept
+{
+    if (deferred_retransmission_count_ == 0U) {
+        return std::nullopt;
+    }
+    const auto maximum = (std::numeric_limits<std::uint64_t>::max)();
+    return earliest_deferred_retransmission_send_microseconds_
+        + std::min(minimum_repeat_microseconds,
+            maximum - earliest_deferred_retransmission_send_microseconds_);
+}
+
 void SendBuffer::note_retransmission_sent(
     SequenceNumber sequence, std::uint64_t now_microseconds) noexcept
 {
@@ -1094,6 +1206,13 @@ void SendBuffer::note_retransmission_sent(
         slot->has_retransmission_send_time = true;
         slot->metadata.live.last_retransmission_send_microseconds =
             now_microseconds;
+        if (slot->retransmission_deferred) {
+            slot->retransmission_deferred = false;
+            --deferred_retransmission_count_;
+            if (deferred_retransmission_count_ == 0U) {
+                earliest_deferred_retransmission_send_microseconds_ = 0U;
+            }
+        }
     }
 }
 

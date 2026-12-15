@@ -278,6 +278,7 @@ public:
         PacketTimestamp handshake_timestamp,
         std::uint32_t delay_microseconds) noexcept;
 
+    [[nodiscard]] std::uint32_t delay_microseconds() const noexcept;
     [[nodiscard]] std::uint64_t delivery_time(
         PacketTimestamp timestamp) noexcept;
     // Control timestamps may be projected, but must not advance the DATA
