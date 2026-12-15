@@ -55,19 +55,23 @@ its web UI or `copr-cli build <owner>/<project> <source-rpm>` after its
 owner has configured a project and the desired chroots. Neither upload is
 performed by CI, and no package repository credentials belong in this tree.
 
-A manual run of the Packaging workflow with `release_tag` set (for example
-`v0.4.0`) requalifies every target against that tag's pinned source and then
-attaches the binary `.deb`, `.rpm` and FreeBSD `.pkg` files plus
-`SHA256SUMS-packages` to the existing draft release. It refuses a published
-release and never creates one. Release asset names replace `~` with `.`; the
-version inside each package is unchanged. These files are unsigned; an apt or
-dnf repository with a signing key is a separate decision.
+Run **Packaging** manually with an empty `release_tag` to qualify packages
+without uploading them. To attach packages to an existing release, set
+`release_tag` to the tag pinned by the active source manifest. The workflow
+accepts drafts by default. For an already published release such as `v0.4.0`,
+set both `release_tag=v0.4.0` and `published_release=true`.
 
-If an upload stops partway through, rerun the failed **Attach packages to draft
-release** job in the original workflow run while its artifact is retained. The
-job downloads the exact qualified package bundle from that run, verifies its
-checksums, and uploads any missing assets after checking the digests of assets
-already on the draft.
+After qualification, **Attach packages to the release** uploads the binary
+`.deb`, `.rpm` and FreeBSD `.pkg` files plus `SHA256SUMS-packages`. It never
+creates a release or replaces an asset. Release asset names replace `~` with
+`.` and the version inside each package is unchanged. The packages are unsigned.
+An apt or dnf repository with a signing key is a separate decision.
+
+If an upload stops partway through, rerun the failed **Attach packages to the
+release** job in the original workflow run while its artifact is retained.
+This reuses the exact qualified bundle and verifies its checksums. The job
+skips matching assets and stops before uploading any missing files if an
+existing asset is incomplete or its digest differs.
 
 To repeat the CI test on a Docker host, download the pinned archive, verify
 the SHA-256 above, and mount it as `/source.tar.gz`, this repository as

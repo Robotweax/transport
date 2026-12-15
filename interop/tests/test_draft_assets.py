@@ -56,3 +56,20 @@ class DraftAssetTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "published"):
                 assets.upload("org/repo", "v1", self.paths)
             run.assert_not_called()
+
+    def test_published_release_accepts_only_missing_files_when_allowed(self):
+        published = {"databaseId": 123, "isDraft": False}
+        with patch.object(assets, "gh_json", side_effect=[published, [[self.uploaded(self.paths[1])]]]), \
+                patch.object(assets.subprocess, "run") as run:
+            assets.upload("org/repo", "v1", self.paths, allow_published=True)
+            run.assert_called_once_with(["gh", "release", "upload", "v1", "--repo", "org/repo",
+                                         str(self.paths[0])], check=True)
+
+    def test_published_release_conflict_is_refused_when_allowed(self):
+        published = {"databaseId": 123, "isDraft": False}
+        conflict = self.uploaded(self.paths[1]) | {"digest": "sha256:wrong"}
+        with patch.object(assets, "gh_json", side_effect=[published, [[conflict]]]), \
+                patch.object(assets.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "SHA256SUMS"):
+                assets.upload("org/repo", "v1", self.paths, allow_published=True)
+            run.assert_not_called()

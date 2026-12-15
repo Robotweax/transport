@@ -1,0 +1,150 @@
+name: Windows portable zips for a published release
+
+# Builds the portable SDK zips for a release that was published before they
+# existed, without rebuilding or re-signing anything: each zip holds exactly
+# the payload of the signed installer already attached to the release, checked
+# file by file against the checksums.json inside it. The zips are then tested
+# like release zips and added to the release; existing assets are never touched.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Published v* release whose signed installers supply the payload'
+        required: true
+      publish:
+        description: 'Add the zips and SHA256SUMS-portable to the release (off: build and test only)'
+        type: boolean
+        default: false
+  # Pull requests build and test from the latest published release; they never publish.
+  pull_request:
+    paths:
+      - '.github/workflows/windows-portable-backfill.yml'
+      - 'packaging/windows/package-portable.ps1'
+      - 'packaging/windows/test-portable.ps1'
+      - 'packaging/windows/upload_draft_assets.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-portable-backfill-${{ github.event_name }}-${{ inputs.release_tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and test portable zips from the signed installers
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      tag_commit: ${{ steps.source.outputs.tag_commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the tag and download its signed installers
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$RELEASE_TAG" ]]; then
+            test "$GITHUB_EVENT_NAME" = pull_request
+            RELEASE_TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          fi
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release tag: $RELEASE_TAG" >&2; exit 1; }
+          tag_object=$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{tag}")
+          tag_commit=$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")
+          git merge-base --is-ancestor "$tag_commit" origin/main
+          python tools/verify_release_tag.py --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --commit "$tag_commit" --object "$tag_object"
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
+          version=${RELEASE_TAG#v}
+          mkdir installers
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir installers \
+            --pattern "robotweax-srt-${version}-windows-sdk-*.exe" --pattern SHA256SUMS
+          {
+            echo "version=$version"
+            echo "tag_commit=$tag_commit"
+            echo "commit_time=$(git show -s --format=%ct "$tag_commit")"
+          } >> "$GITHUB_OUTPUT"
+      - name: Verify the signatures and the release checksums
+        shell: pwsh
+        env:
+          SDK_VERSION: ${{ steps.source.outputs.version }}
+        run: ./packaging/windows/verify-signed-installers.ps1 -Installers installers -Version $env:SDK_VERSION -Publisher 'Robotweax GmbH' -RequireManifest
+      - name: Extract each installer payload and build its portable zip
+        shell: pwsh
+        env:
+          SDK_VERSION: ${{ steps.source.outputs.version }}
+          COMMIT_TIME: ${{ steps.source.outputs.commit_time }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          foreach ($backend in 'openssl', 'bcrypt') {
+            $installer = (Resolve-Path "installers/robotweax-srt-$env:SDK_VERSION-windows-sdk-$backend.exe").Path
+            $target = Join-Path $env:RUNNER_TEMP "installed-$backend"
+            $process = Start-Process -Wait -PassThru $installer -ArgumentList "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$target`""
+            if ($process.ExitCode -ne 0) { throw "$backend installer exited with $($process.ExitCode)" }
+            # The payload is everything the installer copied; Inno Setup adds only its uninstaller.
+            $sdk = Join-Path $env:RUNNER_TEMP "payload-$backend"
+            Copy-Item -Recurse $target $sdk
+            Get-ChildItem $sdk -File -Filter 'unins*' | Remove-Item
+            # package-portable.ps1 refuses any file missing from or not matching checksums.json.
+            ./packaging/windows/package-portable.ps1 -SdkRoot $sdk -Version $env:SDK_VERSION -Backend $backend -Destination portable -Timestamp ([long]$env:COMMIT_TIME)
+            $process = Start-Process -Wait -PassThru (Join-Path $target 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+            if ($process.ExitCode -ne 0) { throw "$backend uninstaller exited with $($process.ExitCode)" }
+          }
+      - name: Test the portable zips
+        shell: pwsh
+        env:
+          SDK_VERSION: ${{ steps.source.outputs.version }}
+        run: ./packaging/windows/test-portable.ps1 -Archives portable -Version $env:SDK_VERSION
+      - name: Write SHA256SUMS-portable
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd portable
+          test "$(ls *.zip | wc -l)" -eq 2
+          sha256sum -- *.zip > SHA256SUMS-portable
+          cat SHA256SUMS-portable
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-sdk-portable-backfill
+          path: |
+            portable/*.zip
+            portable/SHA256SUMS-portable
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Add the portable zips to the release
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-sdk-portable-backfill
+          path: portable
+      - name: Upload missing zips without replacing any asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          TAG_COMMIT: ${{ needs.build.outputs.tag_commit }}
+        run: |
+          set -euo pipefail
+          (cd portable && sha256sum --check SHA256SUMS-portable)
+          python3 tools/verify_release_tag.py --repo "$GH_REPO" --tag "$RELEASE_TAG" --commit "$TAG_COMMIT"
+          python3 packaging/windows/upload_draft_assets.py --repo "$GH_REPO" --tag "$RELEASE_TAG" --allow-published \
+            portable/*.zip portable/SHA256SUMS-portable
