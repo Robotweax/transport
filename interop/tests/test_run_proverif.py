@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import difflib
 import importlib.util
+import io
 import json
 from pathlib import Path
+import re
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -168,6 +171,84 @@ class RunProverifManifestTests(unittest.TestCase):
             run_proverif.lookup_manifest_spec(
                 manifest, Path("formal/unknown.pv"), expect_failure=False
             )
+
+    def test_parse_proverif_results_handles_real_proverif_205_outputs(self) -> None:
+        # Real ProVerif 2.05 output emits "cannot be proved." WITHOUT "is",
+        # while true/false queries emit "is true." / "is false." and weaksecret
+        # emits "RESULT Weak secret <name> is true.".
+        captured_stdout = "\n".join(
+            [
+                "Linear part:",
+                "Completing equations...",
+                "--------------------------------------------------------------",
+                "Verification summary:",
+                "RESULT not attacker(secret_payload_initial[]) is true.",
+                "RESULT Weak secret weak_passphrase is true.",
+                "RESULT event(A(x_1)) ==> event(B(x_1)) is false.",
+                "RESULT not attacker(s[]) cannot be proved.",
+                "--------------------------------------------------------------",
+            ]
+        )
+        parsed = run_proverif.parse_proverif_results(captured_stdout)
+        self.assertEqual(
+            parsed,
+            [
+                {"query": "not attacker(secret_payload_initial[])", "verdict": "true"},
+                {"query": "Weak secret weak_passphrase", "verdict": "true"},
+                {"query": "event(A(x_1)) ==> event(B(x_1))", "verdict": "false"},
+                {"query": "not attacker(s[])", "verdict": "cannot be proved"},
+            ],
+        )
+        # Ensure check_results_against_spec reports the explicit unproved
+        # reason rather than a misleading result-count mismatch.
+        passed, reason = run_proverif.check_results_against_spec(
+            parsed, expect_failure=False, spec={"expected_queries": 4}
+        )
+        self.assertFalse(passed)
+        self.assertIn("could not be proved", reason)
+        self.assertIn("not attacker(s[])", reason)
+
+    def test_manifest_flag_is_mandatory_and_all_is_exclusive(self) -> None:
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr):
+            with self.assertRaises(SystemExit) as ctx:
+                run_proverif.main(["--check-manifest"])
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("--manifest", stderr.getvalue())
+
+        with self.assertRaises(SystemExit) as ctx2:
+            run_proverif.main(
+                [
+                    "--manifest",
+                    str(ROOT / "formal" / "manifest.json"),
+                    "--all",
+                    "--model",
+                    str(ROOT / "formal" / "acp1_session_auth.pv"),
+                ]
+            )
+        self.assertIn("--all", str(ctx2.exception))
+
+    def test_ci_workflow_runs_exact_manifest_models_and_mutants(self) -> None:
+        manifest = json.loads(
+            (ROOT / "formal" / "manifest.json").read_text(encoding="utf-8")
+        )
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8"
+        )
+        ci_models = re.findall(r"--model\s+(formal/[^\s\\]+)", workflow)
+        ci_mutants = re.findall(r"--mutant\s+(formal/[^\s\\]+)", workflow)
+        self.assertEqual(
+            len(ci_models),
+            len(set(ci_models)),
+            f"duplicate --model entries in ci.yml: {ci_models}",
+        )
+        self.assertEqual(
+            len(ci_mutants),
+            len(set(ci_mutants)),
+            f"duplicate --mutant entries in ci.yml: {ci_mutants}",
+        )
+        self.assertEqual(set(ci_models), set(manifest["models"].keys()))
+        self.assertEqual(set(ci_mutants), set(manifest["mutants"].keys()))
 
 
 if __name__ == "__main__":

@@ -391,9 +391,12 @@ Error ReliabilitySession::skip_group_sequences(
     if (!send_buffer_.queue_range_drop_requests(skipped)) {
         return Error::buffer_too_small;
     }
+    const std::uint64_t skipped_start = send_buffer_.next_sequence_position();
     if (!send_buffer_.synchronize_empty(next_sequence)) {
         return Error::invalid_state;
     }
+    record_sender_dropped_range(
+        skipped_start, send_buffer_.next_sequence_position());
     if (!had_pending
         && current.distance_from(peer_acknowledged_sequence_) > 0) {
         peer_acknowledged_sequence_ = current;
@@ -427,12 +430,16 @@ Error ReliabilitySession::retire_group_prefix(
     if (!send_buffer_.queue_range_drop_requests(retired)) {
         return Error::buffer_too_small;
     }
+    const std::uint64_t retired_start =
+        send_buffer_.next_sequence_position() - send_buffer_.sequence_span();
     // This retires group-confirmed storage without fabricating a peer ACK or
     // changing this member's response time, RTT or congestion feedback.
     (void)send_buffer_.acknowledge_before(current);
     if (!send_buffer_.synchronize_empty(confirmed_sequence)) {
         return Error::invalid_state;
     }
+    record_sender_dropped_range(
+        retired_start, send_buffer_.next_sequence_position());
     // Keep the peer-ack floor inside the current sequence epoch across
     // repeated idle retirements (past 2^30 / 2^31 rollover) without
     // suppressing any still-queued or newly-queued DROPREQ range.
@@ -661,6 +668,8 @@ GroupFloorAckResult ReliabilitySession::acknowledge_group_floor(
             result.error = Error::invalid_control_payload;
             return result;
         }
+        const std::uint64_t unsent_start =
+            send_buffer_.next_sequence_position();
         const Error tail_error = send_buffer_.acknowledge_before(member_next);
         if (tail_error != Error::none) {
             result.error = tail_error;
@@ -691,6 +700,9 @@ GroupFloorAckResult ReliabilitySession::acknowledge_group_floor(
         prune_peer_window_sequence();
         validated_peer_ack_position_ =
             std::max(validated_peer_ack_position_, floor_abs_pos);
+        // Never attribute sequences this member never queued as clean ACK
+        // delivery on this path.
+        record_sender_dropped_range(unsent_start, floor_abs_pos);
         record_authenticated_peer_ack(floor_abs_pos);
         if (!request.caller_committed) {
             result.committed_now = true;

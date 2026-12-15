@@ -269,6 +269,8 @@ CryptoSession::CryptoSession(
 Error CryptoSession::start_peer_authentication(
     const peer_authentication::Exchange& exchange) noexcept
 {
+    if (key_material_erased_)
+        return Error::invalid_state;
     bool schedule_attached = shared_schedule_ != nullptr;
 #ifdef ROBOTWEAX_SRT_AG1_R6_FIXTURES
     if (ag1_r6::schedule_guard_mutant.load(std::memory_order_acquire)
@@ -348,7 +350,7 @@ Error CryptoSession::start_peer_authentication(
 Error CryptoSession::anchor_group_bound_pre_ack(
     std::uint64_t initial_position) noexcept
 {
-    if (!enabled() || !authenticated_data_enabled()
+    if (key_material_erased_ || !enabled() || !authenticated_data_enabled()
         || shared_schedule_ != nullptr || configuration_error_ != Error::none
         || prepared_sequence_position_known_ || packets_on_active_key_ != 0U
         || rotation_prepared_ || unacknowledged_sending_
@@ -369,6 +371,9 @@ Error CryptoSession::anchor_group_bound_pre_ack(
 
 Error CryptoSession::complete_group_bound_pre_ack() noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     if (!pre_ack_deferral_active_) {
         return Error::none;
     }
@@ -389,7 +394,7 @@ std::uint64_t CryptoSession::pre_ack_ceiling() const noexcept
 Error CryptoSession::start_session_authentication(
     bool caller, std::uint8_t version) noexcept
 {
-    if (session_authentication_ != nullptr || !enabled()
+    if (key_material_erased_ || session_authentication_ != nullptr || !enabled()
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         || peer_authentication_ || peer_authentication_passwordless_
 #endif
@@ -411,7 +416,7 @@ Error CryptoSession::establish_session_authentication(
     std::uint32_t peer_cookie,
     std::span<const std::byte> group_context) noexcept
 {
-    if (!session_authentication_)
+    if (key_material_erased_ || !session_authentication_)
         return Error::invalid_state;
     return session_authentication_->establish(
         std::span {passphrase_}.first(passphrase_size_), peer, local_socket_id,
@@ -425,7 +430,7 @@ Error CryptoSession::establish_and_verify_session_authentication(
     std::uint32_t peer_cookie, std::span<const std::byte> group_context,
     std::span<const std::byte> transcript) noexcept
 {
-    if (!session_authentication_)
+    if (key_material_erased_ || !session_authentication_)
         return Error::invalid_state;
     return session_authentication_->establish_and_verify(
         std::span {passphrase_}.first(passphrase_size_), peer, initial_material,
@@ -649,16 +654,19 @@ void CryptoSession::erase_key_material() noexcept
     }
     provider_.secure_erase(pending_key_material_.bytes);
     pending_key_material_.size = 0;
+    key_material_pending_ = false;
     provider_.secure_erase(key_material_response_.bytes);
     key_material_response_.size = 0;
     for (auto& material : received_key_material_history_) {
         provider_.secure_erase(material.bytes);
         material.size = 0;
     }
+    received_key_material_history_size_ = 0;
     for (auto& material : acknowledged_key_material_history_) {
         provider_.secure_erase(material.bytes);
         material.size = 0;
     }
+    acknowledged_key_material_history_size_ = 0;
     if (session_authentication_ != nullptr) {
         session_authentication_->erase_keys();
     }
@@ -1036,6 +1044,10 @@ Error CryptoSession::derive_key_encryption_key(KeyEncryptionKeyUse use,
     std::span<const std::byte, pbkdf2_salt_size> salt,
     std::span<std::byte> destination, bool cache_result) noexcept
 {
+    if (key_material_erased_) {
+        provider_.secure_erase(destination);
+        return Error::invalid_state;
+    }
     auto& cache = kek_cache_[static_cast<std::size_t>(use)];
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_) {
@@ -1309,6 +1321,9 @@ Error CryptoSession::clone_receive_keys_to_transmit() noexcept
 Error CryptoSession::prepare_bidirectional_sender(
     std::size_t key_length) noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     // Legacy peers can use the initial handshake key in either direction.
     // Retain it only for reception and announce fresh local transmit material
     // using ordinary runtime KMREQ/KMRSP before releasing any DATA.
@@ -1357,6 +1372,9 @@ Error CryptoSession::prepare_bidirectional_sender(
 Error CryptoSession::install_shared_generation(
     std::uint64_t generation) noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     const EncryptionKey selector =
         SharedTransmitKeySchedule::selector_of(generation);
     KeySlot* slot = transmit_slot(selector);
@@ -1397,6 +1415,9 @@ Error CryptoSession::install_shared_generation(
 
 Error CryptoSession::prepare_shared_sender() noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     const std::uint64_t position = shared_schedule_->frontier_position();
     const std::uint64_t generation = shared_schedule_->generation_at(position);
     Error result = install_shared_generation(generation);
@@ -1423,6 +1444,9 @@ Error CryptoSession::prepare_shared_sender() noexcept
 Error CryptoSession::attach_shared_transmit_schedule(
     std::shared_ptr<SharedTransmitKeySchedule> schedule) noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     bool authenticated = peer_authentication_;
 #ifdef ROBOTWEAX_SRT_AG1_R6_FIXTURES
@@ -1467,6 +1491,11 @@ Error CryptoSession::attach_shared_transmit_schedule(
 Error CryptoSession::ensure_shared_key(
     SequenceNumber sequence, KeySlot*& slot, EncryptionKey& selector) noexcept
 {
+    if (key_material_erased_) {
+        slot = nullptr;
+        selector = EncryptionKey::none;
+        return Error::invalid_state;
+    }
     const std::uint64_t generation = shared_schedule_->generation_at(
         shared_schedule_->position_of(sequence));
     const Error installed = install_shared_generation(generation);
@@ -1481,6 +1510,9 @@ Error CryptoSession::ensure_shared_key(
 
 Error CryptoSession::prepare_data_position(std::uint64_t position) noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     if (!enabled() || shared_schedule_ == nullptr) {
         return Error::none;
     }
@@ -1521,6 +1553,9 @@ Error CryptoSession::prepare_data_position(std::uint64_t position) noexcept
 
 Error CryptoSession::prepare_data_sequence(SequenceNumber sequence) noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     if (!enabled() || shared_schedule_ == nullptr) {
         return Error::none;
     }
@@ -1543,6 +1578,9 @@ EncryptionKey CryptoSession::sender_key_for(SequenceNumber sequence) noexcept
 Error CryptoSession::generate_initial_sender_key(
     std::size_t key_length) noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     std::array<std::byte, srt_salt_size> salt{};
     std::array<std::byte, maximum_aes_key_size> key{};
     Error result = provider_.random_bytes(salt);
@@ -1560,6 +1598,9 @@ Error CryptoSession::generate_initial_sender_key(
 
 Error CryptoSession::start_initiator() noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     if (configuration_error_ != Error::none) {
         if (configuration_error_ == Error::unsupported) {
             sender_state_ = CryptoState::bad_crypto_mode;
@@ -1601,6 +1642,9 @@ Error CryptoSession::start_initiator() noexcept
 Error CryptoSession::build_sender_key_material(
     EncryptionKey keys) noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     const KeySlot* primary = nullptr;
     std::array<std::byte, maximum_aes_key_size * 2U> plaintext{};
     std::size_t plaintext_size = 0;
@@ -2073,6 +2117,9 @@ Error CryptoSession::acknowledge_key_material(
 
 Error CryptoSession::generate_next_sender_key() noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     const EncryptionKey next = other_key(active_sender_key_);
     const KeySlot* current = transmit_slot(active_sender_key_);
     KeySlot* destination = transmit_slot(next);
@@ -2111,6 +2158,9 @@ void CryptoSession::retract_unsecured_receiver_failure() noexcept
 
 Error CryptoSession::continue_without_peer_key(CryptoState reported) noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_)
         return Error::invalid_state;
@@ -2352,6 +2402,9 @@ CryptoSession::idle_skip_rotation_threshold() const noexcept
 bool CryptoSession::can_skip_to_position(
     std::uint64_t next_sequence_position) const noexcept
 {
+    if (key_material_erased_) {
+        return false;
+    }
     if (!enabled() || shared_schedule_ != nullptr || directional_key_pending_
         || !prepared_sequence_position_known_) {
         return true;
@@ -2401,6 +2454,9 @@ bool CryptoSession::can_skip_to_position(
 Error CryptoSession::note_idle_sequence_skip(
     std::uint64_t next_sequence_position) noexcept
 {
+    if (key_material_erased_) {
+        return Error::invalid_state;
+    }
     if (!enabled() || shared_schedule_ != nullptr || directional_key_pending_
         || !prepared_sequence_position_known_) {
         return Error::none;

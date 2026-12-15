@@ -342,9 +342,26 @@ struct GroupReceiveDecision {
     bool live_member = false;
 };
 
+// Snapshot the barrier under the same group lock as the receive cursor.
+// A readiness inspection can retire a consumed prefix just like a receive.
+[[nodiscard]] std::optional<SequenceNumber> receive_skip_barrier_locked(
+    GroupRecord& group) noexcept
+{
+    if (!group.group_bound_peer_auth || group.type != SRT_GTYPE_BACKUP
+        || !group.last_receive_skip_end) {
+        return std::nullopt;
+    }
+    const auto age = SequenceNumber {group.next_receive_sequence}.distance_from(
+        *group.last_receive_skip_end);
+    if (age > static_cast<std::int32_t>(SequenceNumber::half_range / 2U)) {
+        group.last_receive_skip_end.reset();
+    }
+    return group.last_receive_skip_end;
+}
+
 [[nodiscard]] GroupReceiveDecision inspect_group_receive(
     std::span<const GroupIoMember> members, SequenceNumber expected,
-    bool retire_consumed_prefix = true)
+    bool retire_consumed_prefix, std::optional<SequenceNumber> skip_barrier)
 {
     GroupReceiveDecision decision;
     bool member_may_supply_expected = false;
@@ -369,7 +386,7 @@ struct GroupReceiveDecision {
         const auto receive = member.retained != nullptr
             ? member.retained->snapshot(expected, retire_consumed_prefix)
             : member.runtime->receive_snapshot(
-                  expected, retire_consumed_prefix);
+                  expected, retire_consumed_prefix, skip_barrier);
         const bool terminal = member.terminal || receive.terminal;
         decision.live_member |= !terminal;
         const auto candidate = receive.readable_sequence;
@@ -405,7 +422,8 @@ struct GroupReceiveDecision {
                 if (member.retained != nullptr) {
                     member.retained->discard_before(expected);
                 } else {
-                    (void)member.runtime->discard_received_before(expected);
+                    (void)member.runtime->discard_received_before(
+                        expected, skip_barrier);
                 }
             }
         } else if (distance == 0) {
@@ -972,7 +990,7 @@ void acknowledge_backup_replay(std::span<const GroupIoMember> members,
         // replay. Established paths still fail if their history is missing.
         if (first && first->distance_from(acknowledged) > 0)
             acknowledged = *first;
-        if (abandoned)
+        if (abandoned && abandoned->distance_from(acknowledged) > 0)
             acknowledged = *abandoned;
     }
     if (cursor.distance_from(acknowledged) < 0) {
@@ -1527,7 +1545,8 @@ void fill_group_data(
 }
 
 [[nodiscard]] GroupReceiveReadiness inspect_group_readiness(
-    std::span<const GroupIoMember> members, SequenceNumber expected)
+    std::span<const GroupIoMember> members, SequenceNumber expected,
+    std::optional<SequenceNumber> skip_barrier)
 {
     GroupReceiveReadiness readiness;
     if (members.empty()) {
@@ -1538,8 +1557,8 @@ void fill_group_data(
     // Retire only the prefix already consumed by the real group cursor.
     bool retire_consumed_prefix = true;
     for (;;) {
-        const GroupReceiveDecision decision =
-            inspect_group_receive(members, expected, retire_consumed_prefix);
+        const GroupReceiveDecision decision = inspect_group_receive(
+            members, expected, retire_consumed_prefix, skip_barrier);
         retire_consumed_prefix = false;
         if (decision.selected != nullptr) {
             readiness.message_ready = true;
@@ -3174,16 +3193,18 @@ int receive_group_message_implementation(
             return fail(group->closed ? SRT_ESCLOSED : SRT_ENOCONN);
         }
         std::uint32_t expected = 0;
+        std::optional<SequenceNumber> skip_barrier;
         {
             std::lock_guard lock(group->mutex);
             if (group->closed || group->generation != generation) {
                 return fail(SRT_ESCLOSED);
             }
             expected = group->next_receive_sequence;
+            skip_barrier = receive_skip_barrier_locked(*group);
         }
 
-        const GroupReceiveDecision decision =
-            inspect_group_receive(members.view(), SequenceNumber {expected});
+        const GroupReceiveDecision decision = inspect_group_receive(
+            members.view(), SequenceNumber {expected}, true, skip_barrier);
         if (decision.skip_to.has_value()) {
             // No path can supply this prefix; advance to the lowest reachable
             // sequence, then inspect again before attempting a pop.
@@ -3199,6 +3220,14 @@ int receive_group_message_implementation(
                 const auto skipped =
                     decision.skip_to->distance_from(SequenceNumber {expected});
                 if (skipped > 0) {
+                    if (group->group_bound_peer_auth
+                        && group->type == SRT_GTYPE_BACKUP
+                        && (!group->last_receive_skip_end.has_value()
+                            || decision.skip_to->distance_from(
+                                   *group->last_receive_skip_end)
+                                > 0)) {
+                        group->last_receive_skip_end = *decision.skip_to;
+                    }
                     GroupRegistry::note_group_dropped(
                         *group, static_cast<std::uint64_t>(skipped));
                 }
@@ -3238,6 +3267,7 @@ int receive_group_message_implementation(
                     GroupRegistry::note_group_received(*group,
                         packets > 0 ? static_cast<std::uint64_t>(packets) : 1U,
                         result.bytes);
+                    skip_barrier = receive_skip_barrier_locked(*group);
                 }
                 for (const auto& member : members) {
                     if (member.id != selected->id) {
@@ -3246,7 +3276,7 @@ int receive_group_message_implementation(
                                 result.next_sequence);
                         } else {
                             (void)member.runtime->discard_received_before(
-                                result.next_sequence);
+                                result.next_sequence, skip_barrier);
                         }
                     }
                 }
@@ -3269,7 +3299,7 @@ int receive_group_message_implementation(
                     bool message_ready = false;
                     if (snapshot_current()) {
                         message_ready = inspect_group_readiness(
-                            members.view(), result.next_sequence)
+                            members.view(), result.next_sequence, skip_barrier)
                                             .message_ready;
                         if (!snapshot_current()) {
                             message_ready =
@@ -3356,14 +3386,16 @@ GroupReceiveReadiness group_receive_readiness(
         return readiness;
     }
     SequenceNumber expected;
+    std::optional<SequenceNumber> skip_barrier;
     {
         std::lock_guard lock(group->mutex);
         if (group->closed) {
             return readiness;
         }
         expected = SequenceNumber {group->next_receive_sequence};
+        skip_barrier = receive_skip_barrier_locked(*group);
     }
-    return inspect_group_readiness(members.view(), expected);
+    return inspect_group_readiness(members.view(), expected, skip_barrier);
 }
 
 SocketReadinessSnapshot group_poll_readiness(
@@ -3404,6 +3436,7 @@ SocketReadinessSnapshot group_poll_readiness(
     bool pending = false;
     bool dispatch_sender = false;
     SequenceNumber expected;
+    std::optional<SequenceNumber> skip_barrier;
     {
         std::lock_guard lock(group->mutex);
         readiness.update_version = group->update_version;
@@ -3415,6 +3448,7 @@ SocketReadinessSnapshot group_poll_readiness(
         dispatch_sender = group->category == GroupCategory::dispatch
             && group->dispatch != nullptr && group->dispatch->sender;
         expected = SequenceNumber {group->next_receive_sequence};
+        skip_barrier = receive_skip_barrier_locked(*group);
         // Read current membership flags as well: a newly added pending member
         // must suppress terminal readiness even if absent from this snapshot.
         for (const auto& member : group->members) {
@@ -3474,7 +3508,8 @@ SocketReadinessSnapshot group_poll_readiness(
         }
         return readiness;
     }
-    const auto receive = inspect_group_readiness(members.view(), expected);
+    const auto receive =
+        inspect_group_readiness(members.view(), expected, skip_barrier);
     if (receive.message_ready) {
         readiness.events |= SRT_EPOLL_IN;
     } else {

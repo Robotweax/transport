@@ -119,6 +119,7 @@ void SessionAuthentication::clear_mac_contexts() noexcept
 void SessionAuthentication::erase_keys() noexcept
 {
     keys_erased_ = true;
+    ready_ = false;
     clear_mac_contexts();
     provider_.secure_erase(key_);
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
@@ -141,7 +142,7 @@ Error SessionAuthentication::import_peer_key(bool caller,
     std::span<const std::byte> caller_control_key,
     std::span<const std::byte> listener_control_key, bool group_bound) noexcept
 {
-    if (started_)
+    if (started_ || keys_erased_)
         return Error::invalid_state;
     const bool has_controls =
         !caller_control_key.empty() || !listener_control_key.empty();
@@ -180,7 +181,7 @@ Error SessionAuthentication::start(bool caller, std::uint8_t version) noexcept
 #endif
     )
         return Error::invalid_state;
-    if (started_)
+    if (started_ || keys_erased_)
         return Error::invalid_state;
     caller_ = caller;
     parameters_.version = version;
@@ -200,8 +201,8 @@ Error SessionAuthentication::establish(std::span<const std::byte> passphrase,
     std::uint32_t peer_cookie,
     std::span<const std::byte> group_context) noexcept
 {
-    if (!started_ || ready_ || passphrase.empty() || !local_socket_id
-        || !peer_socket_id)
+    if (!started_ || ready_ || keys_erased_ || passphrase.empty()
+        || !local_socket_id || !peer_socket_id)
         return Error::invalid_state;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
     if (hybrid_version(parameters_.version) && hybrid_revoked_)
@@ -325,9 +326,9 @@ Error SessionAuthentication::establish(std::span<const std::byte> passphrase,
 }
 Error SessionAuthentication::retract_unverified() noexcept
 {
-    if (!caller_ || !ready_ || hybrid_version(parameters_.version)
-        || sent_counter_ || received_counter_ || fec_sent_counter_
-        || fec_received_counter_)
+    if (!caller_ || !ready_ || keys_erased_
+        || hybrid_version(parameters_.version) || sent_counter_
+        || received_counter_ || fec_sent_counter_ || fec_received_counter_)
         return Error::invalid_state;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_)
@@ -355,7 +356,7 @@ Error SessionAuthentication::establish_and_verify(
     std::uint32_t peer_cookie, std::span<const std::byte> group_context,
     std::span<const std::byte> transcript) noexcept
 {
-    if (!started_ || ready_ || !caller_ || passphrase.empty()
+    if (!started_ || ready_ || keys_erased_ || !caller_ || passphrase.empty()
         || !local_socket_id || !peer_socket_id)
         return Error::invalid_state;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
@@ -579,7 +580,7 @@ Error SessionAuthentication::mac(std::uint8_t domain, bool caller,
     std::uint64_t counter, std::span<const std::byte> input,
     std::span<std::byte, 32> output) noexcept
 {
-    if (!ready_)
+    if (!ready_ || keys_erased_)
         return Error::invalid_state;
     return mac_with_key(key_, domain, caller, counter, input, output);
 }
@@ -593,7 +594,7 @@ Error SessionAuthentication::handshake_proof(bool caller,
     if (peer_authentication_)
         return Error::invalid_state;
 #endif
-    if (!ready_)
+    if (!ready_ || keys_erased_)
         return Error::invalid_state;
     output = parameters_;
     if (hybrid_version(parameters_.version) && caller != caller_)
@@ -607,7 +608,8 @@ bool SessionAuthentication::verify_handshake(bool caller,
     const SessionAuthenticationParameters& peer,
     std::span<const std::byte> transcript) noexcept
 {
-    if (!ready_ || (hybrid_version(parameters_.version) && caller == caller_))
+    if (!ready_ || keys_erased_
+        || (hybrid_version(parameters_.version) && caller == caller_))
         return false;
     auto expected = parameters_;
     const bool valid = handshake_mac(key_, caller, initial_material, transcript,
@@ -1018,7 +1020,7 @@ bool SessionAuthentication::open_control(
 bool SessionAuthentication::hybrid_control_ready(
     bool caller, std::span<const std::byte> context) const noexcept
 {
-    return hybrid_version(parameters_.version) && ready_
+    return hybrid_version(parameters_.version) && ready_ && !keys_erased_
         && hybrid_peer_confirmed_ && caller == caller_
         && equal(context, hybrid_context_);
 }

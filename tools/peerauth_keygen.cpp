@@ -806,30 +806,67 @@ void usage()
     throw std::runtime_error("--format must be raw or hex");
 }
 
+void assign_once(
+    std::optional<std::string>& slot, const char* option, const char* value)
+{
+    if (slot.has_value()) {
+        throw std::runtime_error(std::string {"duplicate option: "} + option);
+    }
+    const std::string_view text {value};
+    if (text.empty()) {
+        throw std::runtime_error(
+            std::string {"option requires a non-empty value: "} + option);
+    }
+    slot = std::string {text};
+}
+
+void set_flag_once(bool& slot, const char* option)
+{
+    if (slot) {
+        throw std::runtime_error(std::string {"duplicate option: "} + option);
+    }
+    slot = true;
+}
+
+void assign_format_once(std::optional<FileFormat>& slot, const char* value)
+{
+    if (slot.has_value()) {
+        throw std::runtime_error("duplicate option: --format");
+    }
+    const std::string_view text {value};
+    if (text.empty()) {
+        throw std::runtime_error("option requires a non-empty value: --format");
+    }
+    slot = parse_format(text);
+}
+
 int cmd_generate(int argc, char** argv, CryptoProvider& provider)
 {
-    std::string key_out;
-    std::string pub_out;
-    FileFormat format = FileFormat::raw;
+    std::optional<std::string> key_out_opt;
+    std::optional<std::string> pub_out_opt;
+    std::optional<FileFormat> format_opt;
     bool json_output = false;
     bool force = false;
     for (int i = 2; i < argc; ++i) {
         const std::string_view arg {argv[i]};
         if (arg == "--json") {
-            json_output = true;
+            set_flag_once(json_output, "--json");
         } else if (arg == "--force") {
-            force = true;
+            set_flag_once(force, "--force");
         } else if (arg == "--key-out" && i + 1 < argc) {
-            key_out = argv[++i];
+            assign_once(key_out_opt, "--key-out", argv[++i]);
         } else if (arg == "--pub-out" && i + 1 < argc) {
-            pub_out = argv[++i];
+            assign_once(pub_out_opt, "--pub-out", argv[++i]);
         } else if (arg == "--format" && i + 1 < argc) {
-            format = parse_format(argv[++i]);
+            assign_format_once(format_opt, argv[++i]);
         } else {
             throw std::runtime_error(
                 "unknown or incomplete option: " + std::string {arg});
         }
     }
+    const FileFormat format = format_opt.value_or(FileFormat::raw);
+    const std::string key_out = key_out_opt.value_or(std::string {});
+    const std::string pub_out = pub_out_opt.value_or(std::string {});
 
     std::array<std::byte, 32> scalar {};
     ScopedBytesErase erase_scalar {scalar};
@@ -839,8 +876,10 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
     // created by our own first publish (including case aliases on
     // case-insensitive volumes) and can roll back a newly created public file
     // if private-key publication fails.
-    const bool key_existed = path_exists_no_follow(key_out);
-    const bool pub_existed = path_exists_no_follow(pub_out);
+    const bool key_existed =
+        key_out_opt.has_value() && path_exists_no_follow(key_out);
+    const bool pub_existed =
+        pub_out_opt.has_value() && path_exists_no_follow(pub_out);
     const bool replace_key = force && key_existed;
     const bool replace_public = force && pub_existed;
     bool generated = false;
@@ -880,11 +919,11 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
     // never leaves a private key written or overwrites an existing key.
     std::optional<StagedOutputFile> staged_key;
     std::optional<StagedOutputFile> staged_pub;
-    if (!key_out.empty()) {
+    if (key_out_opt.has_value()) {
         staged_key = stage_key_material(
             key_out, scalar, format, true, replace_key, provider);
     }
-    if (!pub_out.empty()) {
+    if (pub_out_opt.has_value()) {
         staged_pub = stage_key_material(
             pub_out, public_key, format, false, replace_public, provider);
     }
@@ -909,8 +948,8 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
         }
     } catch (...) {
         bool case_alias_collision = false;
-        if (pub_published && !key_existed && !pub_existed && !key_out.empty()
-            && !pub_out.empty()) {
+        if (pub_published && !key_existed && !pub_existed
+            && key_out_opt.has_value() && pub_out_opt.has_value()) {
             std::error_code ec;
             case_alias_collision = std::filesystem::exists(key_out, ec) && !ec
                 && std::filesystem::exists(pub_out, ec) && !ec
@@ -933,48 +972,53 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
     }
 
     const std::optional<std::span<const std::byte, 32>> stdout_private =
-        key_out.empty() ? std::optional<std::span<const std::byte, 32>> {scalar}
-                        : std::nullopt;
+        key_out_opt.has_value()
+        ? std::nullopt
+        : std::optional<std::span<const std::byte, 32>> {scalar};
     print_output(json_output, stdout_private, public_key, key_id);
     return 0;
 }
 
 int cmd_derive(int argc, char** argv, CryptoProvider& provider)
 {
-    std::string key_file;
-    std::string key_env;
-    std::string pub_out;
-    FileFormat format = FileFormat::raw;
+    std::optional<std::string> key_file_opt;
+    std::optional<std::string> key_env_opt;
+    std::optional<std::string> pub_out_opt;
+    std::optional<FileFormat> format_opt;
     bool json_output = false;
     bool force = false;
     for (int i = 2; i < argc; ++i) {
         const std::string_view arg {argv[i]};
         if (arg == "--json") {
-            json_output = true;
+            set_flag_once(json_output, "--json");
         } else if (arg == "--force") {
-            force = true;
+            set_flag_once(force, "--force");
         } else if (arg == "--key-file" && i + 1 < argc) {
-            key_file = argv[++i];
+            assign_once(key_file_opt, "--key-file", argv[++i]);
         } else if (arg == "--key-env" && i + 1 < argc) {
-            key_env = argv[++i];
+            assign_once(key_env_opt, "--key-env", argv[++i]);
         } else if (arg == "--pub-out" && i + 1 < argc) {
-            pub_out = argv[++i];
+            assign_once(pub_out_opt, "--pub-out", argv[++i]);
         } else if (arg == "--format" && i + 1 < argc) {
-            format = parse_format(argv[++i]);
+            assign_format_once(format_opt, argv[++i]);
         } else {
             throw std::runtime_error(
                 "unknown or incomplete option: " + std::string {arg});
         }
     }
-    if (key_file.empty() == key_env.empty()) {
+    if (key_file_opt.has_value() == key_env_opt.has_value()) {
         throw std::runtime_error(
             "derive requires exactly one of --key-file or --key-env");
     }
+    const FileFormat format = format_opt.value_or(FileFormat::raw);
+    const std::string key_file = key_file_opt.value_or(std::string {});
+    const std::string key_env = key_env_opt.value_or(std::string {});
+    const std::string pub_out = pub_out_opt.value_or(std::string {});
     require_distinct_paths(key_file, pub_out);
 
     std::array<std::byte, 32> scalar {};
     ScopedBytesErase erase_scalar {scalar};
-    if (!key_file.empty()) {
+    if (key_file_opt.has_value()) {
         std::array<std::byte, 257> raw_storage {};
         ScopedBytesErase erase_raw {raw_storage};
         const std::size_t raw_size =
@@ -1018,7 +1062,7 @@ int cmd_derive(int argc, char** argv, CryptoProvider& provider)
         throw std::runtime_error("failed to compute SHA-256 key identifier");
     }
 
-    if (!pub_out.empty()) {
+    if (pub_out_opt.has_value()) {
         StagedOutputFile staged_pub = stage_key_material(
             pub_out, public_key, format, false, force, provider);
         staged_pub.publish();
@@ -1029,36 +1073,36 @@ int cmd_derive(int argc, char** argv, CryptoProvider& provider)
 
 int cmd_key_id(int argc, char** argv, CryptoProvider& provider)
 {
-    std::string pub_file;
-    std::string pub_hex;
+    std::optional<std::string> pub_file_opt;
+    std::optional<std::string> pub_hex_opt;
     bool json_output = false;
     for (int i = 2; i < argc; ++i) {
         const std::string_view arg {argv[i]};
         if (arg == "--json") {
-            json_output = true;
+            set_flag_once(json_output, "--json");
         } else if (arg == "--pub-file" && i + 1 < argc) {
-            pub_file = argv[++i];
+            assign_once(pub_file_opt, "--pub-file", argv[++i]);
         } else if (arg == "--pub-hex" && i + 1 < argc) {
-            pub_hex = argv[++i];
+            assign_once(pub_hex_opt, "--pub-hex", argv[++i]);
         } else {
             throw std::runtime_error(
                 "unknown or incomplete option: " + std::string {arg});
         }
     }
-    if (pub_file.empty() == pub_hex.empty()) {
+    if (pub_file_opt.has_value() == pub_hex_opt.has_value()) {
         throw std::runtime_error(
             "key-id requires exactly one of --pub-file or --pub-hex");
     }
 
     std::array<std::byte, 64> public_key {};
-    if (!pub_file.empty()) {
+    if (pub_file_opt.has_value()) {
         std::array<std::byte, 513> raw_storage {};
         const std::size_t raw_size =
-            read_bounded_file(pub_file, raw_storage, 512U, "public key");
+            read_bounded_file(*pub_file_opt, raw_storage, 512U, "public key");
         decode_raw_or_hex_bytes(
             std::span<const std::byte> {raw_storage.data(), raw_size},
             public_key, "public key");
-    } else if (!decode_exact_hex(pub_hex, public_key)) {
+    } else if (!decode_exact_hex(*pub_hex_opt, public_key)) {
         throw std::runtime_error(
             "invalid public key hex (expected 128 hex characters)");
     }

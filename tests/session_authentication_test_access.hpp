@@ -29,6 +29,13 @@ struct SessionAuthenticationTestAccess {
     }
 #endif
 #endif
+    static Error mac(SessionAuthentication& session, std::uint8_t domain,
+        bool caller, std::uint64_t counter, std::span<const std::byte> input,
+        std::span<std::byte, 32> output) noexcept
+    {
+        return session.mac(domain, caller, counter, input, output);
+    }
+
     // Returns the authenticated key-material and FEC counters and the FEC
     // replay window to their state right after establishment.
     static void reset_material_replay(SessionAuthentication& session) noexcept

@@ -952,8 +952,8 @@ public:
             ShortMessageBuffer::retain_message) noexcept;
     [[nodiscard]] std::optional<SequenceNumber>
     next_readable_message_sequence() noexcept;
-    [[nodiscard]] bool discard_received_before(
-        SequenceNumber next_sequence) noexcept;
+    [[nodiscard]] bool discard_received_before(SequenceNumber next_sequence,
+        std::optional<SequenceNumber> skip_barrier = std::nullopt) noexcept;
     // Oldest sequence the receive buffer can still hold or deliver. Any
     // earlier sequence has been consumed, discarded, or dropped and can no
     // longer arrive through this connection.
@@ -962,7 +962,8 @@ public:
         SequenceNumber sequence) noexcept;
     [[nodiscard]] bool has_buffered_receive_data() noexcept;
     [[nodiscard]] RuntimeReceiveSnapshot receive_snapshot(
-        SequenceNumber expected, bool retire_consumed_prefix) noexcept;
+        SequenceNumber expected, bool retire_consumed_prefix,
+        std::optional<SequenceNumber> skip_barrier = std::nullopt) noexcept;
     [[nodiscard]] RetainedGroupReceiveBatch
     copy_group_receive_prefix() noexcept;
     [[nodiscard]] SocketReadinessSnapshot readiness_snapshot(
@@ -1312,7 +1313,8 @@ private:
     void send_key_material_error_locked(
         CryptoState state, std::uint64_t now_microseconds) noexcept;
     [[nodiscard]] bool discard_received_before_locked(
-        SequenceNumber next_sequence) noexcept;
+        SequenceNumber next_sequence,
+        std::optional<SequenceNumber> skip_barrier = std::nullopt) noexcept;
     [[nodiscard]] bool service_key_rotation(
         std::uint64_t now_microseconds) noexcept;
     [[nodiscard]] bool effective_session_authentication() const noexcept;
@@ -1329,6 +1331,7 @@ private:
     [[nodiscard]] bool send_peer_error_locked(
         std::int32_t error_code,
         std::uint64_t now_microseconds) noexcept;
+    void erase_key_material_locked() noexcept;
     void break_locked(int system_error) noexcept;
     void notify_idle_expiry_locked(std::uint64_t now_microseconds) noexcept;
 
@@ -1568,6 +1571,9 @@ private:
 #endif
 #endif
     std::shared_ptr<CryptoSession> crypto_;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
+    bool acp1_controls_latched_ = false;
+#endif
     CryptoState receiver_key_state_ = CryptoState::unsecured;
     bool outbound_data_requested_ = false;
     std::optional<Clock::time_point> linger_playout_deadline_;

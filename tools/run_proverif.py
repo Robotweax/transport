@@ -11,8 +11,21 @@ import sys
 import time
 from typing import Any
 
-RESULT_PATTERN = re.compile(r"^RESULT\s+(.+?)\s+is\s+(true|false|cannot be proved)\.$")
+RESULT_PATTERN = re.compile(
+    r"^RESULT\s+(.+?)\s+(?:is\s+(true|false)|(cannot be proved))\.$"
+)
 QUERY_DECL_PATTERN = re.compile(r"^\s*(?:query\b[^.]+\.|weaksecret\s+\w+\.)", re.MULTILINE)
+
+
+def parse_proverif_results(stdout: str) -> list[dict[str, str]]:
+    results: list[dict[str, str]] = []
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        match = RESULT_PATTERN.match(line)
+        if match:
+            verdict = match.group(2) if match.group(2) is not None else match.group(3)
+            results.append({"query": match.group(1), "verdict": verdict})
+    return results
 
 
 def rendezvous_mutant_passed(results: list[dict[str, str]]) -> bool:
@@ -195,7 +208,7 @@ def evaluate_file(
     expect_failure: bool,
     timeout_seconds: int,
     *,
-    spec: dict[str, Any] | None = None,
+    spec: dict[str, Any],
 ) -> dict[str, Any]:
     started = time.monotonic()
     completed = subprocess.run(
@@ -206,12 +219,7 @@ def evaluate_file(
         check=False,
     )
     elapsed = round(time.monotonic() - started, 4)
-    results: list[dict[str, str]] = []
-    for raw_line in completed.stdout.splitlines():
-        line = raw_line.strip()
-        match = RESULT_PATTERN.match(line)
-        if match:
-            results.append({"query": match.group(1), "verdict": match.group(2)})
+    results = parse_proverif_results(completed.stdout)
 
     failure_reason = ""
     passed = completed.returncode == 0 and len(results) > 0
@@ -221,30 +229,10 @@ def evaluate_file(
             if completed.returncode != 0
             else "no ProVerif RESULT lines parsed"
         )
-    elif spec is not None:
+    else:
         passed, failure_reason = check_results_against_spec(
             results, expect_failure=expect_failure, spec=spec
         )
-    else:
-        verdicts = [entry["verdict"] for entry in results]
-        if "cannot be proved" in verdicts:
-            passed = False
-            failure_reason = "at least one query returned 'cannot be proved'"
-        elif (
-            expect_failure
-            and model.name == "acp1_rendezvous_unauthenticated_transcript_mutant.pv"
-        ):
-            passed = rendezvous_mutant_passed(results)
-            if not passed:
-                failure_reason = "rendezvous mutant did not refute both agreement queries"
-        elif expect_failure:
-            passed = "false" in verdicts
-            if not passed:
-                failure_reason = "mutant produced no false verdict"
-        else:
-            passed = all(v == "true" for v in verdicts)
-            if not passed:
-                failure_reason = "positive model produced non-true verdict"
 
     record: dict[str, Any] = {
         "file": str(model),
@@ -258,47 +246,50 @@ def evaluate_file(
     }
     if failure_reason:
         record["failure_reason"] = failure_reason
-    if spec is not None:
-        record["expected_queries"] = spec.get("expected_queries")
-        if expect_failure:
-            record["base_model"] = spec.get("base_model")
-            record["expected_false"] = spec.get("expected_false")
+    record["expected_queries"] = spec.get("expected_queries")
+    if expect_failure:
+        record["base_model"] = spec.get("base_model")
+        record["expected_false"] = spec.get("expected_false")
     return record
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--proverif", type=Path)
-    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--check-manifest", action="store_true")
+    parser.add_argument("--all", action="store_true")
     parser.add_argument("--model", type=Path, action="append", default=[])
     parser.add_argument("--mutant", type=Path, action="append", default=[])
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--output", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     repo_root = Path(__file__).resolve().parents[1]
-    manifest: dict[str, Any] | None = None
-    if args.manifest is not None:
-        manifest_path = args.manifest.resolve()
-        if not manifest_path.is_file():
-            raise SystemExit(f"ProVerif manifest not found: {manifest_path}")
-        errors = validate_manifest(manifest_path, repo_root)
-        if errors:
-            for err in errors:
-                print(f"MANIFEST ERROR: {err}", file=sys.stderr, flush=True)
-            return 1
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if args.check_manifest and not args.model and not args.mutant:
-            print(
-                f"Manifest valid: {len(manifest['models'])} models, "
-                f"{len(manifest['mutants'])} mutants",
-                flush=True,
-            )
-            return 0
+    manifest_path = args.manifest.resolve()
+    if not manifest_path.is_file():
+        raise SystemExit(f"ProVerif manifest not found: {manifest_path}")
+    errors = validate_manifest(manifest_path, repo_root)
+    if errors:
+        for err in errors:
+            print(f"MANIFEST ERROR: {err}", file=sys.stderr, flush=True)
+        return 1
+    manifest: dict[str, Any] = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if args.all:
+        if args.model or args.mutant:
+            raise SystemExit("--all cannot be combined with --model or --mutant")
+        args.model = [repo_root / rel for rel in sorted(manifest["models"])]
+        args.mutant = [repo_root / rel for rel in sorted(manifest["mutants"])]
+    if args.check_manifest and not args.model and not args.mutant:
+        print(
+            f"Manifest valid: {len(manifest['models'])} models, "
+            f"{len(manifest['mutants'])} mutants",
+            flush=True,
+        )
+        return 0
 
     if not args.model and not args.mutant:
-        raise SystemExit("at least one --model or --mutant is required")
+        raise SystemExit("at least one --model, --mutant, or --all is required")
     if args.proverif is None:
         raise SystemExit("--proverif is required when running models or mutants")
     proverif = args.proverif.resolve()
@@ -308,12 +299,8 @@ def main() -> int:
     runs: list[dict[str, Any]] = []
     overall_pass = True
     for model in args.model:
-        spec = (
-            lookup_manifest_spec(
-                manifest, model, expect_failure=False, repo_root=repo_root
-            )
-            if manifest is not None
-            else None
+        spec = lookup_manifest_spec(
+            manifest, model, expect_failure=False, repo_root=repo_root
         )
         record = evaluate_file(
             proverif, model.resolve(), False, args.timeout, spec=spec
@@ -339,12 +326,8 @@ def main() -> int:
             print(record["stdout_tail"], file=sys.stderr, flush=True)
 
     for mutant in args.mutant:
-        spec = (
-            lookup_manifest_spec(
-                manifest, mutant, expect_failure=True, repo_root=repo_root
-            )
-            if manifest is not None
-            else None
+        spec = lookup_manifest_spec(
+            manifest, mutant, expect_failure=True, repo_root=repo_root
         )
         record = evaluate_file(
             proverif, mutant.resolve(), True, args.timeout, spec=spec
@@ -369,7 +352,7 @@ def main() -> int:
 
     summary = {
         "proverif": str(proverif),
-        "manifest": str(args.manifest) if args.manifest else None,
+        "manifest": str(args.manifest),
         "models_checked": len(args.model),
         "mutants_checked": len(args.mutant),
         "all_passed": overall_pass,
