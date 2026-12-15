@@ -1,12 +1,12 @@
 # Debian, Ubuntu, Fedora and Enterprise Linux package prototypes
 
-These distribution recipes build the immutable Robotweax Transport 0.4.0 source
-revision `31c0293bb99a0a25e6ff5ee3a71ed259913b56ab`, not the repository
+These distribution recipes build the immutable Robotweax Transport 0.5.0 source
+revision `7a28a3907029e8032f53400458412099c30da7e8`, not the repository
 checkout. The source archive SHA-256 is
-`14484437eaf33be8abe077ad0aeff12bdb80c6f0bd0376472b4731ee35ee7b46`.
+`3c0038a60e4d1369cc8de90b0376df5a21538885ab8abad9db341cc033550bd1`.
 The CI workflow verifies this hash before starting a container.
 
-`qualify-deb.sh` builds `librobotweax-srt0.4` and `librobotweax-srt-dev` on
+`qualify-deb.sh` builds `librobotweax-srt0.5` and `librobotweax-srt-dev` on
 Ubuntu 26.04 (amd64, arm64, riscv64), Ubuntu 24.04 (amd64, arm64), Debian 13
 (amd64, arm64) and Raspbian 13 for Raspberry Pi OS 32-bit (armhf).
 `qualify-rpm.sh` builds `robotweax-srt` and `robotweax-srt-devel` on Fedora 44,
@@ -28,8 +28,8 @@ bootstraps a minimal trixie root filesystem with `mmdebstrap` from
 APT's `Signed-By` option. That 2012 key has only SHA-1
 self-signatures, which Debian 13's `sqv` verifier rejects, so the bootstrap
 verifies with `gpgv`; Raspberry Pi OS itself trusts the same key. Binary Debian packages carry a per-release version,
-for example `0.4.0-1~ubuntu26.04` or `0.4.0-1~debian13`; the source upload keeps
-`0.4.0-1`. RPMs are told apart by their `%{?dist}` tag (`.fc44`, `.el9`, `.el10`). Both install Robotweax-specific library, headers,
+for example `0.5.0-1~ubuntu26.04` or `0.5.0-1~debian13`; the source upload keeps
+`0.5.0-1`. RPMs are told apart by their `%{?dist}` tag (`.fc44`, `.el9`, `.el10`). Both install Robotweax-specific library, headers,
 CMake target and pkg-config metadata; they leave the existing Haivision SRT
 package in place. The qualification scripts build packages, install and run
 Robotweax consumers before and after installing Haivision, then remove
@@ -37,7 +37,7 @@ Robotweax and rerun the Haivision consumer.
 
 The source package targets the Ubuntu `resolute` series. With `SOURCE_PACKAGE=1`
 (set in CI for Ubuntu 26.04 amd64 only) the test also creates an
-unsigned `robotweax-srt_0.4.0-1_source.changes`, `.dsc`, packaging diff
+unsigned `robotweax-srt_0.5.0-1_source.changes`, `.dsc`, packaging diff
 and the original tarball. Lintian checks the source package, and extraction
 checks that the original tarball is byte-for-byte the pinned upstream archive.
 The Fedora test creates an SRPM, checks its MIT license metadata and extracts

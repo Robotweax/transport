@@ -1,9 +1,9 @@
 class RobotweaxSrt < Formula
   desc "Robotweax Transport"
   homepage "https://github.com/Robotweax/transport"
-  url "https://github.com/Robotweax/transport/archive/31c0293bb99a0a25e6ff5ee3a71ed259913b56ab.tar.gz"
-  version "0.4.0"
-  sha256 "14484437eaf33be8abe077ad0aeff12bdb80c6f0bd0376472b4731ee35ee7b46"
+  url "https://github.com/Robotweax/transport/archive/7a28a3907029e8032f53400458412099c30da7e8.tar.gz"
+  version "0.5.0"
+  sha256 "3c0038a60e4d1369cc8de90b0376df5a21538885ab8abad9db341cc033550bd1"
   license "MIT"
 
   depends_on "cmake" => :build
@@ -20,8 +20,7 @@ class RobotweaxSrt < Formula
            "-DROBOTWEAX_SRT_BUILD_TOOLS=OFF",
            "-DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF",
            "-DROBOTWEAX_SRT_WARNINGS_AS_ERRORS=OFF",
-           "-DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl",
-           "-DENABLE_AEAD_API_PREVIEW=OFF"
+           "-DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl"
     system "cmake", "--build", "build"
     system "cmake", "--install", "build"
   end

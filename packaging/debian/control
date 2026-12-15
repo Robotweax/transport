@@ -7,19 +7,19 @@ Standards-Version: 4.6.2
 Homepage: https://github.com/Robotweax/transport
 Rules-Requires-Root: no
 
-Package: librobotweax-srt0.4
+Package: librobotweax-srt0.5
 Architecture: any
 Multi-Arch: same
 Depends: ${shlibs:Depends}, ${misc:Depends}
 Description: Robotweax Transport shared library
- Independent SRT implementation with a namespaced library and SONAME 0.4.
+ Independent SRT implementation with a namespaced library and SONAME 0.5.
  It does not replace the Haivision SRT shared library.
 
 Package: librobotweax-srt-dev
 Section: libdevel
 Architecture: any
 Multi-Arch: same
-Depends: librobotweax-srt0.4 (= ${binary:Version}), libssl-dev, ${misc:Depends}
+Depends: librobotweax-srt0.5 (= ${binary:Version}), libssl-dev, ${misc:Depends}
 Description: development files for Robotweax Transport
  Headers, CMake target and pkg-config file for the Robotweax Transport library.
  Select this provider explicitly when building an application.

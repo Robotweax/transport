@@ -1,7 +1,7 @@
 vcpkg_download_distfile(ARCHIVE
-    URLS "https://github.com/Robotweax/transport/archive/31c0293bb99a0a25e6ff5ee3a71ed259913b56ab.tar.gz"
-    FILENAME "robotweax-srt-0.4.0.tar.gz"
-    SHA512 1c4b30091c71dd0f8eb5dac9cd7c8458b21ef2813a59849b3cecc2f51b9a6d0981a05b14b6dbc239941e55f0b044ee9896ad7884e26263790fc1612da0265e21
+    URLS "https://github.com/Robotweax/transport/archive/7a28a3907029e8032f53400458412099c30da7e8.tar.gz"
+    FILENAME "robotweax-srt-0.5.0.tar.gz"
+    SHA512 68f8746a3bc119954360770dc61e84bb0105d98843efb05a8f39e9924e8d24adddf9082a6721966498167b18a995ebb5e61f465f6173e6ba98f246ba69775229
 )
 vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${ARCHIVE}")
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "dynamic" ROBOTWEAX_SHARED)
@@ -17,7 +17,6 @@ vcpkg_cmake_configure(
         -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF
         -DROBOTWEAX_SRT_WARNINGS_AS_ERRORS=OFF
         -DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl
-        -DENABLE_AEAD_API_PREVIEW=OFF
 )
 vcpkg_cmake_install()
 vcpkg_cmake_config_fixup(PACKAGE_NAME RobotweaxSRT CONFIG_PATH lib/cmake/RobotweaxSRT)

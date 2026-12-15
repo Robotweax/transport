@@ -1,13 +1,17 @@
 cmake_minimum_required(VERSION 3.20)
 project(package_manager_consumers LANGUAGES C CXX)
 enable_testing()
-find_package(RobotweaxSRT 0.4.0 EXACT CONFIG REQUIRED)
+find_package(RobotweaxSRT 0.5.0 EXACT CONFIG REQUIRED)
 add_executable(robotweax_native ../../tests/package_consumer/native_c_consumer.c)
 set_target_properties(robotweax_native PROPERTIES LINKER_LANGUAGE CXX)
 target_link_libraries(robotweax_native PRIVATE RobotweaxSRT::srt)
 add_test(NAME robotweax_native COMMAND robotweax_native)
 add_executable(robotweax_cpp ../../tests/package_consumer/cpp_consumer.cpp)
 target_compile_features(robotweax_cpp PRIVATE cxx_std_20)
+target_compile_definitions(robotweax_cpp PRIVATE
+  ROBOTWEAX_SRT_EXPECT_AEAD_API_PREVIEW
+  ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_ACP1
+  ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_PEERAUTH)
 target_link_libraries(robotweax_cpp PRIVATE RobotweaxSRT::srt)
 add_test(NAME robotweax_cpp COMMAND robotweax_cpp)
 option(TEST_HAIVISION "Test filesystem coexistence with Haivision" ON)
