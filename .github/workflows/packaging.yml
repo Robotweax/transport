@@ -22,6 +22,10 @@ on:
         description: 'Existing v* tag whose draft release receives the qualified Linux and FreeBSD packages (empty: qualify only)'
         required: false
         default: ''
+      published_release:
+        description: 'Also add missing packages to an already published release (existing assets are never replaced)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -355,7 +359,7 @@ jobs:
           if-no-files-found: error
 
   release_assets:
-    name: Attach packages to draft release
+    name: Attach packages to the release
     if: github.event_name == 'workflow_dispatch' && needs.source_manifest.outputs.release_tag != ''
     needs: [source_manifest, package_bundle, homebrew, vcpkg]
     runs-on: ubuntu-26.04
@@ -375,8 +379,9 @@ jobs:
       - name: Verify the preserved package checksums
         working-directory: release-assets
         run: sha256sum --check SHA256SUMS-packages
-      - name: Upload to the existing draft release only
+      - name: Upload missing packages to the release
         env:
+          PUBLISHED_RELEASE: ${{ inputs.published_release }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.source_manifest.outputs.release_tag }}
@@ -384,4 +389,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/verify_release_tag.py --repo "$GH_REPO" --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT"
-          python3 packaging/windows/upload_draft_assets.py --repo "$GH_REPO" --tag "$RELEASE_TAG" release-assets/*
+          allow=()
+          if [[ "$PUBLISHED_RELEASE" == true ]]; then allow=(--allow-published); fi
+          python3 packaging/windows/upload_draft_assets.py --repo "$GH_REPO" --tag "$RELEASE_TAG" "${allow[@]}" release-assets/*
