@@ -1085,9 +1085,11 @@ PEERAUTH alone.
     including skips before the first DATA, and each newly sealed packet.
     Cached retransmissions cost zero. Check the entire proposed advance before
     changing state. Reaching or exceeding C fails the member closed, so the
-    last permitted total is `C - 1`. After commit, an unacknowledged key
-    rotation pauses sequential DATA at `R` until `KMRSP` arrives, while a
-    sequence skip past `R` terminates the member fail-closed.
+    last permitted total is `C - 1`. After commit, normal post-ACK rotation
+    rules resume: an unacknowledged key rotation keeps the bounded overrun
+    window `[R, min(2 * R, 2^25))` and pauses sequential DATA at
+    `min(2 * R, 2^25)` until `KMRSP` arrives, while a sequence skip reaching
+    `min(2 * R, 2^25)` terminates the member fail-closed.
   - Restoring a receive key preserves its GCM authentication-failure count.
     The session retains up to 1,024 exhausted-key tombstones and fails closed
     on exhaustion.

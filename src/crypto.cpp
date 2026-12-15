@@ -2593,15 +2593,12 @@ bool CryptoSession::ready_to_send_data() const noexcept
 
 std::uint64_t CryptoSession::refresh_overrun_limit() const noexcept
 {
+    const std::uint64_t cap =
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    if (peer_auth_group_bound_) {
-        // GROUP_BOUND sessions never overrun past effective_refresh_rate();
-        // sequential DATA pauses at the rotation boundary until KMRSP.
-        return effective_refresh_rate();
-    }
+        peer_auth_group_bound_ ? maximum_group_bound_pre_ack_positions :
 #endif
-    return std::min<std::uint64_t>(
-        2U * effective_refresh_rate(), maximum_sequences_per_key);
+                               maximum_sequences_per_key;
+    return std::min<std::uint64_t>(2U * effective_refresh_rate(), cap);
 }
 
 std::size_t CryptoSession::key_length() const noexcept
