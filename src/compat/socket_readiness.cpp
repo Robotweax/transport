@@ -247,8 +247,7 @@ struct SocketReadiness::State {
         }
         if (needs_cloexec) {
             const int flags = ::fcntl(queue, F_GETFD, 0);
-            if (flags < 0
-                || ::fcntl(queue, F_SETFD, flags | FD_CLOEXEC) != 0) {
+            if (flags < 0 || ::fcntl(queue, F_SETFD, flags | FD_CLOEXEC) != 0) {
                 (void)::close(queue);
                 queue = -1;
                 return false;

@@ -379,8 +379,13 @@ using namespace std::chrono_literals;
         char flag[] = "--inspect-fds";
         char none[] = "-1";
         char* argv_exec[] = {
-            const_cast<char*>(executable_path), flag, sentinel_arg, none, none,
-            baseline_arg.data(), nullptr,
+            const_cast<char*>(executable_path),
+            flag,
+            sentinel_arg,
+            none,
+            none,
+            baseline_arg.data(),
+            nullptr,
         };
         pid_t child = -1;
         if (mode == 0) {
@@ -398,7 +403,8 @@ using namespace std::chrono_literals;
         }
         const int status = child < 0 ? 131 : wait_for_child(child, 5s);
         if (status != 0) {
-            std::fprintf(stderr, "exec scan mode=%d failed status=%d\n", mode, status);
+            std::fprintf(
+                stderr, "exec scan mode=%d failed status=%d\n", mode, status);
             (void)::close(sentinel_pipe[0]);
             (void)::close(sentinel_pipe[1]);
             return false;
@@ -466,8 +472,13 @@ using namespace std::chrono_literals;
         std::snprintf(release_arg, sizeof(release_arg), "%d", release_pipe[0]);
         char flag[] = "--inspect-fds";
         char* argv_exec[] = {
-            const_cast<char*>(executable_path), flag, sentinel_arg, ready_arg,
-            release_arg, baseline_arg.data(), nullptr,
+            const_cast<char*>(executable_path),
+            flag,
+            sentinel_arg,
+            ready_arg,
+            release_arg,
+            baseline_arg.data(),
+            nullptr,
         };
         pid_t child = -1;
         if (mode == 0) {
@@ -531,7 +542,8 @@ using namespace std::chrono_literals;
         const int status = child > 0 ? wait_for_child(child, 5s) : 131;
         if (!child_ready || !closed || !rebound || status != 0) {
             std::fprintf(stderr,
-                "exec rebind mode=%d failed ready=%d closed=%d rebound=%d status=%d\n",
+                "exec rebind mode=%d failed ready=%d closed=%d rebound=%d "
+                "status=%d\n",
                 mode, int(child_ready), int(closed), int(rebound), status);
             (void)::close(sentinel_pipe[0]);
             (void)::close(sentinel_pipe[1]);

@@ -8956,20 +8956,20 @@ TEST(session_live_compaction_preserves_unacknowledged_group_recovery_gaps)
 
 TEST(session_startup_nak_coordinates_wake_and_range_age_before_first_rtt)
 {
-    for (const std::uint16_t latency_ms : {std::uint16_t {40}, std::uint16_t {120}}) {
-        const std::uint64_t expected_cap =
-            std::max<std::uint64_t>(20'000U, static_cast<std::uint64_t>(latency_ms) * 250U);
+    for (const std::uint16_t latency_ms :
+        {std::uint16_t {40}, std::uint16_t {120}}) {
+        const std::uint64_t expected_cap = std::max<std::uint64_t>(
+            20'000U, static_cast<std::uint64_t>(latency_ms) * 250U);
         ReliabilitySession receiver {{
             .local_initial_sequence = SequenceNumber {100},
             .peer_initial_sequence = SequenceNumber {10},
             .send_capacity_packets = 16,
             .receive_capacity_packets = 16,
         }};
-        receiver.configure_live(
-            {.receive_tsbpd = true,
-                .periodic_nak = true,
-                .retransmit_flag = true,
-                .receive_delay_milliseconds = latency_ms},
+        receiver.configure_live({.receive_tsbpd = true,
+                                    .periodic_nak = true,
+                                    .retransmit_flag = true,
+                                    .receive_delay_milliseconds = latency_ms},
             0, PacketTimestamp {0});
         REQUIRE(!receiver.rtt().has_sample());
 
@@ -8984,7 +8984,8 @@ TEST(session_startup_nak_coordinates_wake_and_range_age_before_first_rtt)
         const auto count_naks = [](const ReliabilityActions& actions) {
             std::size_t count = 0;
             for (std::size_t i = 0; i < actions.size; ++i) {
-                if (actions.values[i].kind == ReliabilityActionKind::loss_report) {
+                if (actions.values[i].kind
+                    == ReliabilityActionKind::loss_report) {
                     ++count;
                 }
             }
@@ -8995,12 +8996,16 @@ TEST(session_startup_nak_coordinates_wake_and_range_age_before_first_rtt)
         REQUIRE(initial);
         REQUIRE_EQ(count_naks(initial.actions), 1U);
         // Before the coordinated startup cap elapses, no repeat NAK fires.
-        REQUIRE_EQ(count_naks(receiver.poll_timers(1'000 + expected_cap - 1U)), 0U);
+        REQUIRE_EQ(
+            count_naks(receiver.poll_timers(1'000 + expected_cap - 1U)), 0U);
         // Exactly at startup_cap, both wake and per-range age allow the repeat.
         REQUIRE_EQ(count_naks(receiver.poll_timers(1'000 + expected_cap)), 1U);
         // Second repeat obeys the same startup cap until an RTT sample arrives.
-        REQUIRE_EQ(count_naks(receiver.poll_timers(1'000 + 2U * expected_cap - 1U)), 0U);
-        REQUIRE_EQ(count_naks(receiver.poll_timers(1'000 + 2U * expected_cap)), 1U);
+        REQUIRE_EQ(
+            count_naks(receiver.poll_timers(1'000 + 2U * expected_cap - 1U)),
+            0U);
+        REQUIRE_EQ(
+            count_naks(receiver.poll_timers(1'000 + 2U * expected_cap)), 1U);
     }
 }
 
@@ -9014,16 +9019,16 @@ TEST(session_sender_startup_guard_defers_and_coalesces_early_repeat_naks)
         .maximum_payload_size = 16,
     }};
     sender.configure_efficient_retransmission(true, true);
-    sender.configure_live(
-        {.send_tsbpd = true,
-            .periodic_nak = true,
-            .peer_receive_delay_milliseconds = 120,
-            .peer_periodic_nak = true},
+    sender.configure_live({.send_tsbpd = true,
+                              .periodic_nak = true,
+                              .peer_receive_delay_milliseconds = 120,
+                              .peer_periodic_nak = true},
         0, PacketTimestamp {0});
     REQUIRE(!sender.rtt().has_sample());
 
     const std::array payload {std::byte {'a'}};
-    REQUIRE_EQ(sender.queue_message(payload, PacketTimestamp {10}), Error::none);
+    REQUIRE_EQ(
+        sender.queue_message(payload, PacketTimestamp {10}), Error::none);
     const auto original = sender.next_data_packet();
     REQUIRE(original.has_value());
     sender.note_data_packet_sent(10'000);
@@ -9095,17 +9100,17 @@ TEST(session_local_drop_does_not_extend_peer_receive_window_edge)
             }};
             PacketPacer pacer {1'000'000'000ULL, 2U};
             for (std::uint32_t i = 0; i < 3U; ++i) {
-                REQUIRE_EQ(session.queue_message(payload,
-                               PacketTimestamp {i + 1U}, true,
-                               i < old ? 1'000U : 1'900U),
+                REQUIRE_EQ(
+                    session.queue_message(payload, PacketTimestamp {i + 1U},
+                        true, i < old ? 1'000U : 1'900U),
                     Error::none);
             }
             REQUIRE(session.next_paced_data_packet(pacer, 1'901U).has_value());
             REQUIRE(session.next_paced_data_packet(pacer, 1'950U).has_value());
             REQUIRE(!session.next_paced_data_packet(pacer, 1'999U).has_value());
 
-            const auto dropped =
-                session.drop_too_late_sender(old == 1U ? 2'920U : 3'000U, 1'000U);
+            const auto dropped = session.drop_too_late_sender(
+                old == 1U ? 2'920U : 3'000U, 1'000U);
             REQUIRE_EQ(dropped.size, 1U);
             REQUIRE_EQ(session.send_buffer().new_packet_flow_count(), 2U);
             REQUIRE(!session.next_paced_data_packet(pacer, 3'100U).has_value());
@@ -9137,7 +9142,8 @@ TEST(session_local_drop_does_not_extend_peer_receive_window_edge)
             REQUIRE(session.peer_window_allows_new_packet());
             const auto next = session.next_paced_data_packet(pacer, 3'350U);
             REQUIRE(next.has_value());
-            REQUIRE_EQ(next->header.sequence, SequenceNumber {base}.advanced(2U));
+            REQUIRE_EQ(
+                next->header.sequence, SequenceNumber {base}.advanced(2U));
         }
     }
 
@@ -9152,14 +9158,14 @@ TEST(session_local_drop_does_not_extend_peer_receive_window_edge)
         }};
         session.configure_peer_flow_window(2U);
         PacketPacer pacer {1'000'000'000ULL, 2U};
-        REQUIRE_EQ(
-            session.queue_message(payload, PacketTimestamp {1U}, true, 100U, 500U),
+        REQUIRE_EQ(session.queue_message(
+                       payload, PacketTimestamp {1U}, true, 100U, 500U),
             Error::none);
-        REQUIRE_EQ(
-            session.queue_message(payload, PacketTimestamp {2U}, true, 100U, 0U),
+        REQUIRE_EQ(session.queue_message(
+                       payload, PacketTimestamp {2U}, true, 100U, 0U),
             Error::none);
-        REQUIRE_EQ(
-            session.queue_message(payload, PacketTimestamp {3U}, true, 100U, 0U),
+        REQUIRE_EQ(session.queue_message(
+                       payload, PacketTimestamp {3U}, true, 100U, 0U),
             Error::none);
         REQUIRE(session.next_paced_data_packet(pacer, 200U).has_value());
         REQUIRE(session.next_paced_data_packet(pacer, 250U).has_value());
@@ -9189,8 +9195,8 @@ TEST(session_local_drop_does_not_extend_peer_receive_window_edge)
                 Error::none);
         }
         for (std::uint32_t i = 0; i < 4U; ++i) {
-            REQUIRE(
-                session.next_paced_data_packet(pacer, 1'000U + i * 10U).has_value());
+            REQUIRE(session.next_paced_data_packet(pacer, 1'000U + i * 10U)
+                    .has_value());
         }
         REQUIRE(!session.next_paced_data_packet(pacer, 1'100U).has_value());
 
@@ -9235,23 +9241,21 @@ TEST(session_total_abandonment_live_probe_is_narrow_single_and_cooldown_bounded)
             .send_capacity_packets = 8,
             .receive_capacity_packets = 8,
         }};
-        session.configure_live(
-            {.send_tsbpd = true,
-                .receive_tsbpd = true,
-                .too_late_packet_drop = true,
-                .sender_too_late_packet_drop = true,
-                .periodic_nak = true,
-                .retransmit_flag = true,
-                .receive_delay_milliseconds = 40,
-                .peer_receive_delay_milliseconds = 40},
+        session.configure_live({.send_tsbpd = true,
+                                   .receive_tsbpd = true,
+                                   .too_late_packet_drop = true,
+                                   .sender_too_late_packet_drop = true,
+                                   .periodic_nak = true,
+                                   .retransmit_flag = true,
+                                   .receive_delay_milliseconds = 40,
+                                   .peer_receive_delay_milliseconds = 40},
             0U, PacketTimestamp {0U});
         session.configure_peer_flow_window(2U);
         PacketPacer pacer {1'000'000'000ULL, 2U};
 
         for (std::uint32_t i = 0; i < 5U; ++i) {
-            REQUIRE_EQ(session.queue_message(payload,
-                           PacketTimestamp {i + 1U}, true,
-                           i == 0U ? 1'000U : 1'500U),
+            REQUIRE_EQ(session.queue_message(payload, PacketTimestamp {i + 1U},
+                           true, i == 0U ? 1'000U : 1'500U),
                 Error::none);
         }
         REQUIRE(session.next_paced_data_packet(pacer, 1'000U).has_value());
@@ -9358,13 +9362,12 @@ TEST(session_total_abandonment_live_probe_is_narrow_single_and_cooldown_bounded)
             .send_capacity_packets = 8,
             .receive_capacity_packets = 8,
         }};
-        session.configure_live(
-            {.send_tsbpd = true,
-                .receive_tsbpd = true,
-                .too_late_packet_drop = true,
-                .sender_too_late_packet_drop = true,
-                .receive_delay_milliseconds = 40,
-                .peer_receive_delay_milliseconds = 40},
+        session.configure_live({.send_tsbpd = true,
+                                   .receive_tsbpd = true,
+                                   .too_late_packet_drop = true,
+                                   .sender_too_late_packet_drop = true,
+                                   .receive_delay_milliseconds = 40,
+                                   .peer_receive_delay_milliseconds = 40},
             0U, PacketTimestamp {0U});
         session.configure_peer_flow_window(2U);
         PacketPacer pacer {1'000'000'000ULL, 2U};

@@ -490,9 +490,8 @@ Error RendezvousHandshakeMachine::set_key_material_request(
     const auto crypt_flag =
         static_cast<std::uint32_t>(
             HandshakeExtensionFlag::crypt);
-    const auto distinct_keys_flag =
-        static_cast<std::uint32_t>(
-            HandshakeExtensionFlag::distinct_encryption_keys);
+    const auto distinct_keys_flag = static_cast<std::uint32_t>(
+        HandshakeExtensionFlag::distinct_encryption_keys);
     if (clearing) {
         configuration_.extension_parameters.flags &=
             ~(crypt_flag | distinct_keys_flag);
@@ -520,9 +519,7 @@ Error RendezvousHandshakeMachine::set_key_material_response(
     const bool valid_size = response.size == 4U
         || (response.size >= key_material_header_size + srt_salt_size
             && response.size <= maximum_key_material_size);
-    if (!active_state
-        || !valid_size
-        || role_ == RendezvousRole::initiator) {
+    if (!active_state || !valid_size || role_ == RendezvousRole::initiator) {
         return Error::invalid_state;
     }
     key_material_response_ = response;

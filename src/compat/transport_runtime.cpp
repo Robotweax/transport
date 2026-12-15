@@ -7651,8 +7651,8 @@ RuntimePollResult ConnectionRuntime::poll_locked() noexcept
         effective_window = std::min<std::size_t>(
             effective_window, session_.file_congestion_window_packets());
     }
-    const bool abandonment_probe_ready = !retransmission
-        && session_.total_abandonment_probe_ready(current);
+    const bool abandonment_probe_ready =
+        !retransmission && session_.total_abandonment_probe_ready(current);
     const bool flow_blocked = !retransmission && !abandonment_probe_ready
         && (!session_.peer_window_allows_new_packet()
             || session_.send_buffer().new_packet_flow_count()

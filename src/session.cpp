@@ -821,9 +821,9 @@ std::optional<OutboundPacket> ReliabilitySession::next_paced_data_packet(
         if (abandonment_probe && !packet->header.retransmitted) {
             constexpr std::uint64_t minimum_probe_cooldown_microseconds =
                 50'000U;
-            const std::uint64_t cooldown = std::max<std::uint64_t>(
-                rtt_.smoothed_microseconds(),
-                minimum_probe_cooldown_microseconds);
+            const std::uint64_t cooldown =
+                std::max<std::uint64_t>(rtt_.smoothed_microseconds(),
+                    minimum_probe_cooldown_microseconds);
             total_abandonment_probe_ready_microseconds_ =
                 cooldown > (std::numeric_limits<std::uint64_t>::max)()
                         - now_microseconds
@@ -1219,8 +1219,7 @@ void ReliabilitySession::configure_peer_flow_window(
 {
     peer_flow_window_ceiling_ = std::max<std::size_t>(ceiling_packets, 1U);
     const std::uint64_t base = validated_peer_ack_position_;
-    peer_window_edge_position_ =
-        peer_flow_window_ceiling_
+    peer_window_edge_position_ = peer_flow_window_ceiling_
             > (std::numeric_limits<std::uint64_t>::max)() - base
         ? (std::numeric_limits<std::uint64_t>::max)()
         : base + peer_flow_window_ceiling_;
@@ -1294,8 +1293,7 @@ void ReliabilitySession::rebase_peer_window_for_group_skip(
     if (skipped == 0U) {
         return;
     }
-    const auto add_sat = [](std::uint64_t value,
-                             std::uint64_t delta) noexcept {
+    const auto add_sat = [](std::uint64_t value, std::uint64_t delta) noexcept {
         return delta > (std::numeric_limits<std::uint64_t>::max)() - value
             ? (std::numeric_limits<std::uint64_t>::max)()
             : value + delta;
@@ -1495,11 +1493,8 @@ void ReliabilitySession::update_loss_timer(
     case PacketFilterArqLevel::never:
         break;
     }
-    timer_scheduler_.set_loss_state(
-        losses_outstanding && periodic_nak_enabled_,
-        now_microseconds,
-        receiver_periodic_nak_interval_microseconds(),
-        true);
+    timer_scheduler_.set_loss_state(losses_outstanding && periodic_nak_enabled_,
+        now_microseconds, receiver_periodic_nak_interval_microseconds(), true);
 }
 
 SequenceNumber ReliabilitySession::limit_member_ack(

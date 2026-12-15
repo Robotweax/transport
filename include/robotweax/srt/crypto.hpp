@@ -621,8 +621,7 @@ public:
     // with distinct keys; otherwise the peer KM is echoed and DATA waits for
     // runtime KMREQ confirmation. A shared handshake key is receive-only
     // compatibility material, never a bidirectional DATA key.
-    [[nodiscard]] Error accept_key_material(
-        std::span<const std::byte> request,
+    [[nodiscard]] Error accept_key_material(std::span<const std::byte> request,
         bool clone_for_bidirectional_sender,
         bool peer_distinct_keys = false) noexcept;
     // Cheap preflight for the runtime's fresh-salt PBKDF2 work budget.
@@ -1152,7 +1151,7 @@ private:
     ReceivePositionBounds* last_ctr_route_accepted_ = nullptr;
     KeyMaterialBuffer pending_key_material_{};
     KeyMaterialBuffer key_material_response_{};
-    KeyMaterialBuffer handshake_key_material_response_{};
+    KeyMaterialBuffer handshake_key_material_response_ {};
     KeyMaterialHistory received_key_material_history_{};
     std::size_t received_key_material_history_size_ = 0;
     KeyMaterialHistory acknowledged_key_material_history_{};

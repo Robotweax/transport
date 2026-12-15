@@ -18,7 +18,7 @@
 #  include <winsock2.h>
 #else
 #  include <arpa/inet.h>
-#  include <fcntl.h>
+#include <fcntl.h>
 #  include <netinet/in.h>
 #include <sys/socket.h>
 #endif

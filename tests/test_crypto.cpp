@@ -5675,8 +5675,8 @@ TEST(crypto_session_secdist_establishes_distinct_keys_in_handshake)
         // Repeated handshake KMREQ must return the exact same responder TX KM.
         REQUIRE_EQ(listener.accept_key_material(caller_kmreq, true, true),
             Error::none);
-        REQUIRE_EQ(listener.key_material_response().size(),
-            listener_kmrsp.size());
+        REQUIRE_EQ(
+            listener.key_material_response().size(), listener_kmrsp.size());
         REQUIRE(std::equal(listener.key_material_response().begin(),
             listener.key_material_response().end(), listener_kmrsp.begin()));
 
@@ -5694,11 +5694,21 @@ TEST(crypto_session_secdist_establishes_distinct_keys_in_handshake)
 
         // Immediate bidirectional encrypted DATA works with distinct keys.
         const std::array<std::byte, 16> plain {
-            std::byte {0x10}, std::byte {0x21}, std::byte {0x32},
-            std::byte {0x43}, std::byte {0x54}, std::byte {0x65},
-            std::byte {0x76}, std::byte {0x87}, std::byte {0x98},
-            std::byte {0xa9}, std::byte {0xba}, std::byte {0xcb},
-            std::byte {0xdc}, std::byte {0xed}, std::byte {0xfe},
+            std::byte {0x10},
+            std::byte {0x21},
+            std::byte {0x32},
+            std::byte {0x43},
+            std::byte {0x54},
+            std::byte {0x65},
+            std::byte {0x76},
+            std::byte {0x87},
+            std::byte {0x98},
+            std::byte {0xa9},
+            std::byte {0xba},
+            std::byte {0xcb},
+            std::byte {0xdc},
+            std::byte {0xed},
+            std::byte {0xfe},
             std::byte {0x0f},
         };
         std::array<std::byte, 16> c2l_cipher {};
@@ -5707,11 +5717,11 @@ TEST(crypto_session_secdist_establishes_distinct_keys_in_handshake)
         EncryptionKey c2l_key = EncryptionKey::none;
         EncryptionKey l2c_key = EncryptionKey::none;
         if (mode == CryptoMode::aes_ctr) {
-            REQUIRE_EQ(caller.encrypt(SequenceNumber {100U}, plain, c2l_cipher,
-                           c2l_key),
+            REQUIRE_EQ(caller.encrypt(
+                           SequenceNumber {100U}, plain, c2l_cipher, c2l_key),
                 Error::none);
-            REQUIRE_EQ(listener.encrypt(SequenceNumber {100U}, plain,
-                           l2c_cipher, l2c_key),
+            REQUIRE_EQ(listener.encrypt(
+                           SequenceNumber {100U}, plain, l2c_cipher, l2c_key),
                 Error::none);
             REQUIRE(c2l_cipher != l2c_cipher);
             REQUIRE_EQ(listener.decrypt(
@@ -5735,16 +5745,14 @@ TEST(crypto_session_secdist_establishes_distinct_keys_in_handshake)
             };
             std::array<std::byte, srt_gcm_authentication_tag_size> c2l_tag {};
             std::array<std::byte, srt_gcm_authentication_tag_size> l2c_tag {};
-            REQUIRE_EQ(
-                caller.seal(header, plain, c2l_cipher, c2l_tag, c2l_key),
+            REQUIRE_EQ(caller.seal(header, plain, c2l_cipher, c2l_tag, c2l_key),
                 Error::none);
             REQUIRE_EQ(
                 listener.seal(header, plain, l2c_cipher, l2c_tag, l2c_key),
                 Error::none);
             REQUIRE(c2l_cipher != l2c_cipher);
             header.encryption_key = c2l_key;
-            REQUIRE_EQ(
-                listener.open(header, c2l_cipher, c2l_tag, decoded),
+            REQUIRE_EQ(listener.open(header, c2l_cipher, c2l_tag, decoded),
                 Error::none);
             REQUIRE_EQ(decoded, plain);
             // Cross-direction replay under own receive key must fail.
@@ -5766,9 +5774,8 @@ TEST(crypto_session_secdist_establishes_distinct_keys_in_handshake)
         REQUIRE_EQ(
             caller.accept_key_material(listener.pending_key_material(), false),
             Error::none);
-        REQUIRE_EQ(
-            listener.acknowledge_key_material(
-                caller.key_material_response(), false),
+        REQUIRE_EQ(listener.acknowledge_key_material(
+                       caller.key_material_response(), false),
             Error::none);
         for (std::uint64_t pos = 12U; pos < 16U; ++pos) {
             REQUIRE_EQ(listener.prepare_data_packet(pos), Error::none);
@@ -5803,9 +5810,8 @@ TEST(crypto_session_secdist_establishes_distinct_keys_in_handshake)
         CryptoSession other {cfg16};
         REQUIRE_EQ(caller.start_initiator(), Error::none);
         REQUIRE_EQ(other.start_initiator(), Error::none);
-        REQUIRE_EQ(
-            caller.acknowledge_key_material(
-                other.pending_key_material(), true, false),
+        REQUIRE_EQ(caller.acknowledge_key_material(
+                       other.pending_key_material(), true, false),
             Error::invalid_key_material);
     }
 
@@ -5815,9 +5821,8 @@ TEST(crypto_session_secdist_establishes_distinct_keys_in_handshake)
         CryptoSession peer24 {cfg24};
         REQUIRE_EQ(caller.start_initiator(), Error::none);
         REQUIRE_EQ(peer24.start_initiator(), Error::none);
-        REQUIRE_EQ(
-            caller.acknowledge_key_material(
-                peer24.pending_key_material(), true, true),
+        REQUIRE_EQ(caller.acknowledge_key_material(
+                       peer24.pending_key_material(), true, true),
             Error::invalid_key_material);
         REQUIRE_EQ(caller.sender_state(), CryptoState::bad_crypto_mode);
     }
@@ -5828,9 +5833,8 @@ TEST(crypto_session_secdist_establishes_distinct_keys_in_handshake)
         CryptoSession peer_gcm {cfg_gcm};
         REQUIRE_EQ(caller.start_initiator(), Error::none);
         REQUIRE_EQ(peer_gcm.start_initiator(), Error::none);
-        REQUIRE_EQ(
-            caller.acknowledge_key_material(
-                peer_gcm.pending_key_material(), true, true),
+        REQUIRE_EQ(caller.acknowledge_key_material(
+                       peer_gcm.pending_key_material(), true, true),
             Error::unsupported);
         REQUIRE_EQ(caller.sender_state(), CryptoState::bad_crypto_mode);
     }

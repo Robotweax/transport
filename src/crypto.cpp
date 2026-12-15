@@ -1791,10 +1791,8 @@ bool CryptoSession::needs_receive_key_derivation(
     return true;
 }
 
-Error CryptoSession::accept_key_material(
-    std::span<const std::byte> request,
-    bool clone_for_bidirectional_sender,
-    bool peer_distinct_keys) noexcept
+Error CryptoSession::accept_key_material(std::span<const std::byte> request,
+    bool clone_for_bidirectional_sender, bool peer_distinct_keys) noexcept
 {
     if (key_material_erased_)
         return Error::invalid_state;
@@ -2083,8 +2081,8 @@ Error CryptoSession::accept_key_material(
     remember_key_material(received_key_material_history_,
         received_key_material_history_size_, request);
     if (used_distinct_response) {
-        copy_key_material(key_material_response_,
-            handshake_key_material_response_.view());
+        copy_key_material(
+            key_material_response_, handshake_key_material_response_.view());
     } else {
         copy_key_material(key_material_response_, request);
     }
@@ -2092,8 +2090,7 @@ Error CryptoSession::accept_key_material(
 }
 
 Error CryptoSession::acknowledge_key_material(
-    std::span<const std::byte> response,
-    bool clone_for_bidirectional_receiver,
+    std::span<const std::byte> response, bool clone_for_bidirectional_receiver,
     bool peer_distinct_keys) noexcept
 {
     if (key_material_erased_) {

@@ -3129,7 +3129,8 @@ TEST(srt_compat_bind_acquire_rejects_unbound_and_connected_udp)
 }
 
 #if !defined(_WIN32)
-TEST(srt_compat_bind_acquire_sets_cloexec_on_success_and_preserves_flags_on_failure)
+TEST(
+    srt_compat_bind_acquire_sets_cloexec_on_success_and_preserves_flags_on_failure)
 {
     // 1. Validation failure (unbound UDP socket) must not alter caller FD flags.
     const UDPSOCKET unbound = create_udp_socket();
@@ -3171,7 +3172,8 @@ TEST(srt_compat_bind_acquire_sets_cloexec_on_success_and_preserves_flags_on_fail
     // 3. Registration failure (colliding port / already-bound endpoint) must
     // preserve the caller's original FD_CLOEXEC flag on rollback.
     sockaddr_in bound_addr {};
-    NativeSocketLength bound_size = static_cast<NativeSocketLength>(sizeof(bound_addr));
+    NativeSocketLength bound_size =
+        static_cast<NativeSocketLength>(sizeof(bound_addr));
     REQUIRE_EQ(::getsockname(adopted, reinterpret_cast<sockaddr*>(&bound_addr),
                    &bound_size),
         0);

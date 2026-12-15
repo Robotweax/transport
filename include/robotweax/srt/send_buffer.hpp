@@ -296,8 +296,7 @@ public:
     [[nodiscard]] std::optional<std::uint64_t>
     next_deferred_retransmission_deadline(
         std::uint64_t minimum_repeat_microseconds) const noexcept;
-    [[nodiscard]] std::size_t
-    deferred_retransmission_count() const noexcept
+    [[nodiscard]] std::size_t deferred_retransmission_count() const noexcept
     {
         return deferred_retransmission_count_;
     }
@@ -436,8 +435,7 @@ private:
     // Fenwick counts change only on tombstone creation/removal, not DATA sends.
     [[nodiscard]] std::size_t dropped_prefix(std::size_t end) const noexcept;
     [[nodiscard]] std::size_t first_occupied_offset() const noexcept;
-    void retire_prefix_slots(
-        std::size_t count, bool advance_peer_ack) noexcept;
+    void retire_prefix_slots(std::size_t count, bool advance_peer_ack) noexcept;
     std::vector<std::uint32_t> dropped_counts_;
     detail::PayloadPool payloads_;
     std::vector<Slot> slots_;

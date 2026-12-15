@@ -2288,11 +2288,9 @@ TEST(compat_runtime_receive_edge_survives_local_drop_lite_ack_and_shrink)
         SocketOptions options;
         REQUIRE_EQ(
             options.set(SocketOption::send_buffer_packets, 8), Error::none);
-        REQUIRE_EQ(
-            options.set(SocketOption::receiver_latency_milliseconds, 40),
+        REQUIRE_EQ(options.set(SocketOption::receiver_latency_milliseconds, 40),
             Error::none);
-        REQUIRE_EQ(
-            options.set(SocketOption::peer_latency_milliseconds, 40),
+        REQUIRE_EQ(options.set(SocketOption::peer_latency_milliseconds, 40),
             Error::none);
         REQUIRE_EQ(
             options.set(SocketOption::sender_drop_delay_milliseconds, 10),

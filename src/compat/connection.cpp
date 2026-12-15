@@ -2561,14 +2561,13 @@ public:
                 && !message.has_multicast_dispatch
                 && message.has_handshake_extension
                 && (message.extension_parameters.flags
-                    & static_cast<std::uint32_t>(
-                        HandshakeExtensionFlag::distinct_encryption_keys))
+                       & static_cast<std::uint32_t>(
+                           HandshakeExtensionFlag::distinct_encryption_keys))
                     != 0U;
             if (!key_length_matches || !has_response
                 || setup_.crypto->acknowledge_key_material(
                        message.key_material.view(),
-                       !message.has_multicast_dispatch,
-                       peer_distinct_keys)
+                       !message.has_multicast_dispatch, peer_distinct_keys)
                     != Error::none) {
                 if (setup_.enforced_encryption
                     || !setup_.crypto->allows_plaintext_fallback()) {
@@ -4329,13 +4328,13 @@ public:
                     !setup_.options.experimental_acp1()
                     && !setup_.options.session_authentication()
                     && (setup_.configuration.extension_parameters.flags
-                        & static_cast<std::uint32_t>(
-                            HandshakeExtensionFlag::distinct_encryption_keys))
+                           & static_cast<std::uint32_t>(HandshakeExtensionFlag::
+                                   distinct_encryption_keys))
                         != 0U;
                 const bool peer_distinct_keys = local_distinct_keys
                     && (decoded.message.extension_parameters.flags
-                        & static_cast<std::uint32_t>(
-                            HandshakeExtensionFlag::distinct_encryption_keys))
+                           & static_cast<std::uint32_t>(HandshakeExtensionFlag::
+                                   distinct_encryption_keys))
                         != 0U;
                 const Error accepted = invalid_material
                     ? Error::invalid_key_material
@@ -4387,13 +4386,13 @@ public:
                     !setup_.options.experimental_acp1()
                     && !setup_.options.session_authentication()
                     && (setup_.configuration.extension_parameters.flags
-                        & static_cast<std::uint32_t>(
-                            HandshakeExtensionFlag::distinct_encryption_keys))
+                           & static_cast<std::uint32_t>(HandshakeExtensionFlag::
+                                   distinct_encryption_keys))
                         != 0U;
                 const bool peer_distinct_keys = local_distinct_keys
                     && (decoded.message.extension_parameters.flags
-                        & static_cast<std::uint32_t>(
-                            HandshakeExtensionFlag::distinct_encryption_keys))
+                           & static_cast<std::uint32_t>(HandshakeExtensionFlag::
+                                   distinct_encryption_keys))
                         != 0U;
                 const Error acknowledged = valid_key_material_response
                     ? setup_.crypto->acknowledge_key_material(
@@ -6973,8 +6972,8 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         const bool peer_distinct_keys = allow_distinct_encryption_keys
             && conclusion.has_handshake_extension
             && (conclusion.extension_parameters.flags
-                & static_cast<std::uint32_t>(
-                    HandshakeExtensionFlag::distinct_encryption_keys))
+                   & static_cast<std::uint32_t>(
+                       HandshakeExtensionFlag::distinct_encryption_keys))
                 != 0U;
         const bool has_request = conclusion.has_key_material_extension
             && conclusion.key_material_extension_type

@@ -1137,10 +1137,8 @@ Error SendBuffer::request_retransmission(SequenceRange range,
 }
 
 void SendBuffer::promote_due_deferred_retransmissions(
-    std::uint64_t now_microseconds,
-    std::uint64_t minimum_repeat_microseconds,
-    std::size_t* newly_queued_packets,
-    std::size_t* newly_queued_bytes) noexcept
+    std::uint64_t now_microseconds, std::uint64_t minimum_repeat_microseconds,
+    std::size_t* newly_queued_packets, std::size_t* newly_queued_bytes) noexcept
 {
     if (newly_queued_packets != nullptr) {
         *newly_queued_packets = 0U;
@@ -1205,8 +1203,7 @@ void SendBuffer::promote_due_deferred_retransmissions(
         found_remaining ? next_earliest : 0U;
 }
 
-std::optional<std::uint64_t>
-SendBuffer::next_deferred_retransmission_deadline(
+std::optional<std::uint64_t> SendBuffer::next_deferred_retransmission_deadline(
     std::uint64_t minimum_repeat_microseconds) const noexcept
 {
     if (deferred_retransmission_count_ == 0U) {
