@@ -1,6 +1,6 @@
 # Public SRT API compatibility
 
-Robotweax Transport 0.4.0 provides a compatible public C boundary for the selected
+Robotweax Transport 0.5.0 provides a compatible public C boundary for the selected
 Haivision SRT v1.5.7 API profile. It is an independent implementation, not a
 source fork and not a claim of complete compatibility with every historical or
 future `libsrt` behavior.
@@ -14,19 +14,19 @@ selected function, public type, socket option, constant group, ABI check, and
 its exact implemented or partial scope. When this overview and the manifest
 differ, the manifest is authoritative.
 
-See the [0.4.0 release notes](release-notes-0.4.0.md) for changes and migration.
-Applications linked to ABI line 0.3 must rebuild for 0.4, because several API
-results changed. Existing 0.3 C exports and layouts are preserved; source-tree
-C++ consumers must rebuild.
+See the [0.5.0 release notes](release-notes-0.5.0.md) for changes and migration.
+Applications linked to ABI line 0.4 must rebuild for 0.5, which adds the 11
+`robotweax_srt_group_admission_*_v1` C exports while preserving existing 0.4 C
+exports and layouts; source-tree C++ consumers must rebuild.
 
 ## Version axes
 
 These values are intentionally independent:
 
-| Axis | Robotweax Transport 0.4.0 |
+| Axis | Robotweax Transport 0.5.0 |
 | --- | --- |
-| Project release | `0.4.0` |
-| Shared-library ABI line | `0.4` |
+| Project release | `0.5.0` |
+| Shared-library ABI line | `0.5` |
 | Default compatible public API | Haivision SRT `1.5.7` |
 | `srt_getversion()` | `1.5.7` |
 | Supported production handshake | HSv5 |
@@ -402,10 +402,10 @@ the manifest as the contract.
 
 ## Compatibility limits
 
-Robotweax Transport 0.4.0 is not yet a link-compatible replacement for arbitrary
+Robotweax Transport 0.5.0 is not yet a link-compatible replacement for arbitrary
 `libsrt` applications. In particular:
 
-- HSv4 positive connection establishment is not supported in 0.4;
+- HSv4 positive connection establishment is not supported in 0.5;
 - APIs introduced outside the selected v1.5.7 surface are excluded unless a
   Robotweax extension explicitly documents them;
 - platform-, topology-, or mode-specific behavior not named in the manifest
@@ -578,8 +578,8 @@ A separate default-off [experimental ACP1 build](experimental-acp1.md) adds
 strict session-authentication version 3 for Caller/Listener, version 4 for
 Rendezvous, version 5 for Broadcast/Backup Caller/Listener group members, or
 version 6 for Group Rendezvous members, with authenticated runtime controls;
-`AES-GCM` (`SRTO_CRYPTOMODE=2`) becomes mandatory starting in `0.4.0` (unreleased;
-`0.3.7` and earlier experimental ACP1 builds still permitted `AES-CTR`). It is
+`AES-GCM` (`SRTO_CRYPTOMODE=2`) is mandatory starting in `0.5.0`
+(`0.3.7` and earlier experimental ACP1 builds still permitted `AES-CTR`). It is
 experimental and outside the supported security and Haivision interoperability
 boundary. SESSIONAUTH alone continues to use version 2; ordinary connections
 retain their existing behavior.

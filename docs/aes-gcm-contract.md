@@ -1,6 +1,6 @@
 # Robotweax Transport 0.2 AES-GCM contract
 
-Status: **released in Robotweax Transport 0.2.0, included by default in development builds**
+Status: **released in Robotweax Transport 0.2.0, compiled in by default since 0.5.0**
 
 Profile: **`robotweax-srt-0.2-aead`**
 
@@ -16,8 +16,9 @@ key-material suites, nonce and AAD derivation, tag placement, payload budgets,
 rotation, retransmission, FEC, Connection Group behavior, and fail-closed error
 semantics.
 
-Fresh candidate builds include AES-GCM. The minimal SRT 1.5.7 profile and
-the pinned 0.4.0 packages omit it. New GCM-capable sockets use AUTO.
+Default 0.5.0 builds include AES-GCM. The minimal SRT 1.5.7 profile
+(`-DENABLE_AEAD_API_PREVIEW=OFF`) and the earlier pinned 0.4.0 packages omit it.
+New GCM-capable sockets use AUTO.
 Robotweax
 SRT 0.2.0 originally released this contract alongside the then-current SRT
 1.5.5 profile; Robotweax 0.2.2 advanced that default

@@ -1,6 +1,6 @@
 # Integration guide
 
-This guide describes the stable integration surface of Robotweax Transport 0.3.5.
+This guide describes the stable integration surface of Robotweax Transport 0.5.0.
 It assumes the library has been installed or provided through a package built
 as described in [Building and installing](building.md).
 
@@ -18,7 +18,7 @@ new code so the dependency is unambiguous.
 Link through the installed target:
 
 ```cmake
-find_package(RobotweaxSRT 0.4 CONFIG REQUIRED)
+find_package(RobotweaxSRT 0.5 CONFIG REQUIRED)
 target_link_libraries(my_application PRIVATE RobotweaxSRT::srt)
 ```
 
@@ -32,8 +32,8 @@ native packet/options boundary, not a replacement for the socket API.
 
 These values describe different things:
 
-- Robotweax release: 0.3.5;
-- shared-library ABI: 0.3;
+- Robotweax release: 0.5.0;
+- shared-library ABI: 0.5;
 - default compatible API and `srt_getversion()`: 1.5.7;
 - connection establishment: HSv5.
 
