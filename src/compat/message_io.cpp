@@ -344,7 +344,8 @@ struct GroupReceiveDecision {
 
 [[nodiscard]] GroupReceiveDecision inspect_group_receive(
     std::span<const GroupIoMember> members, SequenceNumber expected,
-    bool retire_consumed_prefix = true)
+    bool retire_consumed_prefix = true,
+    std::optional<SequenceNumber> skip_barrier = std::nullopt)
 {
     GroupReceiveDecision decision;
     bool member_may_supply_expected = false;
@@ -369,7 +370,7 @@ struct GroupReceiveDecision {
         const auto receive = member.retained != nullptr
             ? member.retained->snapshot(expected, retire_consumed_prefix)
             : member.runtime->receive_snapshot(
-                  expected, retire_consumed_prefix);
+                  expected, retire_consumed_prefix, skip_barrier);
         const bool terminal = member.terminal || receive.terminal;
         decision.live_member |= !terminal;
         const auto candidate = receive.readable_sequence;
@@ -405,7 +406,8 @@ struct GroupReceiveDecision {
                 if (member.retained != nullptr) {
                     member.retained->discard_before(expected);
                 } else {
-                    (void)member.runtime->discard_received_before(expected);
+                    (void)member.runtime->discard_received_before(
+                        expected, skip_barrier);
                 }
             }
         } else if (distance == 0) {
@@ -972,7 +974,7 @@ void acknowledge_backup_replay(std::span<const GroupIoMember> members,
         // replay. Established paths still fail if their history is missing.
         if (first && first->distance_from(acknowledged) > 0)
             acknowledged = *first;
-        if (abandoned)
+        if (abandoned && abandoned->distance_from(acknowledged) > 0)
             acknowledged = *abandoned;
     }
     if (cursor.distance_from(acknowledged) < 0) {
@@ -3174,16 +3176,29 @@ int receive_group_message_implementation(
             return fail(group->closed ? SRT_ESCLOSED : SRT_ENOCONN);
         }
         std::uint32_t expected = 0;
+        std::optional<SequenceNumber> skip_barrier;
         {
             std::lock_guard lock(group->mutex);
             if (group->closed || group->generation != generation) {
                 return fail(SRT_ESCLOSED);
             }
             expected = group->next_receive_sequence;
+            if (group->group_bound_peer_auth && group->type == SRT_GTYPE_BACKUP
+                && group->last_receive_skip_end.has_value()) {
+                const std::int32_t age =
+                    SequenceNumber {expected}.distance_from(
+                        *group->last_receive_skip_end);
+                if (age > static_cast<std::int32_t>(
+                        SequenceNumber::half_range / 2U)) {
+                    group->last_receive_skip_end.reset();
+                } else {
+                    skip_barrier = group->last_receive_skip_end;
+                }
+            }
         }
 
-        const GroupReceiveDecision decision =
-            inspect_group_receive(members.view(), SequenceNumber {expected});
+        const GroupReceiveDecision decision = inspect_group_receive(
+            members.view(), SequenceNumber {expected}, true, skip_barrier);
         if (decision.skip_to.has_value()) {
             // No path can supply this prefix; advance to the lowest reachable
             // sequence, then inspect again before attempting a pop.
@@ -3199,6 +3214,14 @@ int receive_group_message_implementation(
                 const auto skipped =
                     decision.skip_to->distance_from(SequenceNumber {expected});
                 if (skipped > 0) {
+                    if (group->group_bound_peer_auth
+                        && group->type == SRT_GTYPE_BACKUP
+                        && (!group->last_receive_skip_end.has_value()
+                            || decision.skip_to->distance_from(
+                                   *group->last_receive_skip_end)
+                                > 0)) {
+                        group->last_receive_skip_end = *decision.skip_to;
+                    }
                     GroupRegistry::note_group_dropped(
                         *group, static_cast<std::uint64_t>(skipped));
                 }
@@ -3238,6 +3261,10 @@ int receive_group_message_implementation(
                     GroupRegistry::note_group_received(*group,
                         packets > 0 ? static_cast<std::uint64_t>(packets) : 1U,
                         result.bytes);
+                    if (group->group_bound_peer_auth
+                        && group->type == SRT_GTYPE_BACKUP) {
+                        skip_barrier = group->last_receive_skip_end;
+                    }
                 }
                 for (const auto& member : members) {
                     if (member.id != selected->id) {
@@ -3246,7 +3273,7 @@ int receive_group_message_implementation(
                                 result.next_sequence);
                         } else {
                             (void)member.runtime->discard_received_before(
-                                result.next_sequence);
+                                result.next_sequence, skip_barrier);
                         }
                     }
                 }

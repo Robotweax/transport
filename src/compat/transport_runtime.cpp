@@ -2486,6 +2486,11 @@ ConnectionRuntime::ConnectionRuntime(Configuration configuration)
     statistics_.update_reorder_state(
         session_.reorder_distance_packets(),
         session_.reorder_tolerance_packets());
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
+    acp1_controls_latched_ = options_.experimental_acp1()
+        || (crypto_ != nullptr && crypto_->session_authentication() != nullptr
+            && crypto_->session_authentication()->acp1_controls_active());
+#endif
     if (configuration.group_bound_peer_auth) {
         group_bound_peer_auth_ = true;
         backup_group_ = configuration.group;
@@ -3161,11 +3166,12 @@ bool ConnectionRuntime::has_buffered_receive_data() noexcept
 }
 
 RuntimeReceiveSnapshot ConnectionRuntime::receive_snapshot(
-    SequenceNumber expected, bool retire_consumed_prefix) noexcept
+    SequenceNumber expected, bool retire_consumed_prefix,
+    std::optional<SequenceNumber> skip_barrier) noexcept
 {
     std::lock_guard lock(mutex_);
     if (retire_consumed_prefix) {
-        (void)discard_received_before_locked(expected);
+        (void)discard_received_before_locked(expected, skip_barrier);
     }
     const auto now = now_microseconds();
     const bool serviced = service_receiver_tlpktdrop_locked(now);
@@ -3205,19 +3211,28 @@ ConnectionRuntime::copy_group_receive_prefix() noexcept
     };
 }
 
-bool ConnectionRuntime::discard_received_before(
-    SequenceNumber next_sequence) noexcept
+bool ConnectionRuntime::discard_received_before(SequenceNumber next_sequence,
+    std::optional<SequenceNumber> skip_barrier) noexcept
 {
     std::lock_guard lock(mutex_);
-    return discard_received_before_locked(next_sequence);
+    return discard_received_before_locked(next_sequence, skip_barrier);
 }
 
 bool ConnectionRuntime::discard_received_before_locked(
-    SequenceNumber next_sequence) noexcept
+    SequenceNumber next_sequence,
+    std::optional<SequenceNumber> skip_barrier) noexcept
 {
     const std::uint64_t now = now_microseconds();
     const SequenceNumber previous_sequence =
         session_.receive_buffer().first_stored_sequence();
+    if (skip_barrier.has_value()
+        && previous_sequence.distance_from(*skip_barrier) < 0) {
+        const SequenceNumber contiguous =
+            session_.receive_buffer().next_ack_sequence();
+        if (next_sequence.distance_from(contiguous) > 0) {
+            next_sequence = contiguous;
+        }
+    }
     const Error result = session_.discard_received_before(next_sequence, now);
     if (result != Error::none) {
         return false;
@@ -3776,6 +3791,9 @@ bool ConnectionRuntime::submit_datagram(std::span<const std::byte> bytes,
     DatagramCompletion completion, std::uint64_t now,
     bool writer_may_enter) noexcept
 {
+    if (broken_ || close_completed_) {
+        return false;
+    }
     if (pending_datagram_size_ != 0U && completion.kind == DatagramKind::control
         && completion.control == ControlType::keepalive) {
         return true;
@@ -5260,7 +5278,7 @@ bool ConnectionRuntime::effective_session_authentication() const noexcept
 bool ConnectionRuntime::acp1_controls_active() const noexcept
 {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
-    return options_.experimental_acp1()
+    return acp1_controls_latched_ || options_.experimental_acp1()
         || (crypto_ != nullptr && crypto_->session_authentication() != nullptr
             && crypto_->session_authentication()->acp1_controls_active());
 #else
@@ -5397,6 +5415,9 @@ bool ConnectionRuntime::process_reliability_packet_locked(
     std::optional<hybrid::DataPath> observation_path,
     std::uint64_t observation_arrival_us) noexcept
 {
+    if (broken_ || locally_closed_) {
+        return false;
+    }
 #ifndef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
     (void)observation_path;
     (void)observation_arrival_us;
@@ -5790,6 +5811,7 @@ bool ConnectionRuntime::process_reliability_packet_locked(
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         note_group_prepared_end_locked(ROBOTWEAX_SRT_GROUP_MEMBER_END_ORDINARY);
 #endif
+        erase_key_material_locked();
         peer_closed_ = true;
         broken_ = true;
         if (break_callback_)
@@ -5846,6 +5868,9 @@ bool ConnectionRuntime::report_filter_losses_locked(
     std::span<const SequenceRange> losses,
     std::uint64_t now) noexcept
 {
+    if (broken_ || locally_closed_) {
+        return false;
+    }
     while (!losses.empty()) {
         const std::size_t batch_size = std::min(
             losses.size(),
@@ -6668,6 +6693,9 @@ void ConnectionRuntime::process_packet(const PacketView& incoming_packet,
         }
         const auto filtered =
             receive_fec_packet(packet);
+        if (broken_ || locally_closed_) {
+            return;
+        }
         if (!filtered) {
             (void)report_filter_losses_locked(
                 filtered.irrecoverable_losses, now);
@@ -8287,6 +8315,17 @@ void ConnectionRuntime::flush_group_prepared_end() noexcept
 }
 #endif
 
+void ConnectionRuntime::erase_key_material_locked() noexcept
+{
+    if (crypto_ != nullptr) {
+        crypto_->erase_key_material();
+    }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    default_crypto_provider().secure_erase(initial_peer_key_request_.bytes);
+    initial_peer_key_request_.size = 0U;
+#endif
+}
+
 void ConnectionRuntime::break_locked(int system_error) noexcept
 {
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
@@ -8306,9 +8345,7 @@ void ConnectionRuntime::break_locked(int system_error) noexcept
         now, session_.send_buffer().size() != 0U);
     statistics_.update_send_duration(now, false);
     terminate_standby_rtt();
-    if (crypto_ != nullptr) {
-        crypto_->erase_key_material();
-    }
+    erase_key_material_locked();
     broken_ = true;
     if (break_callback_)
         std::exchange(break_callback_, {})->notify();
@@ -8439,6 +8476,9 @@ bool ConnectionRuntime::begin_close() noexcept
     note_group_prepared_end_locked(ROBOTWEAX_SRT_GROUP_MEMBER_END_ORDINARY);
 #endif
     locally_closed_ = true;
+    if (peer_closed_ || broken_) {
+        erase_key_material_locked();
+    }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
     if (hybrid_service_)
         hybrid_service_->close(hybrid::NativeService::Failure::lifetime);
@@ -8574,6 +8614,7 @@ void ConnectionRuntime::finish_close() noexcept
                 (void)drain();
         }
     }
+    erase_key_material_locked();
     statistics_.update_send_duration(
         now, session_.send_buffer().size() != 0U);
     statistics_.update_send_duration(now, false);

@@ -345,6 +345,10 @@ struct GroupRecord {
     // Receive-only ownership detached from explicitly closed members.
     std::shared_ptr<GroupReceiveRetention> retained_receive;
     std::uint32_t next_receive_sequence = 0;
+    // Exclusive end of the latest undelivered range skipped by GROUP_BOUND
+    // Backup group receive (decision.skip_to). Prevents sibling retirement
+    // from advancing another member's receive floor across an unreceived gap.
+    std::optional<SequenceNumber> last_receive_skip_end;
     // The first completed caller handshake establishes the reverse sequence
     // space. Later members use the group's receive cursor independently of
     // the caller-to-listener wire ISN.

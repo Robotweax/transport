@@ -754,6 +754,76 @@ def main() -> None:
             expect_ok=False,
         )
 
+        # 8. P2-L5: empty option values (especially --key-out "") and duplicate
+        #    options must fail closed with empty stdout and zero files written.
+        for empty_args in (
+            ["generate", "--key-out", ""],
+            ["generate", "--key-out", "", "--json"],
+            ["generate", "--pub-out", ""],
+            ["generate", "--format", ""],
+            ["derive", "--key-file", ""],
+            ["derive", "--key-env", ""],
+            ["derive", "--key-file", str(key_path), "--pub-out", ""],
+            ["derive", "--key-file", str(key_path), "--format", ""],
+            ["key-id", "--pub-file", ""],
+            ["key-id", "--pub-hex", ""],
+        ):
+            res_empty = run_cli(binary, empty_args, expect_ok=False)
+            assert res_empty.stdout == "", (
+                f"empty option must not emit stdout (leaks private key): "
+                f"{empty_args} -> {res_empty.stdout!r}"
+            )
+            assert "non-empty" in res_empty.stderr, res_empty.stderr
+
+        dup_a = root / "dup_a.key"
+        dup_b = root / "dup_b.key"
+        for dup_args in (
+            ["generate", "--key-out", str(dup_a), "--key-out", str(dup_b)],
+            ["generate", "--pub-out", str(dup_a), "--pub-out", str(dup_b)],
+            ["generate", "--format", "raw", "--format", "hex"],
+            ["generate", "--json", "--json"],
+            ["generate", "--force", "--force"],
+            ["derive", "--key-file", str(key_path), "--key-file", str(key_path)],
+            [
+                "derive",
+                "--key-env",
+                "ROBOTWEAX_TEST_P256_KEY",
+                "--key-env",
+                "ROBOTWEAX_TEST_P256_KEY",
+            ],
+            [
+                "derive",
+                "--key-file",
+                str(key_path),
+                "--pub-out",
+                str(dup_a),
+                "--pub-out",
+                str(dup_b),
+            ],
+            [
+                "derive",
+                "--key-file",
+                str(key_path),
+                "--format",
+                "raw",
+                "--format",
+                "hex",
+            ],
+            ["derive", "--key-file", str(key_path), "--json", "--json"],
+            ["derive", "--key-file", str(key_path), "--force", "--force"],
+            ["key-id", "--pub-file", str(pub_path), "--pub-file", str(pub_path)],
+            ["key-id", "--pub-hex", RFC5903_I_PUB, "--pub-hex", RFC5903_I_PUB],
+            ["key-id", "--pub-file", str(pub_path), "--json", "--json"],
+        ):
+            res_dup = run_cli(binary, dup_args, expect_ok=False)
+            assert res_dup.stdout == "", (
+                f"duplicate option must not emit stdout: {dup_args} -> {res_dup.stdout!r}"
+            )
+            assert "duplicate option" in res_dup.stderr, res_dup.stderr
+        assert not dup_a.exists()
+        assert not dup_b.exists()
+        assert_no_temp_files(root)
+
     print("PASS peer_auth_keygen: generate, derive, key-id, RFC 5903 KATs, permissions, negative rejections")
 
 
