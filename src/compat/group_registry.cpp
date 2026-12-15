@@ -1788,11 +1788,9 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
             // Socket fields can be ahead of or behind mirror migration.
             bond_scope = bonded->second;
         }
-        const bool peer_auth_group_bound =
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        const bool peer_auth_group_bound =
             extensions.has_value() && extensions->peer_auth_group_bound;
-#else
-            false;
 #endif
         const auto same_mirror_scope = [&](const GroupRecord& record) {
             return !record.closed
