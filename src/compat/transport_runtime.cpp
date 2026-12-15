@@ -2220,6 +2220,7 @@ ConnectionRuntime::ConnectionRuntime(Configuration configuration)
           effective_application_payload_size(configuration))
     , flow_window_packets_(peer_flow_window_ceiling_)
 {
+    session_.configure_peer_flow_window(peer_flow_window_ceiling_);
     if (crypto_ != nullptr)
         options_.forget_passphrase();
 #ifdef ROBOTWEAX_SRT_AG1_R6_FIXTURES
@@ -2551,6 +2552,16 @@ PacketTimestamp ConnectionRuntime::packet_timestamp(
     // origin instead.
     const std::int64_t bounded = relative < 0 ? 0 : relative;
     return PacketTimestamp {static_cast<std::uint32_t>(bounded)};
+}
+
+void ConnectionRuntime::sync_peer_flow_window_locked() noexcept
+{
+    const std::size_t previous_flow_window = flow_window_packets_;
+    flow_window_packets_ = session_.peer_flow_window_packets();
+    pacer_.set_flow_window(flow_window_packets_);
+    if (flow_window_packets_ > previous_flow_window) {
+        send_ready_.notify_all();
+    }
 }
 
 void ConnectionRuntime::sample_sender_buffer_statistics(
@@ -5593,8 +5604,6 @@ bool ConnectionRuntime::process_reliability_packet_locked(
                 std::span {npd_restored}.first(restoration.bytes_written);
         }
     }
-    const SequenceNumber first_unacknowledged =
-        session_.send_buffer().first_sequence();
     const auto processed = session_.receive(
         clear_packet, now, context);
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_CONTROLLERS
@@ -5667,29 +5676,9 @@ bool ConnectionRuntime::process_reliability_packet_locked(
                 packet.data.encryption_key, packet.data.sequence);
         }
     }
-    if (processed.peer_available_receive_buffer_packets.has_value()) {
-        const std::size_t previous_flow_window = flow_window_packets_;
-        flow_window_packets_ = std::min<std::size_t>(peer_flow_window_ceiling_,
-            *processed.peer_available_receive_buffer_packets);
-        pacer_.set_flow_window(flow_window_packets_);
-        if (flow_window_packets_ > previous_flow_window) {
-            send_ready_.notify_all();
-        }
-    } else if (clear_packet.kind == PacketKind::control
+    if (clear_packet.kind == PacketKind::control
         && clear_packet.control.type == ControlType::acknowledgement) {
-        // Lite ACKs advance the cumulative ACK but do not advertise newly
-        // freed receive space. Consume that progress from the last window
-        // budget, or removing the acknowledged flight would permit new data
-        // beyond an undrained receiver's window. Rejected/stale/duplicate ACKs
-        // cannot advance this validated send-buffer boundary.
-        const auto progress =
-            session_.send_buffer().first_sequence().distance_from(
-                first_unacknowledged);
-        if (progress > 0) {
-            flow_window_packets_ -= std::min(
-                flow_window_packets_, static_cast<std::size_t>(progress));
-            pacer_.set_flow_window(flow_window_packets_);
-        }
+        sync_peer_flow_window_locked();
     }
     if (packet.kind == PacketKind::data) {
         sample_receiver_buffer_statistics(now);
@@ -6895,16 +6884,7 @@ void ConnectionRuntime::process_packet(const PacketView& incoming_packet,
             group_commit_deadline_us_ = 0U;
 #endif
         }
-        if (floor_result.peer_available_receive_buffer_packets.has_value()) {
-            const std::size_t previous_flow_window = flow_window_packets_;
-            flow_window_packets_ =
-                std::min<std::size_t>(peer_flow_window_ceiling_,
-                    *floor_result.peer_available_receive_buffer_packets);
-            pacer_.set_flow_window(flow_window_packets_);
-            if (flow_window_packets_ > previous_flow_window) {
-                send_ready_.notify_all();
-            }
-        }
+        sync_peer_flow_window_locked();
         if (session_.send_buffer().size() < send_buffer_before) {
             send_ready_.notify_all();
         }
@@ -7614,8 +7594,9 @@ RuntimePollResult ConnectionRuntime::poll_locked() noexcept
             continue;
         }
         if (!retransmission
-            && session_.send_buffer().new_packet_flow_count()
-                >= flow_window_packets_) {
+            && (!session_.peer_window_allows_new_packet()
+                || session_.send_buffer().new_packet_flow_count()
+                    >= flow_window_packets_)) {
             break;
         }
         const std::size_t new_packet_wire_overhead =
@@ -7669,7 +7650,9 @@ RuntimePollResult ConnectionRuntime::poll_locked() noexcept
             effective_window, session_.file_congestion_window_packets());
     }
     const bool flow_blocked = !retransmission
-        && session_.send_buffer().new_packet_flow_count() >= effective_window;
+        && (!session_.peer_window_allows_new_packet()
+            || session_.send_buffer().new_packet_flow_count()
+                >= effective_window);
     bool filter_pending = fec_control_ready();
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_FILTERS
     filter_pending = filter_pending

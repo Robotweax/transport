@@ -289,11 +289,14 @@ Error ReliabilitySession::queue_group_message(
     const std::uint32_t normalized_message =
         message_number & 0x03ff'ffffU;
     const bool sender_empty = send_buffer_.sequence_span() == 0U;
+    const std::uint64_t pos_before = send_buffer_.next_sequence_position();
     if (normalized_message == 0U
         || !send_buffer_.synchronize_empty(first_sequence)
         || send_buffer_.next_sequence() != first_sequence) {
         return Error::invalid_state;
     }
+    rebase_peer_window_for_group_skip(
+        send_buffer_.next_sequence_position() - pos_before);
     if (sender_empty) {
         next_message_number_ = normalized_message;
     } else if (next_message_number_ != normalized_message) {
@@ -395,13 +398,13 @@ Error ReliabilitySession::skip_group_sequences(
     if (!send_buffer_.synchronize_empty(next_sequence)) {
         return Error::invalid_state;
     }
-    record_sender_dropped_range(
-        skipped_start, send_buffer_.next_sequence_position());
+    const auto skipped_end = send_buffer_.next_sequence_position();
+    record_sender_dropped_range(skipped_start, skipped_end);
+    rebase_peer_window_for_group_skip(skipped_end - skipped_start);
     if (!had_pending
         && current.distance_from(peer_acknowledged_sequence_) > 0) {
         peer_acknowledged_sequence_ = current;
     }
-    prune_peer_window_sequence();
     return Error::none;
 }
 
@@ -430,23 +433,23 @@ Error ReliabilitySession::retire_group_prefix(
     if (!send_buffer_.queue_range_drop_requests(retired)) {
         return Error::buffer_too_small;
     }
-    const std::uint64_t retired_start =
-        send_buffer_.next_sequence_position() - send_buffer_.sequence_span();
+    const auto retired_start = send_buffer_.first_sequence_position();
     // This retires group-confirmed storage without fabricating a peer ACK or
     // changing this member's response time, RTT or congestion feedback.
     (void)send_buffer_.acknowledge_before(current);
     if (!send_buffer_.synchronize_empty(confirmed_sequence)) {
         return Error::invalid_state;
     }
-    record_sender_dropped_range(
-        retired_start, send_buffer_.next_sequence_position());
+    const auto retired_end = send_buffer_.next_sequence_position();
+    record_sender_dropped_range(retired_start, retired_end);
+    rebase_peer_window_for_group_skip(
+        retired_end > retired_start ? retired_end - retired_start : 0U);
     // Keep the peer-ack floor inside the current sequence epoch across
     // repeated idle retirements (past 2^30 / 2^31 rollover) without
     // suppressing any still-queued or newly-queued DROPREQ range.
     if (!had_pending && first.distance_from(peer_acknowledged_sequence_) > 0) {
         peer_acknowledged_sequence_ = first;
     }
-    prune_peer_window_sequence();
     return Error::none;
 }
 
@@ -587,6 +590,8 @@ GroupFloorAckResult ReliabilitySession::acknowledge_group_floor(
         if (floor_abs_pos_valid) {
             validated_peer_ack_position_ =
                 std::max(validated_peer_ack_position_, floor_abs_pos);
+            send_buffer_.note_peer_acknowledged_position(
+                validated_peer_ack_position_);
             record_authenticated_peer_ack(floor_abs_pos);
         }
         if (!request.caller_committed) {
@@ -636,6 +641,8 @@ GroupFloorAckResult ReliabilitySession::acknowledge_group_floor(
         }
         validated_peer_ack_position_ =
             std::max(validated_peer_ack_position_, floor_abs_pos);
+        send_buffer_.note_peer_acknowledged_position(
+            validated_peer_ack_position_);
         record_authenticated_peer_ack(floor_abs_pos);
         if (!request.caller_committed) {
             result.committed_now = true;
@@ -697,9 +704,10 @@ GroupFloorAckResult ReliabilitySession::acknowledge_group_floor(
         if (floor.distance_from(peer_acknowledged_sequence_) > 0) {
             peer_acknowledged_sequence_ = floor;
         }
-        prune_peer_window_sequence();
         validated_peer_ack_position_ =
             std::max(validated_peer_ack_position_, floor_abs_pos);
+        send_buffer_.note_peer_acknowledged_position(
+            validated_peer_ack_position_);
         // Never attribute sequences this member never queued as clean ACK
         // delivery on this path.
         record_sender_dropped_range(unsent_start, floor_abs_pos);
@@ -719,26 +727,10 @@ GroupFloorAckResult ReliabilitySession::acknowledge_group_floor(
         if (has_ack_number && ack_number >= 0x8000'0000U) {
             peer_uses_32bit_ack_numbers_ = true;
         }
-        if (advance_from_first >= 0) {
-            const bool newer_sequence = !last_peer_window_sequence_.has_value()
-                || floor.distance_from(*last_peer_window_sequence_) > 0;
-            const bool same_sequence = last_peer_window_sequence_.has_value()
-                && *last_peer_window_sequence_ == floor;
-            const bool accept_window = newer_sequence
-                || (same_sequence
-                    && (!has_ack_number
-                        || !last_peer_window_ack_number_.has_value()
-                        || is_newer_peer_ack_number(ack_number,
-                            *last_peer_window_ack_number_,
-                            peer_uses_32bit_ack_numbers_)));
-            if (accept_window) {
-                result.peer_available_receive_buffer_packets =
-                    ack.available_receive_buffer_packets;
-                last_peer_window_sequence_ = floor;
-                if (has_ack_number) {
-                    last_peer_window_ack_number_ = ack_number;
-                }
-            }
+        if (const auto accepted = accept_peer_window_grant(floor_abs_pos_valid,
+                floor_abs_pos, ack.available_receive_buffer_packets,
+                has_ack_number, ack_number)) {
+            result.peer_available_receive_buffer_packets = *accepted;
         }
         rtt_.observe_peer_estimate(ack.round_trip_time_microseconds,
             ack.round_trip_time_variance_microseconds, has_received_data_,
@@ -810,6 +802,9 @@ std::optional<OutboundPacket> ReliabilitySession::next_paced_data_packet(
     }
     const bool retransmission =
         allow_retransmission && send_buffer_.has_pending_retransmission();
+    if (!retransmission && !peer_window_allows_new_packet()) {
+        return std::nullopt;
+    }
     const std::size_t flow_count =
         retransmission ? 0U : send_buffer_.new_packet_flow_count();
     if (!pacer.query(now_microseconds, flow_count).ready) {
@@ -1196,20 +1191,109 @@ void ReliabilitySession::compact_sensor_retired_prefix() noexcept
                     sensor_prefix_repeat_cursor_ = first;
                 sensor_retired_prefix_ = SequenceRange {first, prefix->last};
                 send_buffer_.release_retired_prefix();
-                prune_peer_window_sequence();
             }
         }
     }
 }
 
-void ReliabilitySession::prune_peer_window_sequence() noexcept
+void ReliabilitySession::configure_peer_flow_window(
+    std::size_t ceiling_packets) noexcept
 {
-    if (last_peer_window_sequence_.has_value()
-        && send_buffer_.first_sequence().distance_from(
-               *last_peer_window_sequence_)
-            > 0) {
-        last_peer_window_sequence_.reset();
+    peer_flow_window_ceiling_ = std::max<std::size_t>(ceiling_packets, 1U);
+    const std::uint64_t base = validated_peer_ack_position_;
+    peer_window_edge_position_ =
+        peer_flow_window_ceiling_
+            > (std::numeric_limits<std::uint64_t>::max)() - base
+        ? (std::numeric_limits<std::uint64_t>::max)()
+        : base + peer_flow_window_ceiling_;
+    peer_window_edge_configured_ = true;
+}
+
+std::size_t ReliabilitySession::peer_flow_window_packets() const noexcept
+{
+    if (!peer_window_edge_configured_) {
+        return peer_flow_window_ceiling_;
     }
+    if (peer_window_edge_position_ <= validated_peer_ack_position_) {
+        return 0U;
+    }
+    const std::uint64_t remaining =
+        peer_window_edge_position_ - validated_peer_ack_position_;
+    return remaining > std::numeric_limits<std::size_t>::max()
+        ? std::numeric_limits<std::size_t>::max()
+        : static_cast<std::size_t>(remaining);
+}
+
+bool ReliabilitySession::peer_window_allows_new_packet() const noexcept
+{
+    if (!peer_window_edge_configured_) {
+        return true;
+    }
+    if (peer_window_edge_position_ <= validated_peer_ack_position_) {
+        return false;
+    }
+    return send_buffer_.next_new_packet_position() < peer_window_edge_position_;
+}
+
+void ReliabilitySession::rebase_peer_window_for_group_skip(
+    std::uint64_t skipped) noexcept
+{
+    if (skipped == 0U) {
+        return;
+    }
+    const auto add_sat = [](std::uint64_t value,
+                             std::uint64_t delta) noexcept {
+        return delta > (std::numeric_limits<std::uint64_t>::max)() - value
+            ? (std::numeric_limits<std::uint64_t>::max)()
+            : value + delta;
+    };
+    validated_peer_ack_position_ =
+        add_sat(validated_peer_ack_position_, skipped);
+    send_buffer_.note_peer_acknowledged_position(validated_peer_ack_position_);
+    if (peer_window_edge_configured_) {
+        peer_window_edge_position_ =
+            add_sat(peer_window_edge_position_, skipped);
+    }
+    if (last_peer_window_position_.has_value()) {
+        *last_peer_window_position_ =
+            add_sat(*last_peer_window_position_, skipped);
+    }
+}
+
+std::optional<std::uint32_t> ReliabilitySession::accept_peer_window_grant(
+    bool ack_position_valid, std::uint64_t ack_position,
+    std::uint32_t advertised_packets, bool has_ack_number,
+    std::uint32_t ack_number) noexcept
+{
+    if (!ack_position_valid || ack_position != validated_peer_ack_position_) {
+        return std::nullopt;
+    }
+    const bool newer_position = !last_peer_window_position_.has_value()
+        || ack_position > *last_peer_window_position_;
+    const bool same_position = last_peer_window_position_.has_value()
+        && *last_peer_window_position_ == ack_position;
+    const bool accept_window = newer_position
+        || (same_position
+            && (!has_ack_number || !last_peer_window_ack_number_.has_value()
+                || is_newer_peer_ack_number(ack_number,
+                    *last_peer_window_ack_number_,
+                    peer_uses_32bit_ack_numbers_)));
+    if (!accept_window) {
+        return std::nullopt;
+    }
+    last_peer_window_position_ = ack_position;
+    if (has_ack_number) {
+        last_peer_window_ack_number_ = ack_number;
+    }
+    if (peer_window_edge_configured_) {
+        const std::uint64_t grant = std::min<std::uint64_t>(
+            advertised_packets, peer_flow_window_ceiling_);
+        peer_window_edge_position_ =
+            grant > (std::numeric_limits<std::uint64_t>::max)() - ack_position
+            ? (std::numeric_limits<std::uint64_t>::max)()
+            : ack_position + grant;
+    }
+    return advertised_packets;
 }
 
 void ReliabilitySession::append_pending_drop_requests(
@@ -2119,25 +2203,31 @@ ReliabilityProcessResult ReliabilitySession::receive(
             acknowledged.distance_from(first_before);
         // A peer ACK can be behind the reclaimed local head. Map the
         // validated (possibly submission-clamped) ACK into the member epoch.
+        bool ack_position_valid = false;
+        std::uint64_t ack_position = 0;
         if (acknowledgement_progress >= 0) {
-            validated_peer_ack_position_ =
-                std::max(validated_peer_ack_position_,
-                    first_position_before
-                        + static_cast<std::uint32_t>(acknowledgement_progress));
+            const auto advance =
+                static_cast<std::uint64_t>(acknowledgement_progress);
+            if (advance <= (std::numeric_limits<std::uint64_t>::max)()
+                    - first_position_before) {
+                ack_position = first_position_before + advance;
+                ack_position_valid = true;
+            }
         } else {
             const auto lag =
-                static_cast<std::uint32_t>(-acknowledgement_progress);
+                static_cast<std::uint64_t>(-acknowledgement_progress);
             if (lag <= first_position_before) {
-                validated_peer_ack_position_ = std::max(
-                    validated_peer_ack_position_, first_position_before - lag);
+                ack_position = first_position_before - lag;
+                ack_position_valid = true;
             }
         }
+        if (ack_position_valid) {
+            validated_peer_ack_position_ =
+                std::max(validated_peer_ack_position_, ack_position);
+            send_buffer_.note_peer_acknowledged_position(
+                validated_peer_ack_position_);
+        }
         const bool acknowledgement_is_current = acknowledgement_progress >= 0;
-        // A Full ACK can reopen a zero receive window while the peer is still
-        // inside a locally retired File prefix. Order those updates by the
-        // real cumulative peer ACK, independently of local ring reclamation.
-        const bool current_file_window = file_retired_prefix_
-            && acknowledged.distance_from(peer_acknowledged_sequence_) >= 0;
         if (acknowledged.distance_from(peer_acknowledged_sequence_) > 0) {
             peer_acknowledged_sequence_ = acknowledged;
         }
@@ -2190,30 +2280,11 @@ ReliabilityProcessResult ReliabilitySession::receive(
             if (has_ack_number && ack_number >= 0x8000'0000U) {
                 peer_uses_32bit_ack_numbers_ = true;
             }
-            if (acknowledgement_is_current || current_file_window) {
-                const bool newer_sequence =
-                    !last_peer_window_sequence_.has_value()
-                    || acknowledged.distance_from(*last_peer_window_sequence_)
-                        > 0;
-                const bool same_sequence =
-                    last_peer_window_sequence_.has_value()
-                    && *last_peer_window_sequence_ == acknowledged;
-                const bool accept_window = newer_sequence
-                    || (same_sequence
-                        && (!has_ack_number
-                            || !last_peer_window_ack_number_.has_value()
-                            || is_newer_peer_ack_number(ack_number,
-                                *last_peer_window_ack_number_,
-                                peer_uses_32bit_ack_numbers_)));
-                if (accept_window) {
-                    result.peer_available_receive_buffer_packets =
-                        decoded.acknowledgement
-                            .available_receive_buffer_packets;
-                    last_peer_window_sequence_ = acknowledged;
-                    if (has_ack_number) {
-                        last_peer_window_ack_number_ = ack_number;
-                    }
-                }
+            if (const auto accepted = accept_peer_window_grant(
+                    ack_position_valid, ack_position,
+                    decoded.acknowledgement.available_receive_buffer_packets,
+                    has_ack_number, ack_number)) {
+                result.peer_available_receive_buffer_packets = *accepted;
             }
             rtt_.observe_peer_estimate(
                 decoded.acknowledgement.round_trip_time_microseconds,
@@ -2504,7 +2575,6 @@ ReliabilityActions ReliabilitySession::drop_too_late_sender(
             send_buffer_.next_sequence_position()
             - send_buffer_.sequence_span();
         record_sender_dropped_range(first_pos_before, first_pos_after);
-        prune_peer_window_sequence();
         actions.push({
             .kind = ReliabilityActionKind::drop_request,
             .drop = {

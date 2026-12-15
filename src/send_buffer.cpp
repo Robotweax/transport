@@ -60,6 +60,7 @@ bool SendBuffer::synchronize_empty(
         return false;
     }
     next_sequence_position_ += skipped;
+    peer_acknowledged_position_ += skipped;
     first_sequence_ = next_sequence;
     head_ = 0U;
     next_unsent_offset_ = 0U;
@@ -811,16 +812,27 @@ bool SendBuffer::note_group_unicast_submitted(
     return false;
 }
 
+std::uint64_t SendBuffer::next_new_packet_position() const noexcept
+{
+    if (ordinary_unsent_count_ != 0U || pending_group_unicast_count_ != 0U) {
+        if (const auto next = peek_new_packet(); next.has_value()) {
+            return next->sequence_position;
+        }
+    }
+    return next_sequence_position_;
+}
+
 std::size_t SendBuffer::new_packet_flow_count() const noexcept
 {
-    if (pending_group_unicast_count_ == 0U) {
-        return packets_in_flight_;
+    const std::uint64_t candidate_position = next_new_packet_position();
+    if (candidate_position <= peer_acknowledged_position_) {
+        return 0U;
     }
-    const auto next = peek_new_packet();
-    return next && next->canonical_group
-        ? static_cast<std::size_t>(
-              next->header.sequence.distance_from(first_sequence_))
-        : packets_in_flight_;
+    const std::uint64_t distance =
+        candidate_position - peer_acknowledged_position_;
+    return distance > std::numeric_limits<std::size_t>::max()
+        ? std::numeric_limits<std::size_t>::max()
+        : static_cast<std::size_t>(distance);
 }
 
 std::optional<OutboundPacket>
@@ -926,6 +938,26 @@ Error SendBuffer::acknowledge_submitted_before(SequenceNumber sequence) noexcept
         first_sequence_.advanced(static_cast<std::uint32_t>(count)));
 }
 
+void SendBuffer::retire_prefix_slots(
+    std::size_t count, bool advance_peer_ack) noexcept
+{
+    for (std::size_t index = 0; index < count; ++index) {
+        auto& slot = slots_[wrap(head_, index)];
+        discard_slot(slot);
+    }
+    head_ = wrap(head_, count);
+    sequence_span_ -= count;
+    next_unsent_offset_ -= std::min(next_unsent_offset_, count);
+    first_sequence_ =
+        first_sequence_.advanced(static_cast<std::uint32_t>(count));
+    if (advance_peer_ack) {
+        note_peer_acknowledged_position(first_sequence_position());
+    }
+    if (count != 0U) {
+        refresh_first_buffered_enqueue_time();
+    }
+}
+
 Error SendBuffer::acknowledge_before(SequenceNumber sequence) noexcept
 {
     const std::int32_t signed_count = sequence.distance_from(first_sequence_);
@@ -935,18 +967,7 @@ Error SendBuffer::acknowledge_before(SequenceNumber sequence) noexcept
     if (static_cast<std::size_t>(signed_count) > sequence_span_) {
         return Error::invalid_control_payload;
     }
-    const auto count = static_cast<std::size_t>(signed_count);
-    for (std::size_t index = 0; index < count; ++index) {
-        auto& slot = slots_[wrap(head_, index)];
-        discard_slot(slot);
-    }
-    head_ = wrap(head_, count);
-    sequence_span_ -= count;
-    next_unsent_offset_ -= std::min(next_unsent_offset_, count);
-    first_sequence_ = sequence;
-    if (count != 0U) {
-        refresh_first_buffered_enqueue_time();
-    }
+    retire_prefix_slots(static_cast<std::size_t>(signed_count), true);
     return Error::none;
 }
 
@@ -1381,8 +1402,12 @@ SendBuffer::last_retired_group_gap() const noexcept
 
 void SendBuffer::release_retired_prefix() noexcept
 {
-    if (const auto prefix = retired_prefix())
-        (void)acknowledge_before(prefix->last.next());
+    if (const auto prefix = retired_prefix()) {
+        const std::size_t count = first_occupied_offset();
+        if (count != 0U) {
+            retire_prefix_slots(count, false);
+        }
+    }
 }
 
 bool SendBuffer::has_retained_drop() const noexcept

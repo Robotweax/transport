@@ -1647,6 +1647,7 @@ private:
     const std::size_t peer_flow_window_ceiling_;
     const std::size_t effective_application_payload_size_;
     std::size_t flow_window_packets_ = 1;
+    void sync_peer_flow_window_locked() noexcept;
     int system_error_ = 0;
     bool locally_closed_ = false;
     bool close_completed_ = false;

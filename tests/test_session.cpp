@@ -9078,3 +9078,145 @@ TEST(session_sender_startup_guard_defers_and_coalesces_early_repeat_naks)
     REQUIRE_EQ(sender.service_pending_naks(90'000).sender_loss_packets, 0U);
     REQUIRE(!sender.next_data_packet().has_value());
 }
+
+TEST(session_local_drop_does_not_extend_peer_receive_window_edge)
+{
+    const std::array<std::byte, 1> payload {std::byte {'e'}};
+
+    // 1. Direct edge.cpp regression: partial (old=1) and total (old=2)
+    // TLPKTDROP across normal and 31-bit wraparound initial sequences.
+    for (const std::uint32_t base : {10U, SequenceNumber::mask}) {
+        for (const std::uint32_t old : {1U, 2U}) {
+            ReliabilitySession session {{
+                .local_initial_sequence = SequenceNumber {base},
+                .peer_initial_sequence = SequenceNumber {100U},
+                .send_capacity_packets = 8,
+                .receive_capacity_packets = 8,
+            }};
+            PacketPacer pacer {1'000'000'000ULL, 2U};
+            for (std::uint32_t i = 0; i < 3U; ++i) {
+                REQUIRE_EQ(session.queue_message(payload,
+                               PacketTimestamp {i + 1U}, true,
+                               i < old ? 1'000U : 1'900U),
+                    Error::none);
+            }
+            REQUIRE(session.next_paced_data_packet(pacer, 1'901U).has_value());
+            REQUIRE(session.next_paced_data_packet(pacer, 1'950U).has_value());
+            REQUIRE(!session.next_paced_data_packet(pacer, 1'999U).has_value());
+
+            const auto dropped =
+                session.drop_too_late_sender(old == 1U ? 2'920U : 3'000U, 1'000U);
+            REQUIRE_EQ(dropped.size, 1U);
+            REQUIRE_EQ(session.send_buffer().new_packet_flow_count(), 2U);
+            REQUIRE(!session.next_paced_data_packet(pacer, 3'100U).has_value());
+
+            // Lite ACK covering the first dropped packet keeps edge at base+2.
+            std::array<std::byte, 64> ack_storage {};
+            const auto lite = encode_and_decode(
+                {.kind = ReliabilityActionKind::acknowledgement,
+                    .acknowledgement = {.kind = AcknowledgementKind::lite,
+                        .next_sequence = SequenceNumber {base}.advanced(1U)}},
+                ack_storage);
+            session.configure_peer_flow_window(2U);
+            REQUIRE(session.receive(lite, 3'200U));
+            REQUIRE_EQ(session.peer_flow_window_packets(), 1U);
+            REQUIRE_EQ(session.send_buffer().new_packet_flow_count(), 1U);
+            REQUIRE(!session.peer_window_allows_new_packet());
+            REQUIRE(!session.next_paced_data_packet(pacer, 3'250U).has_value());
+
+            // Fresh Full ACK at base+1 with 2 slots extends edge to base+3.
+            const auto full = encode_and_decode(
+                {.kind = ReliabilityActionKind::acknowledgement,
+                    .acknowledgement = {.kind = AcknowledgementKind::full,
+                        .acknowledgement_number = 1U,
+                        .next_sequence = SequenceNumber {base}.advanced(1U),
+                        .available_receive_buffer_packets = 2U}},
+                ack_storage);
+            REQUIRE(session.receive(full, 3'300U));
+            REQUIRE_EQ(session.peer_flow_window_packets(), 2U);
+            REQUIRE(session.peer_window_allows_new_packet());
+            const auto next = session.next_paced_data_packet(pacer, 3'350U);
+            REQUIRE(next.has_value());
+            REQUIRE_EQ(next->header.sequence, SequenceNumber {base}.advanced(2U));
+        }
+    }
+
+    // 2. TTL expiry of a sent message leaves a tombstone and lowers flight
+    // without moving the peer receive edge.
+    {
+        ReliabilitySession session {{
+            .local_initial_sequence = SequenceNumber {50U},
+            .peer_initial_sequence = SequenceNumber {100U},
+            .send_capacity_packets = 8,
+            .receive_capacity_packets = 8,
+        }};
+        session.configure_peer_flow_window(2U);
+        PacketPacer pacer {1'000'000'000ULL, 2U};
+        REQUIRE_EQ(
+            session.queue_message(payload, PacketTimestamp {1U}, true, 100U, 500U),
+            Error::none);
+        REQUIRE_EQ(
+            session.queue_message(payload, PacketTimestamp {2U}, true, 100U, 0U),
+            Error::none);
+        REQUIRE_EQ(
+            session.queue_message(payload, PacketTimestamp {3U}, true, 100U, 0U),
+            Error::none);
+        REQUIRE(session.next_paced_data_packet(pacer, 200U).has_value());
+        REQUIRE(session.next_paced_data_packet(pacer, 250U).has_value());
+        REQUIRE(!session.next_paced_data_packet(pacer, 300U).has_value());
+
+        const auto expired = session.drop_expired_sender_message(600U);
+        REQUIRE_EQ(expired.size, 1U);
+        REQUIRE_EQ(session.send_buffer().packets_in_flight(), 1U);
+        REQUIRE_EQ(session.send_buffer().new_packet_flow_count(), 2U);
+        REQUIRE(!session.peer_window_allows_new_packet());
+        REQUIRE(!session.next_paced_data_packet(pacer, 700U).has_value());
+    }
+
+    // 3. Group floor Lite ACK consumes receive window credit identically to
+    // the standard ACK path.
+    {
+        ReliabilitySession session {{
+            .local_initial_sequence = SequenceNumber {200U},
+            .peer_initial_sequence = SequenceNumber {100U},
+            .send_capacity_packets = 8,
+            .receive_capacity_packets = 8,
+        }};
+        session.configure_peer_flow_window(4U);
+        PacketPacer pacer {1'000'000'000ULL, 4U};
+        for (std::uint32_t i = 0; i < 5U; ++i) {
+            REQUIRE_EQ(session.queue_message(payload, PacketTimestamp {i + 1U}),
+                Error::none);
+        }
+        for (std::uint32_t i = 0; i < 4U; ++i) {
+            REQUIRE(
+                session.next_paced_data_packet(pacer, 1'000U + i * 10U).has_value());
+        }
+        REQUIRE(!session.next_paced_data_packet(pacer, 1'100U).has_value());
+
+        const auto full = session.acknowledge_group_floor({
+            .acknowledgement = {.kind = AcknowledgementKind::full,
+                .acknowledgement_number = 1U,
+                .next_sequence = SequenceNumber {202U},
+                .available_receive_buffer_packets = 2U},
+            .group_next_sequence = SequenceNumber {205U},
+            .now_microseconds = 1'200U,
+            .caller_committed = false,
+        });
+        REQUIRE(full);
+        REQUIRE_EQ(session.peer_flow_window_packets(), 2U);
+        REQUIRE(!session.peer_window_allows_new_packet());
+
+        const auto lite = session.acknowledge_group_floor({
+            .acknowledgement = {.kind = AcknowledgementKind::lite,
+                .next_sequence = SequenceNumber {203U}},
+            .group_next_sequence = SequenceNumber {205U},
+            .now_microseconds = 1'300U,
+            .caller_committed = true,
+        });
+        REQUIRE(lite);
+        REQUIRE_EQ(session.peer_flow_window_packets(), 1U);
+        REQUIRE(!session.peer_window_allows_new_packet());
+        REQUIRE(!session.next_paced_data_packet(pacer, 1'350U).has_value());
+    }
+}
