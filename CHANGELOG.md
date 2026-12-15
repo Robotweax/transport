@@ -6,13 +6,76 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
-- Windows: `srt_cleanup()` no longer hangs during process exit, for example
+## 0.5.0 — Peer authentication, authenticated groups, and transport fixes
+
+- The shared-library ABI moves to 0.5 and exports 97 C symbols (0.4.0's 86
+  exports plus the 11 additive `robotweax_srt_group_admission_*_v1` entry
+  points). Rebuild applications and dependencies against ABI line 0.5. See the
+  [release notes](docs/release-notes-0.5.0.md) for migration checks and full
+  scope.
+- Disclosures:
+  - The Stage B security audit of peer authentication, ACP1, and authenticated
+    connection groups was a project-owner security review, not an independent
+    third-party audit.
+  - An independent external security audit is planned for a later release.
+  - PR `#654` (`SRT_OPT_SECDIST` and related flow/reliability changes on `main`)
+    is not included in 0.5.0 and is deferred to 0.5.1 pending review.
+- Build-time defaults ([#644](https://github.com/Robotweax/transport/pull/644)):
+  `ENABLE_AEAD_API_PREVIEW=ON`, `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON`, and
+  (on OpenSSL and Windows BCrypt builds)
+  `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON` are compiled in by default;
+  all remain runtime opt-in and off by default on new sockets so default wire
+  behavior is unchanged.
+- Peer authentication and ACP1 ([#615](https://github.com/Robotweax/transport/pull/615),
+  [#617](https://github.com/Robotweax/transport/pull/617),
+  [#622](https://github.com/Robotweax/transport/pull/622),
+  [#632](https://github.com/Robotweax/transport/pull/632),
+  [#635](https://github.com/Robotweax/transport/pull/635),
+  [#638](https://github.com/Robotweax/transport/pull/638),
+  [#639](https://github.com/Robotweax/transport/pull/639),
+  [#647](https://github.com/Robotweax/transport/pull/647)):
+  pinned-key P-256 Caller/Listener peer authentication with mandatory AES-GCM
+  ACP1 runtime controls, refresh-floor enforcement, Windows x64 BCrypt P-256
+  parity, listener flood and executor-saturation hardening, key-generation tool
+  with owner-only permissions and Windows ACL custody, and UDP/SRT bridge CLI
+  support.
+- Authenticated `GROUP_BOUND` connection groups
+  ([#626](https://github.com/Robotweax/transport/pull/626),
+  [#630](https://github.com/Robotweax/transport/pull/630),
+  [#631](https://github.com/Robotweax/transport/pull/631),
+  [#633](https://github.com/Robotweax/transport/pull/633),
+  [#646](https://github.com/Robotweax/transport/pull/646),
+  [#648](https://github.com/Robotweax/transport/pull/648),
+  [#649](https://github.com/Robotweax/transport/pull/649),
+  [#652](https://github.com/Robotweax/transport/pull/652),
+  [#653](https://github.com/Robotweax/transport/pull/653)):
+  authenticated Broadcast/Backup group handshakes, deferred listener admission
+  (`robotweax_srt_group_admission_*_v1`), bounded replay-window oracle, group
+  key-refresh overrun bounds, mirror-rollback and worker-pool teardown
+  hardening, ProVerif formal verification, and libFuzzer targets.
+- Backup group replay and floor-commit reliability
+  ([#610](https://github.com/Robotweax/transport/pull/610),
+  [#624](https://github.com/Robotweax/transport/pull/624),
+  [#637](https://github.com/Robotweax/transport/pull/637),
+  [#641](https://github.com/Robotweax/transport/pull/641),
+  [#655](https://github.com/Robotweax/transport/pull/655)):
+  idle Backup standby sequence/key sync, confirmed-ACK replay boundary,
+  TOCTOU-safe recheck delay, unconfirmed group-floor sender-drop preservation
+  with bounded rate-limited confirmation-solicitation NAK retries, and
+  coalesced ACK-interval tracking.
+- Unicast DATA send path ([#611](https://github.com/Robotweax/transport/pull/611)),
+  Rendezvous mode symmetry and linger ([#614](https://github.com/Robotweax/transport/pull/614)),
+  and `SHUTDOWN` payload parsing and break-callback ordering
+  ([#643](https://github.com/Robotweax/transport/pull/643)).
+- Windows ([#634](https://github.com/Robotweax/transport/pull/634)):
+  `srt_cleanup()` no longer hangs during process exit, for example
   when a static destructor calls it in a DLL that links the library
   statically. `ExitProcess` ends the runtime work executor's threads before
   DLL process detach, and 0.4.0 then waited forever for them to report their
   exit. A Live listener hung at exit this way. A blocking caller was not
   affected, because it never starts that executor.
-- Live: the TSBPD drift tracer discards a backlog window when both its full
+- Live ([#618](https://github.com/Robotweax/transport/pull/618)):
+  the TSBPD drift tracer discards a backlog window when both its full
   span and its latter half show compressed arrivals. A discarded window breaks
   the sequence of evidence for the next correction. After a receiver stall
   longer than two windows, about 7 s at 2.2 ms packet spacing or 1 s at

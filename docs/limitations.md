@@ -1,15 +1,15 @@
 # Known limitations
 
-Robotweax Transport 0.4.0 is a pre-1.0 release, with an explicit
+Robotweax Transport 0.5.0 is a pre-1.0 release, with an explicit
 support boundary. This document summarizes limits that application developers
 and integrators should account for. Unsupported operations are intended to fail
 with defined errors rather than being silently approximated.
 
 ## Version and ABI boundaries
 
-- The project version is 0.4.0 and the shared-library ABI line is 0.4.
-- Binary compatibility with the 0.1, 0.2 or 0.3 ABI is not promised. Rebuild
-  applications and dependencies against the 0.4 package.
+- The project version is 0.5.0 and the shared-library ABI line is 0.5.
+- Binary compatibility with the 0.1, 0.2, 0.3 or 0.4 ABI is not promised. Rebuild
+  applications and dependencies against the 0.5 package.
 - The default compatible API target and `srt_getversion()` value are 1.5.7;
   they do not report the Robotweax release number.
 - Before 1.0, do not assume binary compatibility across minor ABI lines.
@@ -42,7 +42,7 @@ never as evidence for missing transport data.
 
 ## HSv5-only connection establishment
 
-Robotweax Transport 0.3 supports positive connection establishment through HSv5.
+Robotweax Transport 0.5 supports positive connection establishment through HSv5.
 Positive HSv4 establishment is not supported and there is no automatic
 downgrade. An integrated HSv5 peer must identify coherently as SRT 1.3.0 or
 newer.

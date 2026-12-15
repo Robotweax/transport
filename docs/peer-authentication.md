@@ -1,13 +1,13 @@
-# Peer authentication (draft contract)
+# Peer authentication
 
-**Status: candidate caller/listener implementation; Stage B external cryptographic audit in progress.**
-Every identifier below is provisional and unregistered until Stage B audit
-sign-off and the 0.5.0 wire freeze. Independent external implementation review
-is required before production support claims. Peer authentication is compiled by
-default on OpenSSL and Windows BCrypt builds (see [build option](#build-option)),
-while the runtime socket policy (`SRTO_ROBOTWEAX_PEERAUTH_POLICY`) remains `OFF`
-by default so wire output is unchanged unless explicitly opted in. Items marked
-*open* need a decision. Items marked *assumption* could not be verified in this
+**Status: released opt-in implementation in 0.5.0; project-owner Stage B audit completed, independent external cryptographic audit planned for a later release.**
+Peer authentication is compiled by default on OpenSSL and Windows BCrypt builds
+(see [build option](#build-option)), while the runtime socket policy
+(`SRTO_ROBOTWEAX_PEERAUTH_POLICY`) remains `OFF` by default so wire output is
+unchanged unless explicitly opted in. The Stage B security review for 0.5.0 was
+conducted by the project owner rather than an independent third party; an
+independent external audit is planned for a later release. Items marked *open*
+need a decision. Items marked *assumption* could not be verified in this
 repository.
 
 The current private implementation provides the record codec, transcript hashing,

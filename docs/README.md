@@ -1,7 +1,7 @@
 # Robotweax Transport documentation
 
 This directory contains the public documentation for building, integrating,
-operating, and evaluating Robotweax Transport 0.4.0.
+operating, and evaluating Robotweax Transport 0.5.0.
 It is written for application
 developers and transport integrators using the installed public API.
 
@@ -22,9 +22,10 @@ developers and transport integrators using the installed public API.
 - [Experimental ACP1](experimental-acp1.md) — experimental runtime-control
   authentication, strict bilateral opt-in and provisional wire/API contract.
 
-- [Peer authentication draft](peer-authentication.md) — unreviewed, default-off
-  pinned-key protocol with experimental caller/listener support; independent
-  cryptographic review remains outstanding.
+- [Peer authentication](peer-authentication.md) — opt-in, default-off
+  pinned-key P-256 protocol with Caller/Listener and authenticated `GROUP_BOUND`
+  group support; project-owner Stage B audit completed for 0.5.0, independent
+  external cryptographic audit planned for a later release.
 
 - [Experimental hybrid control](experimental-hybrid-control.md) — staged,
   default-off capability codecs and session-bound control admission, without
@@ -149,6 +150,7 @@ named as public contracts may change between pre-1.0 releases.
 
 ## Releases and migration
 
+- [Robotweax Transport 0.5.0 release notes](release-notes-0.5.0.md) — peer authentication, authenticated groups, ABI line 0.5, and transport fixes.
 - [Robotweax Transport 0.4.0 release notes](release-notes-0.4.0.md) — Haivision 1.5.7 alignment, ABI line 0.4, path MTU and transport fixes.
 - [Robotweax Transport 0.3.7 release notes](release-notes-0.3.7.md) — supported opt-ins, group reliability and encryption interoperability.
 - [Robotweax Transport 0.3.6 release notes](release-notes-0.3.6.md) — sparse Live pacing, group behavior and listener setup.
@@ -194,8 +196,8 @@ named as public contracts may change between pre-1.0 releases.
 - [Project changelog](../CHANGELOG.md)
 
 Robotweax release numbers, the shared-library ABI, the compatible SRT API
-value, and the wire handshake generation are independent. For 0.4.0, the ABI
-line is 0.4, the default public API and `srt_getversion()` value are 1.5.7,
+value, and the wire handshake generation are independent. For 0.5.0, the ABI
+line is 0.5, the default public API and `srt_getversion()` value are 1.5.7,
 and supported connection establishment uses HSv5.
 
 ## Project policies
@@ -220,8 +222,8 @@ A separate default-off [experimental ACP1 build](experimental-acp1.md) adds
 strict session-authentication version 3 for Caller/Listener, version 4 for
 Rendezvous, version 5 for Broadcast/Backup Caller/Listener group members, or
 version 6 for Group Rendezvous members, with authenticated runtime controls;
-`AES-GCM` (`SRTO_CRYPTOMODE=2`) becomes mandatory starting in `0.4.0` (unreleased;
-`0.3.7` and earlier experimental ACP1 builds still permitted `AES-CTR`). It is
+`AES-GCM` (`SRTO_CRYPTOMODE=2`) is mandatory starting in `0.5.0`
+(`0.3.7` and earlier experimental ACP1 builds still permitted `AES-CTR`). It is
 experimental and outside the supported security and Haivision interoperability
 boundary. SESSIONAUTH alone continues to use version 2; ordinary connections
 retain their existing behavior.

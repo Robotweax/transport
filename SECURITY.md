@@ -4,14 +4,15 @@
 
 Robotweax Transport is a pre-1.0 project. Security fixes are provided for the current
 `main` branch and the latest published release line. The cutover from
-`0.3.x` to `0.4.x` takes effect when the 0.4.0 release and its upgrade
+`0.4.x` to `0.5.x` takes effect when the 0.5.0 release and its upgrade
 artifacts are published.
 
 | Version | Security support |
 | --- | --- |
 | `main` | Active development |
-| `0.4.x` | Supported from the 0.4.0 publication |
-| `0.3.x` | Supported until the 0.4.0 publication, then historical |
+| `0.5.x` | Supported from the 0.5.0 publication |
+| `0.4.x` | Supported until the 0.5.0 publication, then historical |
+| `0.3.x` | Historical; upgrade required |
 | `0.2.x` | Historical; upgrade required |
 | `0.1.x` | Historical; upgrade required |
 
@@ -67,13 +68,21 @@ not a modern password-storage recommendation.
 ### AES-GCM extension
 
 Since 0.2.0, Robotweax Transport also provides a version-pinned authenticated AES-GCM
-extension. Fresh development builds default to `ENABLE_AEAD_API_PREVIEW=ON`.
-The 0.4.0 packages use the minimal profile. In GCM-enabled builds, new sockets
+extension. Starting in 0.5.0, builds default to `ENABLE_AEAD_API_PREVIEW=ON`
+(pass `-DENABLE_AEAD_API_PREVIEW=OFF` for the minimal SRT 1.5.7 profile). In
+GCM-enabled builds, new sockets
 use AUTO. With encryption configured, two AUTO peers use CTR, but an AUTO
 listener can accept an explicit GCM caller. Set `SRTO_CRYPTOMODE=1` to require
 CTR. Both the library and consumer must use the matching public header
 contract. Explicit GCM negotiation fails closed and never silently falls back
 to CTR.
+
+Starting in 0.5.0, builds also compile in opt-in ACP1 runtime-control
+authentication and (on OpenSSL and Windows BCrypt) pinned-key P-256 peer
+authentication and authenticated `GROUP_BOUND` groups; all remain off by default
+on new sockets. The Stage B security audit for 0.5.0 was a project-owner
+security review, not an independent third-party audit; an independent external
+security audit is planned for a later release.
 
 The supported algorithms, wire contract, interoperability boundary, and
 deployment limits are documented in [Encryption and key rotation](docs/encryption.md)
