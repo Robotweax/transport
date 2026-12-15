@@ -108,22 +108,13 @@ def lookup_manifest_spec(
     repo_root: Path | None = None,
 ) -> dict[str, Any]:
     section = manifest["mutants" if expect_failure else "models"]
-    candidates = [path.as_posix()]
-    resolved = path.resolve()
-    if repo_root is not None:
-        try:
-            candidates.insert(0, resolved.relative_to(repo_root.resolve()).as_posix())
-        except ValueError:
-            pass
-    for key in candidates:
-        if key in section:
-            return section[key]
-    by_name = [val for key, val in section.items() if Path(key).name == path.name]
-    if len(by_name) == 1:
-        return by_name[0]
-    raise KeyError(
-        f"{'mutant' if expect_failure else 'model'} {path} is missing from manifest"
-    )
+    root = repo_root.resolve() if repo_root is not None else Path(__file__).resolve().parents[1]
+    try:
+        key = path.resolve().relative_to(root).as_posix()
+        return section[key]
+    except (ValueError, KeyError) as exc:
+        kind = "mutant" if expect_failure else "model"
+        raise KeyError(f"{kind} {path} is missing from manifest") from exc
 
 
 def extract_query_declarations(source: str) -> list[str]:

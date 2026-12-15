@@ -175,7 +175,8 @@ jobs:
             python3 interop/ci_changes.py --integrations-only "${integration_policy[@]-}" > "$output_file"
             : > "$changed_file"
           elif [[ "$EVENT_NAME" == "schedule" && "$evidence_run_id" =~ ^[0-9]+$ ]]; then
-            python3 interop/ci_changes.py "${integration_policy[@]-}" > "$output_file"
+            # Previous full runs do not cover the schedule-only campaign.
+            python3 interop/ci_changes.py --fuzz-only > "$output_file"
             : > "$changed_file"
           elif [[ "$EVENT_NAME" == "workflow_dispatch" \
                 || "$EVENT_NAME" == "schedule" \
@@ -207,7 +208,7 @@ jobs:
               echo "Release integrations only: srt-live-transmit, FFmpeg, GStreamer, VLC and all OBS profiles."
               echo "Commit: $HEAD_SHA"
             elif [[ "$EVENT_NAME" == "schedule" && -n "$evidence_run_id" ]]; then
-              echo "Scheduled duplicate omitted: same-commit full CI passed within 24 hours."
+              echo "Reusing full CI from the last 24 hours and running the weekly fuzz campaign."
               echo "Evidence: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$evidence_run_id"
             elif [[ "$EVENT_NAME" == "schedule" || "$EVENT_NAME" == "workflow_dispatch" || "$REF_TYPE" == "tag" ]]; then
               echo "Full validation ($EVENT_NAME)."

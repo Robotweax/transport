@@ -147,6 +147,21 @@ class RunProverifManifestTests(unittest.TestCase):
         )
         self.assertFalse(passed)
 
+    def test_manifest_lookup_requires_registered_path(self) -> None:
+        manifest = json.loads((ROOT / "formal/manifest.json").read_text(encoding="utf-8"))
+        for section in ("models", "mutants"):
+            entry = next(iter(manifest[section]))
+            registered = ROOT / entry
+            with self.subTest(section=section):
+                options = dict(expect_failure=section == "mutants", repo_root=ROOT)
+                self.assertEqual(
+                    run_proverif.lookup_manifest_spec(manifest, registered, **options),
+                    manifest[section][entry],
+                )
+                for other in (ROOT / "other" / registered.name, ROOT.parent / entry):
+                    with self.assertRaises(KeyError):
+                        run_proverif.lookup_manifest_spec(manifest, other, **options)
+
     def test_missing_manifest_entry_raises(self) -> None:
         manifest = {"models": {}, "mutants": {}}
         with self.assertRaises(KeyError):

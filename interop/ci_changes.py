@@ -1235,6 +1235,8 @@ def main() -> int:
     )
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--full", action="store_true")
+    selection.add_argument("--fuzz-only", action="store_true",
+                           help="run the scheduled campaign when full CI evidence is reusable")
     selection.add_argument("--integrations-only", action="store_true")
     selection.add_argument("--multicast-only", action="store_true")
     parser.add_argument("--without-integrations", action="store_true",
@@ -1247,7 +1249,9 @@ def main() -> int:
         if arguments.paths == ["-"]
         else arguments.paths
     )
-    if arguments.multicast_only:
+    if arguments.fuzz_only:
+        result = ChangeSet(docs_only=False, fuzz=True)
+    elif arguments.multicast_only:
         result = ChangeSet(docs_only=False, multicast=True)
     elif arguments.integrations_only:
         result = ChangeSet(
