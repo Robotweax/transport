@@ -1039,6 +1039,20 @@ public:
         return peer_window_edge_position_;
     }
     [[nodiscard]] bool peer_window_allows_new_packet() const noexcept;
+    // Narrow total-abandonment Live probe (Workstream F2): after TLPKTDROP
+    // empties flight at/beyond a still-positive peer receive edge, allow at
+    // most one paced, cooldown-bounded Live original so stock receivers can
+    // skip the unreceived gap and emit a fresh capacity ACK. Never applies to
+    // File, partial drops, explicit zero, or Lite-ACK exhaustion.
+    [[nodiscard]] bool total_abandonment_probe_eligible() const noexcept;
+    [[nodiscard]] bool total_abandonment_probe_ready(
+        std::uint64_t now_microseconds) const noexcept;
+    [[nodiscard]] std::optional<std::uint64_t>
+    next_total_abandonment_probe_deadline() const noexcept;
+    [[nodiscard]] std::uint64_t total_abandonment_probes_sent() const noexcept
+    {
+        return total_abandonment_probes_sent_;
+    }
     // Enable GROUP_BOUND (0x04) per-member interval tracking for authenticated
     // peer ACKs and local sender drops.
     void enable_group_ack_tracking() noexcept
@@ -1231,8 +1245,11 @@ private:
     std::optional<std::uint32_t> last_peer_window_ack_number_;
     bool peer_uses_32bit_ack_numbers_ = false;
     bool peer_window_edge_configured_ = false;
+    bool peer_window_last_grant_positive_ = true;
     std::size_t peer_flow_window_ceiling_ = 0;
     std::uint64_t peer_window_edge_position_ = 0;
+    std::uint64_t total_abandonment_probe_ready_microseconds_ = 0;
+    std::uint64_t total_abandonment_probes_sent_ = 0;
     ReceiveBuffer receive_buffer_;
     // Construction-sized balanced identity index with subtree deadlines.
     detail::PeerDropQueue pending_peer_drops_;

@@ -7593,7 +7593,9 @@ RuntimePollResult ConnectionRuntime::poll_locked() noexcept
             }
             continue;
         }
-        if (!retransmission
+        const bool abandonment_probe = !retransmission
+            && session_.total_abandonment_probe_ready(packet_time);
+        if (!retransmission && !abandonment_probe
             && (!session_.peer_window_allows_new_packet()
                 || session_.send_buffer().new_packet_flow_count()
                     >= flow_window_packets_)) {
@@ -7649,7 +7651,9 @@ RuntimePollResult ConnectionRuntime::poll_locked() noexcept
         effective_window = std::min<std::size_t>(
             effective_window, session_.file_congestion_window_packets());
     }
-    const bool flow_blocked = !retransmission
+    const bool abandonment_probe_ready = !retransmission
+        && session_.total_abandonment_probe_ready(current);
+    const bool flow_blocked = !retransmission && !abandonment_probe_ready
         && (!session_.peer_window_allows_new_packet()
             || session_.send_buffer().new_packet_flow_count()
                 >= effective_window);
@@ -7761,6 +7765,11 @@ RuntimePollResult ConnectionRuntime::poll_locked() noexcept
         if (retirement_deadline.has_value()) {
             deadline = std::min(deadline, *retirement_deadline);
         }
+        if (const auto probe_deadline =
+                session_.next_total_abandonment_probe_deadline();
+            probe_deadline.has_value()) {
+            deadline = std::min(deadline, *probe_deadline);
+        }
         const auto remaining = deadline > current ? deadline - current : 0U;
         return {.next_work_delay =
                     std::chrono::microseconds {
@@ -7769,7 +7778,7 @@ RuntimePollResult ConnectionRuntime::poll_locked() noexcept
     }
 
     const PaceDecision pace = pacer_.query(current,
-        filter_pending || retransmission
+        filter_pending || retransmission || abandonment_probe_ready
             ? 0U
             : session_.send_buffer().new_packet_flow_count());
     if (pace.ready || pace.next_ready_microseconds <= current) {

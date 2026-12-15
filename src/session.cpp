@@ -802,17 +802,35 @@ std::optional<OutboundPacket> ReliabilitySession::next_paced_data_packet(
     }
     const bool retransmission =
         allow_retransmission && send_buffer_.has_pending_retransmission();
-    if (!retransmission && !peer_window_allows_new_packet()) {
+    const bool abandonment_probe = !retransmission
+        && !peer_window_allows_new_packet()
+        && total_abandonment_probe_ready(now_microseconds);
+    if (!retransmission && !peer_window_allows_new_packet()
+        && !abandonment_probe) {
         return std::nullopt;
     }
-    const std::size_t flow_count =
-        retransmission ? 0U : send_buffer_.new_packet_flow_count();
+    const std::size_t flow_count = (retransmission || abandonment_probe)
+        ? 0U
+        : send_buffer_.new_packet_flow_count();
     if (!pacer.query(now_microseconds, flow_count).ready) {
         return std::nullopt;
     }
     auto packet = send_buffer_.next_packet(
         defer_pacing_commit, allow_retransmission, now_microseconds);
     if (packet.has_value()) {
+        if (abandonment_probe && !packet->header.retransmitted) {
+            constexpr std::uint64_t minimum_probe_cooldown_microseconds =
+                50'000U;
+            const std::uint64_t cooldown = std::max<std::uint64_t>(
+                rtt_.smoothed_microseconds(),
+                minimum_probe_cooldown_microseconds);
+            total_abandonment_probe_ready_microseconds_ =
+                cooldown > (std::numeric_limits<std::uint64_t>::max)()
+                        - now_microseconds
+                ? (std::numeric_limits<std::uint64_t>::max)()
+                : now_microseconds + cooldown;
+            ++total_abandonment_probes_sent_;
+        }
         if (live_rate_controller_.has_value()) {
             live_rate_controller_->observe_payload(packet->canonical_group
                     ? packet->plaintext_size
@@ -1207,6 +1225,8 @@ void ReliabilitySession::configure_peer_flow_window(
         ? (std::numeric_limits<std::uint64_t>::max)()
         : base + peer_flow_window_ceiling_;
     peer_window_edge_configured_ = true;
+    peer_window_last_grant_positive_ = true;
+    total_abandonment_probe_ready_microseconds_ = 0U;
 }
 
 std::size_t ReliabilitySession::peer_flow_window_packets() const noexcept
@@ -1233,6 +1253,39 @@ bool ReliabilitySession::peer_window_allows_new_packet() const noexcept
         return false;
     }
     return send_buffer_.next_new_packet_position() < peer_window_edge_position_;
+}
+
+bool ReliabilitySession::total_abandonment_probe_eligible() const noexcept
+{
+    if (!peer_window_edge_configured_
+        || reliability_mode_ != ReliabilityMode::live
+        || !live_options_.sender_too_late_packet_drop
+        || !peer_window_last_grant_positive_
+        || peer_window_edge_position_ <= validated_peer_ack_position_
+        || send_buffer_.packets_in_flight() != 0U
+        || !send_buffer_.has_ordinary_unsent()) {
+        return false;
+    }
+    const std::uint64_t candidate_position =
+        send_buffer_.next_new_packet_position();
+    return candidate_position >= peer_window_edge_position_
+        && candidate_position > validated_peer_ack_position_;
+}
+
+bool ReliabilitySession::total_abandonment_probe_ready(
+    std::uint64_t now_microseconds) const noexcept
+{
+    return total_abandonment_probe_eligible()
+        && now_microseconds >= total_abandonment_probe_ready_microseconds_;
+}
+
+std::optional<std::uint64_t>
+ReliabilitySession::next_total_abandonment_probe_deadline() const noexcept
+{
+    if (!total_abandonment_probe_eligible()) {
+        return std::nullopt;
+    }
+    return total_abandonment_probe_ready_microseconds_;
 }
 
 void ReliabilitySession::rebase_peer_window_for_group_skip(
@@ -1288,10 +1341,17 @@ std::optional<std::uint32_t> ReliabilitySession::accept_peer_window_grant(
     if (peer_window_edge_configured_) {
         const std::uint64_t grant = std::min<std::uint64_t>(
             advertised_packets, peer_flow_window_ceiling_);
+        peer_window_last_grant_positive_ = advertised_packets != 0U;
         peer_window_edge_position_ =
             grant > (std::numeric_limits<std::uint64_t>::max)() - ack_position
             ? (std::numeric_limits<std::uint64_t>::max)()
             : ack_position + grant;
+        // A fresh ACK number can repeat the same exhausted window. End
+        // the blackout cooldown only when ordinary sending can resume.
+        if (total_abandonment_probe_ready_microseconds_ != 0U
+            && peer_window_allows_new_packet()) {
+            total_abandonment_probe_ready_microseconds_ = 0U;
+        }
     }
     return advertised_packets;
 }

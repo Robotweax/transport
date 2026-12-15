@@ -9220,3 +9220,170 @@ TEST(session_local_drop_does_not_extend_peer_receive_window_edge)
         REQUIRE(!session.next_paced_data_packet(pacer, 1'350U).has_value());
     }
 }
+
+TEST(session_total_abandonment_live_probe_is_narrow_single_and_cooldown_bounded)
+{
+    const std::array<std::byte, 1> payload {std::byte {'p'}};
+
+    // 1. Live + sender_too_late_packet_drop: partial drop stays blocked; total
+    // abandonment allows exactly one paced probe, enforces cooldown on repeat,
+    // never invents general credit, and stops immediately on explicit zero.
+    {
+        ReliabilitySession session {{
+            .local_initial_sequence = SequenceNumber {100U},
+            .peer_initial_sequence = SequenceNumber {10U},
+            .send_capacity_packets = 8,
+            .receive_capacity_packets = 8,
+        }};
+        session.configure_live(
+            {.send_tsbpd = true,
+                .receive_tsbpd = true,
+                .too_late_packet_drop = true,
+                .sender_too_late_packet_drop = true,
+                .periodic_nak = true,
+                .retransmit_flag = true,
+                .receive_delay_milliseconds = 40,
+                .peer_receive_delay_milliseconds = 40},
+            0U, PacketTimestamp {0U});
+        session.configure_peer_flow_window(2U);
+        PacketPacer pacer {1'000'000'000ULL, 2U};
+
+        for (std::uint32_t i = 0; i < 5U; ++i) {
+            REQUIRE_EQ(session.queue_message(payload,
+                           PacketTimestamp {i + 1U}, true,
+                           i == 0U ? 1'000U : 1'500U),
+                Error::none);
+        }
+        REQUIRE(session.next_paced_data_packet(pacer, 1'000U).has_value());
+        REQUIRE(session.next_paced_data_packet(pacer, 1'500U).has_value());
+        REQUIRE(!session.next_paced_data_packet(pacer, 1'600U).has_value());
+
+        // Partial drop (only seq 100): seq 101 stays in flight -> NO probe.
+        REQUIRE_EQ(session.drop_too_late_sender(2'100U, 1'000U).size, 1U);
+        REQUIRE_EQ(session.send_buffer().packets_in_flight(), 1U);
+        REQUIRE(!session.total_abandonment_probe_eligible());
+        REQUIRE(!session.next_paced_data_packet(pacer, 2'200U).has_value());
+
+        // Total abandonment (seq 101 also drops): flight == 0 -> 1 probe only.
+        REQUIRE_EQ(session.drop_too_late_sender(2'600U, 1'000U).size, 1U);
+        REQUIRE_EQ(session.send_buffer().packets_in_flight(), 0U);
+        REQUIRE(session.total_abandonment_probe_eligible());
+        REQUIRE(session.total_abandonment_probe_ready(2'700U));
+
+        const auto probe1 = session.next_paced_data_packet(pacer, 2'700U);
+        REQUIRE(probe1.has_value());
+        REQUIRE_EQ(probe1->header.sequence, SequenceNumber {102U});
+        REQUIRE_EQ(session.total_abandonment_probes_sent(), 1U);
+        // Edge was NOT extended; seq 103 is blocked while probe 102 is in flight.
+        REQUIRE_EQ(session.peer_window_edge_position(), 2U);
+        REQUIRE(!session.total_abandonment_probe_eligible());
+        REQUIRE(!session.next_paced_data_packet(pacer, 2'800U).has_value());
+
+        // If probe 102 is also dropped, cooldown (default srtt = 100 ms) holds
+        // seq 103 until 2'700 + 100'000 = 102'700 us.
+        REQUIRE_EQ(session.drop_too_late_sender(4'000U, 1'000U).size, 1U);
+        REQUIRE(session.total_abandonment_probe_eligible());
+
+        // A new Full ACK number with the same edge grants no usable credit.
+        std::array<std::byte, 64> ack_storage {};
+        for (std::uint32_t number : {1U, 2U}) {
+            const auto repeated = encode_and_decode(
+                {.kind = ReliabilityActionKind::acknowledgement,
+                    .acknowledgement = {.kind = AcknowledgementKind::full,
+                        .acknowledgement_number = number,
+                        .next_sequence = SequenceNumber {100U},
+                        .available_receive_buffer_packets = 2U}},
+                ack_storage);
+            const auto now = 4'000U + number * 100U;
+            REQUIRE(session.receive(repeated, now));
+            REQUIRE_EQ(session.peer_window_edge_position(), 2U);
+            REQUIRE(!session.next_paced_data_packet(pacer, now).has_value());
+        }
+        REQUIRE(!session.total_abandonment_probe_ready(102'699U));
+        REQUIRE(!session.next_paced_data_packet(pacer, 102'699U).has_value());
+        REQUIRE(session.total_abandonment_probe_ready(102'700U));
+        const auto probe2 = session.next_paced_data_packet(pacer, 102'700U);
+        REQUIRE(probe2.has_value());
+        REQUIRE_EQ(probe2->header.sequence, SequenceNumber {103U});
+        REQUIRE_EQ(session.total_abandonment_probes_sent(), 2U);
+
+        // Explicit zero Full ACK disables probing even after total abandonment.
+        REQUIRE_EQ(session.drop_too_late_sender(104'000U, 1'000U).size, 1U);
+        const auto zero_ack = encode_and_decode(
+            {.kind = ReliabilityActionKind::acknowledgement,
+                .acknowledgement = {.kind = AcknowledgementKind::full,
+                    .acknowledgement_number = 3U,
+                    .next_sequence = SequenceNumber {100U},
+                    .available_receive_buffer_packets = 0U}},
+            ack_storage);
+        REQUIRE(session.receive(zero_ack, 105'000U));
+        REQUIRE(!session.total_abandonment_probe_eligible());
+        REQUIRE(!session.next_paced_data_packet(pacer, 300'000U).has_value());
+    }
+
+    // 2. File mode NEVER emits a beyond-edge probe even if all flight expires.
+    {
+        ReliabilitySession file_session {{
+            .local_initial_sequence = SequenceNumber {200U},
+            .peer_initial_sequence = SequenceNumber {10U},
+            .send_capacity_packets = 8,
+            .receive_capacity_packets = 8,
+        }};
+        file_session.configure_file(true, {});
+        file_session.configure_peer_flow_window(2U);
+        PacketPacer pacer {1'000'000'000ULL, 2U};
+        REQUIRE_EQ(file_session.queue_message(
+                       payload, PacketTimestamp {1U}, true, 100U, 500U),
+            Error::none);
+        REQUIRE_EQ(file_session.queue_message(
+                       payload, PacketTimestamp {2U}, true, 100U, 500U),
+            Error::none);
+        REQUIRE_EQ(file_session.queue_message(
+                       payload, PacketTimestamp {3U}, true, 100U, 0U),
+            Error::none);
+        REQUIRE(file_session.next_paced_data_packet(pacer, 200U).has_value());
+        REQUIRE(file_session.next_paced_data_packet(pacer, 250U).has_value());
+        REQUIRE_EQ(file_session.drop_expired_sender_message(600U).size, 1U);
+        REQUIRE_EQ(file_session.drop_expired_sender_message(600U).size, 1U);
+        REQUIRE_EQ(file_session.send_buffer().packets_in_flight(), 0U);
+        REQUIRE(!file_session.total_abandonment_probe_eligible());
+        REQUIRE(!file_session.next_paced_data_packet(pacer, 700U).has_value());
+    }
+
+    // 3. Lite-ACK exhaustion without abandonment NEVER triggers a probe.
+    {
+        ReliabilitySession session {{
+            .local_initial_sequence = SequenceNumber {300U},
+            .peer_initial_sequence = SequenceNumber {10U},
+            .send_capacity_packets = 8,
+            .receive_capacity_packets = 8,
+        }};
+        session.configure_live(
+            {.send_tsbpd = true,
+                .receive_tsbpd = true,
+                .too_late_packet_drop = true,
+                .sender_too_late_packet_drop = true,
+                .receive_delay_milliseconds = 40,
+                .peer_receive_delay_milliseconds = 40},
+            0U, PacketTimestamp {0U});
+        session.configure_peer_flow_window(2U);
+        PacketPacer pacer {1'000'000'000ULL, 2U};
+        for (std::uint32_t i = 0; i < 3U; ++i) {
+            REQUIRE_EQ(session.queue_message(payload, PacketTimestamp {i + 1U}),
+                Error::none);
+        }
+        REQUIRE(session.next_paced_data_packet(pacer, 100U).has_value());
+        REQUIRE(session.next_paced_data_packet(pacer, 150U).has_value());
+        std::array<std::byte, 64> ack_storage {};
+        const auto lite = encode_and_decode(
+            {.kind = ReliabilityActionKind::acknowledgement,
+                .acknowledgement = {.kind = AcknowledgementKind::lite,
+                    .next_sequence = SequenceNumber {302U}}},
+            ack_storage);
+        REQUIRE(session.receive(lite, 200U));
+        REQUIRE_EQ(session.send_buffer().packets_in_flight(), 0U);
+        REQUIRE_EQ(session.peer_flow_window_packets(), 0U);
+        REQUIRE(!session.total_abandonment_probe_eligible());
+        REQUIRE(!session.next_paced_data_packet(pacer, 500'000U).has_value());
+    }
+}
