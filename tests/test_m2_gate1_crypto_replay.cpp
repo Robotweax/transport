@@ -18,6 +18,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -3322,7 +3323,8 @@ TEST(m2_gate1_m2_l10_replay_status_option_and_abandonment_log_events)
 
     struct LogCapture {
         std::mutex mutex;
-        SRTSOCKET query_group = SRT_INVALID_SOCK;
+        std::condition_variable cv;
+        std::atomic<SRTSOCKET> query_group {SRT_INVALID_SOCK};
         std::vector<std::string> messages;
         std::vector<ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1> queried_statuses;
         std::atomic<bool> query_ok {true};
@@ -3349,19 +3351,23 @@ TEST(m2_gate1_m2_l10_replay_status_option_and_abandonment_log_events)
                     // group->mutex are unlocked before logging.
                     ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1 snap {};
                     int len = static_cast<int>(sizeof(snap));
-                    const SRTSOCKET target = cap->query_group;
+                    const SRTSOCKET target =
+                        cap->query_group.load(std::memory_order_acquire);
                     const bool ok = target != SRT_INVALID_SOCK
                         && srt_getsockflag(target,
                                SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS, &snap, &len)
                             == 0;
                     if (!ok) {
-                        cap->query_ok.store(false, std::memory_order_relaxed);
+                        cap->query_ok.store(false, std::memory_order_release);
                     }
-                    std::lock_guard lock(cap->mutex);
-                    cap->messages.emplace_back(sv);
-                    if (ok) {
-                        cap->queried_statuses.push_back(snap);
+                    {
+                        std::lock_guard lock(cap->mutex);
+                        cap->messages.emplace_back(sv);
+                        if (ok) {
+                            cap->queried_statuses.push_back(snap);
+                        }
                     }
+                    cap->cv.notify_all();
                 });
         }
         ~LogHandlerGuard()
@@ -3389,12 +3395,12 @@ TEST(m2_gate1_m2_l10_replay_status_option_and_abandonment_log_events)
         LogCapture cap;
         LogHandlerGuard guard {&cap};
         GroupBoundBackupFixture f {100U, 60, 10U, false};
-        cap.query_group = f.group;
+        cap.query_group.store(f.group, std::memory_order_release);
         auto& active = f.attach_member(100U, 20, true);
         for (int i = 0; i < 15; ++i) {
             f.send_one();
         }
-        REQUIRE(cap.query_ok.load(std::memory_order_relaxed));
+        REQUIRE(cap.query_ok.load(std::memory_order_acquire));
         {
             std::lock_guard lock(cap.mutex);
             REQUIRE_EQ(cap.messages.size(), 5U);
@@ -3435,7 +3441,7 @@ TEST(m2_gate1_m2_l10_replay_status_option_and_abandonment_log_events)
         LogCapture cap;
         LogHandlerGuard guard {&cap};
         GroupBoundBackupFixture f {200U, 60, 64U, false};
-        cap.query_group = f.group;
+        cap.query_group.store(f.group, std::memory_order_release);
         auto& first = f.attach_member(200U, 20, true);
         for (int i = 0; i < 10; ++i) {
             f.send_one();
@@ -3445,14 +3451,30 @@ TEST(m2_gate1_m2_l10_replay_status_option_and_abandonment_log_events)
         f.send_one();
         recheck_backup(f.record);
 
-        REQUIRE(cap.query_ok.load(std::memory_order_relaxed));
+        // srt_close(first.socket) schedules an asynchronous 0 us
+        // BackupRecheck::join callback on RuntimeWorkExecutor. If that worker
+        // runs between f.send_one() and recheck_backup(f.record), it records
+        // SOLE_SURVIVOR_AHEAD once under group->mutex and unlocks send_mutex
+        // before emitting the LOG_WARNING unlocked via ~ReplayAbandonmentEmitter.
+        // Wait deterministically for that unlocked log emission to complete.
         {
-            std::lock_guard lock(cap.mutex);
+            std::unique_lock lock(cap.mutex);
+            REQUIRE(cap.cv.wait_for(lock, std::chrono::seconds(5), [&] {
+                return !cap.messages.empty();
+            }));
             REQUIRE_EQ(cap.messages.size(), 1U);
             REQUIRE(cap.messages[0].find("reason=sole_survivor_ahead")
                 != std::string::npos);
             REQUIRE_EQ(cap.queried_statuses.size(), 1U);
             REQUIRE_EQ(cap.queried_statuses[0].zero_loss_failover_covered, 0U);
+        }
+        REQUIRE(cap.query_ok.load(std::memory_order_acquire));
+        // Confirm a subsequent recheck never emits a duplicate warning for the
+        // already-abandoned range.
+        recheck_backup(f.record);
+        {
+            std::lock_guard lock(cap.mutex);
+            REQUIRE_EQ(cap.messages.size(), 1U);
         }
         auto st = read_status(f.group);
         REQUIRE_EQ(st.zero_loss_failover_covered, 0U);
@@ -3477,7 +3499,7 @@ TEST(m2_gate1_m2_l10_replay_status_option_and_abandonment_log_events)
         LogCapture cap;
         LogHandlerGuard guard {&cap};
         GroupBoundBackupFixture f {300U, 60, 8U, false};
-        cap.query_group = f.group;
+        cap.query_group.store(f.group, std::memory_order_release);
         {
             std::lock_guard send_lock(f.record->send_mutex);
             std::lock_guard lock(f.record->mutex);
@@ -3491,7 +3513,7 @@ TEST(m2_gate1_m2_l10_replay_status_option_and_abandonment_log_events)
         const std::string oversized(96U, 'x');
         f.send_one(oversized.c_str());
 
-        REQUIRE(cap.query_ok.load(std::memory_order_relaxed));
+        REQUIRE(cap.query_ok.load(std::memory_order_acquire));
         {
             std::lock_guard lock(cap.mutex);
             REQUIRE_EQ(cap.messages.size(), 1U);
