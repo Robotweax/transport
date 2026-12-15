@@ -17,6 +17,15 @@ struct TsbpdClockState {
     TsbpdClock clock;
 };
 
+std::uint32_t TsbpdClock::delay_microseconds() const noexcept
+{
+    if (shared_state_ != nullptr) {
+        std::lock_guard lock(shared_state_->mutex);
+        return shared_state_->clock.delay_microseconds_;
+    }
+    return delay_microseconds_;
+}
+
 void TsbpdClock::share_group_clock(std::shared_ptr<TsbpdClockState>& state)
 {
     if (!state) {

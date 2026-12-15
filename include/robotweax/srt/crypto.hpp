@@ -614,24 +614,28 @@ public:
         return session_authentication_.get();
     }
 
-    // Installs a peer KMREQ and prepares the byte-identical KMRSP. During an
-    // HSv5 initial exchange, clone_for_bidirectional_sender prepares an
-    // independent transmit key. DATA remains blocked until its runtime
-    // KMREQ is confirmed; a shared handshake key is receive-only compatibility
-    // material, never a bidirectional DATA key.
-    [[nodiscard]] Error accept_key_material(
-        std::span<const std::byte> request,
-        bool clone_for_bidirectional_sender) noexcept;
+    // Installs a peer KMREQ and prepares the KMRSP. During an HSv5 initial
+    // exchange, clone_for_bidirectional_sender prepares an independent transmit
+    // key: when peer_distinct_keys is set (SRT_OPT_SECDIST), the generated TX
+    // KM is placed directly in key_material_response() so both directions start
+    // with distinct keys; otherwise the peer KM is echoed and DATA waits for
+    // runtime KMREQ confirmation. A shared handshake key is receive-only
+    // compatibility material, never a bidirectional DATA key.
+    [[nodiscard]] Error accept_key_material(std::span<const std::byte> request,
+        bool clone_for_bidirectional_sender,
+        bool peer_distinct_keys = false) noexcept;
     // Cheap preflight for the runtime's fresh-salt PBKDF2 work budget.
     [[nodiscard]] bool needs_receive_key_derivation(
         std::span<const std::byte> request) const noexcept;
 
-    // During initial bidirectional establishment, preserve the handshake key
-    // for legacy reverse reception, then announce fresh local transmit
-    // material. A duplicate initial response cannot confirm that new key.
+    // During initial bidirectional establishment, either install the peer's
+    // independent TX KM carried in an SRT_OPT_SECDIST KMRSP or (for legacy
+    // echoed responses) preserve the handshake key for reverse reception and
+    // announce fresh local transmit material.
     [[nodiscard]] Error acknowledge_key_material(
         std::span<const std::byte> response,
-        bool clone_for_bidirectional_receiver) noexcept;
+        bool clone_for_bidirectional_receiver,
+        bool peer_distinct_keys = false) noexcept;
 
     // Retract an initial receiver state error before any receive key was
     // installed, so an ignored forged setup packet leaves handshake state clean.
@@ -989,6 +993,8 @@ private:
         std::size_t key_length) noexcept;
     [[nodiscard]] Error prepare_bidirectional_sender(
         std::size_t key_length) noexcept;
+    [[nodiscard]] Error prepare_distinct_bidirectional_sender(
+        std::size_t key_length) noexcept;
     [[nodiscard]] Error generate_next_sender_key() noexcept;
     [[nodiscard]] Error build_sender_key_material(
         EncryptionKey keys) noexcept;
@@ -1145,6 +1151,7 @@ private:
     ReceivePositionBounds* last_ctr_route_accepted_ = nullptr;
     KeyMaterialBuffer pending_key_material_{};
     KeyMaterialBuffer key_material_response_{};
+    KeyMaterialBuffer handshake_key_material_response_ {};
     KeyMaterialHistory received_key_material_history_{};
     std::size_t received_key_material_history_size_ = 0;
     KeyMaterialHistory acknowledged_key_material_history_{};
@@ -1171,6 +1178,7 @@ private:
     std::uint64_t key_material_revision_ = 0;
     bool pending_acknowledged_ = false;
     bool directional_key_pending_ = false;
+    bool independent_handshake_key_ = false;
     bool shared_handshake_key_ = false;
     bool unacknowledged_sending_ = false;
 };

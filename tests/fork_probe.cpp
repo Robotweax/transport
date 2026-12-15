@@ -13,14 +13,25 @@
 
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include <csignal>
+#include <dirent.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <spawn.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+extern char** environ;
 
 namespace {
 
@@ -201,10 +212,359 @@ using namespace std::chrono_literals;
     return connected && accepted != SRT_INVALID_SOCK;
 }
 
+[[nodiscard]] bool set_cloexec(int fd) noexcept
+{
+    const int flags = ::fcntl(fd, F_GETFD, 0);
+    return flags >= 0 && ::fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0;
+}
+
+[[nodiscard]] bool fd_is_inet_dgram_socket(int fd) noexcept
+{
+    int type = 0;
+    socklen_t length = sizeof(type);
+    if (::getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) != 0
+        || type != SOCK_DGRAM) {
+        return false;
+    }
+    sockaddr_storage address {};
+    socklen_t address_size = sizeof(address);
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &address_size)
+        != 0) {
+        return true;
+    }
+    return address.ss_family == AF_INET || address.ss_family == AF_INET6;
+}
+
+[[nodiscard]] std::string capture_baseline_open_fds()
+{
+    std::string list;
+    for (int fd = 3; fd < 4096; ++fd) {
+        if (::fcntl(fd, F_GETFD, 0) >= 0) {
+            if (!list.empty()) {
+                list.push_back(',');
+            }
+            list += std::to_string(fd);
+        }
+    }
+    return list;
+}
+
+[[nodiscard]] bool fd_in_csv(int fd, const char* csv) noexcept
+{
+    if (csv == nullptr || *csv == '\0') {
+        return false;
+    }
+    const char* cursor = csv;
+    while (*cursor != '\0') {
+        char* end = nullptr;
+        const long parsed = std::strtol(cursor, &end, 10);
+        if (end == cursor) {
+            break;
+        }
+        if (parsed == fd) {
+            return true;
+        }
+        if (*end == ',') {
+            cursor = end + 1;
+        } else {
+            break;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] int inspect_exec_descriptors(int sentinel_fd, int ready_write_fd,
+    int release_read_fd, const char* baseline_fds)
+{
+    // Confirm the intentional non-CLOEXEC sentinel survived exec so an empty
+    // descriptor scan cannot masquerade as a pass.
+    if (sentinel_fd < 3 || ::fcntl(sentinel_fd, F_GETFD, 0) < 0) {
+        return 71;
+    }
+
+    auto check_fd = [&](int fd) -> bool {
+        if (fd <= 2 || fd == sentinel_fd || fd == ready_write_fd
+            || fd == release_read_fd || fd_in_csv(fd, baseline_fds)) {
+            return true;
+        }
+        if (!fd_is_inet_dgram_socket(fd)) {
+            return true;
+        }
+        std::fprintf(
+            stderr, "exec child observed inherited inet dgram fd=%d\n", fd);
+        return false;
+    };
+
+#if defined(__APPLE__)
+    constexpr const char* fd_dir_path = "/dev/fd";
+#else
+    constexpr const char* fd_dir_path = "/proc/self/fd";
+#endif
+    bool scanned_directory = false;
+    if (DIR* directory = ::opendir(fd_dir_path); directory != nullptr) {
+        const int dir_fd = ::dirfd(directory);
+        for (;;) {
+            dirent* entry = ::readdir(directory);
+            if (entry == nullptr) {
+                break;
+            }
+            if (entry->d_name[0] == '.') {
+                continue;
+            }
+            char* end = nullptr;
+            const long parsed = std::strtol(entry->d_name, &end, 10);
+            if (end == nullptr || *end != '\0' || parsed < 0
+                || parsed > 1'048'576) {
+                continue;
+            }
+            const int fd = static_cast<int>(parsed);
+            if (fd == dir_fd) {
+                continue;
+            }
+            scanned_directory = true;
+            if (!check_fd(fd)) {
+                (void)::closedir(directory);
+                return 72;
+            }
+        }
+        (void)::closedir(directory);
+    }
+    if (!scanned_directory) {
+        for (int fd = 3; fd < 4096; ++fd) {
+            if (::fcntl(fd, F_GETFD, 0) < 0) {
+                continue;
+            }
+            if (!check_fd(fd)) {
+                return 73;
+            }
+        }
+    }
+
+    if (ready_write_fd >= 0 && release_read_fd >= 0) {
+        const char ready = 'R';
+        if (::write(ready_write_fd, &ready, 1) != 1) {
+            return 74;
+        }
+        char done = '\0';
+        for (;;) {
+            const ssize_t read_result = ::read(release_read_fd, &done, 1);
+            if (read_result < 0 && errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+    }
+    return 0;
+}
+
+[[nodiscard]] bool verify_exec_descriptor_isolation(
+    const char* executable_path, const std::string& baseline_fds)
+{
+    int sentinel_pipe[2] {-1, -1};
+    if (::pipe(sentinel_pipe) != 0) {
+        return false;
+    }
+    if (!set_cloexec(sentinel_pipe[1])) {
+        (void)::close(sentinel_pipe[0]);
+        (void)::close(sentinel_pipe[1]);
+        return false;
+    }
+
+    char sentinel_arg[32];
+    std::snprintf(sentinel_arg, sizeof(sentinel_arg), "%d", sentinel_pipe[0]);
+    std::string baseline_arg = baseline_fds;
+
+    // 1. Immediate exec checks via both fork+execv and posix_spawn.
+    for (int mode = 0; mode < 2; ++mode) {
+        char flag[] = "--inspect-fds";
+        char none[] = "-1";
+        char* argv_exec[] = {
+            const_cast<char*>(executable_path),
+            flag,
+            sentinel_arg,
+            none,
+            none,
+            baseline_arg.data(),
+            nullptr,
+        };
+        pid_t child = -1;
+        if (mode == 0) {
+            child = ::fork();
+            if (child == 0) {
+                ::execv(executable_path, argv_exec);
+                _exit(79);
+            }
+        } else {
+            if (::posix_spawn(&child, executable_path, nullptr, nullptr,
+                    argv_exec, environ)
+                != 0) {
+                child = -1;
+            }
+        }
+        const int status = child < 0 ? 131 : wait_for_child(child, 5s);
+        if (status != 0) {
+            std::fprintf(
+                stderr, "exec scan mode=%d failed status=%d\n", mode, status);
+            (void)::close(sentinel_pipe[0]);
+            (void)::close(sentinel_pipe[1]);
+            return false;
+        }
+    }
+
+    // 2. Exclusive port rebind while an exec'd child remains alive.
+    for (int mode = 0; mode < 2; ++mode) {
+        const SRTSOCKET listener = srt_create_socket();
+        if (listener == SRT_INVALID_SOCK || !try_activate_listener(listener)) {
+            if (listener != SRT_INVALID_SOCK) {
+                (void)srt_close(listener);
+            }
+            (void)::close(sentinel_pipe[0]);
+            (void)::close(sentinel_pipe[1]);
+            return false;
+        }
+        sockaddr_in bound {};
+        int bound_size = sizeof(bound);
+        if (srt_getsockname(
+                listener, reinterpret_cast<sockaddr*>(&bound), &bound_size)
+                != 0
+            || ntohs(bound.sin_port) == 0) {
+            (void)srt_close(listener);
+            (void)::close(sentinel_pipe[0]);
+            (void)::close(sentinel_pipe[1]);
+            return false;
+        }
+
+        // Confirm an exclusive bind fails while the parent owns the port.
+        const int busy_probe = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (busy_probe < 0
+            || ::bind(busy_probe, reinterpret_cast<const sockaddr*>(&bound),
+                   static_cast<socklen_t>(bound_size))
+                == 0) {
+            if (busy_probe >= 0) {
+                (void)::close(busy_probe);
+            }
+            (void)srt_close(listener);
+            (void)::close(sentinel_pipe[0]);
+            (void)::close(sentinel_pipe[1]);
+            return false;
+        }
+        (void)::close(busy_probe);
+
+        int ready_pipe[2] {-1, -1};
+        int release_pipe[2] {-1, -1};
+        if (::pipe(ready_pipe) != 0 || ::pipe(release_pipe) != 0
+            || !set_cloexec(ready_pipe[0]) || !set_cloexec(release_pipe[1])) {
+            for (int fd : {ready_pipe[0], ready_pipe[1], release_pipe[0],
+                     release_pipe[1]}) {
+                if (fd >= 0) {
+                    (void)::close(fd);
+                }
+            }
+            (void)srt_close(listener);
+            (void)::close(sentinel_pipe[0]);
+            (void)::close(sentinel_pipe[1]);
+            return false;
+        }
+
+        char ready_arg[32];
+        char release_arg[32];
+        std::snprintf(ready_arg, sizeof(ready_arg), "%d", ready_pipe[1]);
+        std::snprintf(release_arg, sizeof(release_arg), "%d", release_pipe[0]);
+        char flag[] = "--inspect-fds";
+        char* argv_exec[] = {
+            const_cast<char*>(executable_path),
+            flag,
+            sentinel_arg,
+            ready_arg,
+            release_arg,
+            baseline_arg.data(),
+            nullptr,
+        };
+        pid_t child = -1;
+        if (mode == 0) {
+            child = ::fork();
+            if (child == 0) {
+                ::execv(executable_path, argv_exec);
+                _exit(79);
+            }
+        } else {
+            if (::posix_spawn(&child, executable_path, nullptr, nullptr,
+                    argv_exec, environ)
+                != 0) {
+                child = -1;
+            }
+        }
+        (void)::close(ready_pipe[1]);
+        (void)::close(release_pipe[0]);
+
+        char marker = '\0';
+        bool child_ready = false;
+        if (child > 0) {
+            for (;;) {
+                const ssize_t n = ::read(ready_pipe[0], &marker, 1);
+                if (n < 0 && errno == EINTR) {
+                    continue;
+                }
+                child_ready = (n == 1 && marker == 'R');
+                break;
+            }
+        }
+        (void)::close(ready_pipe[0]);
+
+        // Close parent listener while the exec'd child is still alive, then
+        // verify the exact port is immediately free for exclusive rebind.
+        const bool closed = srt_close(listener) == 0;
+        bool rebound = false;
+        if (child_ready && closed) {
+            const auto rebind_deadline =
+                std::chrono::steady_clock::now() + 500ms;
+            for (;;) {
+                const int rebind_probe =
+                    ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+                if (rebind_probe >= 0) {
+                    rebound = ::bind(rebind_probe,
+                                  reinterpret_cast<const sockaddr*>(&bound),
+                                  static_cast<socklen_t>(bound_size))
+                        == 0;
+                    (void)::close(rebind_probe);
+                }
+                if (rebound
+                    || std::chrono::steady_clock::now() >= rebind_deadline) {
+                    break;
+                }
+                std::this_thread::sleep_for(1ms);
+            }
+        }
+
+        const char done = 'D';
+        (void)::write(release_pipe[1], &done, 1);
+        (void)::close(release_pipe[1]);
+        const int status = child > 0 ? wait_for_child(child, 5s) : 131;
+        if (!child_ready || !closed || !rebound || status != 0) {
+            std::fprintf(stderr,
+                "exec rebind mode=%d failed ready=%d closed=%d rebound=%d "
+                "status=%d\n",
+                mode, int(child_ready), int(closed), int(rebound), status);
+            (void)::close(sentinel_pipe[0]);
+            (void)::close(sentinel_pipe[1]);
+            return false;
+        }
+    }
+
+    (void)::close(sentinel_pipe[0]);
+    (void)::close(sentinel_pipe[1]);
+    return true;
+}
+
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc >= 6 && std::strcmp(argv[1], "--inspect-fds") == 0) {
+        return inspect_exec_descriptors(std::atoi(argv[2]), std::atoi(argv[3]),
+            std::atoi(argv[4]), argv[5]);
+    }
+    const std::string baseline_fds = capture_baseline_open_fds();
     const pid_t fresh_child = fork();
     if (fresh_child < 0) {
         std::fprintf(stderr, "fork before runtime initialization failed\n");
@@ -336,6 +696,11 @@ int main()
         std::fprintf(
             stderr, "parent listener stopped receiving after child exit\n");
         return 18;
+    }
+    if (!verify_exec_descriptor_isolation(argv[0], baseline_fds)) {
+        std::fprintf(stderr,
+            "exec child inherited a transport descriptor or retained port\n");
+        return 19;
     }
 
     const SRT_SOCKSTATUS parent_state = srt_getsockstate(socket);

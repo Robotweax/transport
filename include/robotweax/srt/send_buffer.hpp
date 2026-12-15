@@ -115,6 +115,21 @@ public:
     {
         return next_sequence_position_;
     }
+    [[nodiscard]] std::uint64_t first_sequence_position() const noexcept
+    {
+        return next_sequence_position_ - sequence_span_;
+    }
+    [[nodiscard]] std::uint64_t peer_acknowledged_position() const noexcept
+    {
+        return peer_acknowledged_position_;
+    }
+    void note_peer_acknowledged_position(std::uint64_t position) noexcept
+    {
+        if (position > peer_acknowledged_position_) {
+            peer_acknowledged_position_ = position;
+        }
+    }
+    [[nodiscard]] std::uint64_t next_new_packet_position() const noexcept;
     [[nodiscard]] std::size_t new_packet_flow_count() const noexcept;
     [[nodiscard]] bool has_ordinary_unsent() const noexcept
     {
@@ -273,6 +288,18 @@ public:
         std::size_t* newly_queued_bytes = nullptr,
         std::uint64_t now_microseconds = 0,
         std::uint64_t minimum_repeat_microseconds = 0) noexcept;
+    // Promotes any coalesced early repeat NAKs whose repeat guard has elapsed.
+    void promote_due_deferred_retransmissions(std::uint64_t now_microseconds,
+        std::uint64_t minimum_repeat_microseconds,
+        std::size_t* newly_queued_packets = nullptr,
+        std::size_t* newly_queued_bytes = nullptr) noexcept;
+    [[nodiscard]] std::optional<std::uint64_t>
+    next_deferred_retransmission_deadline(
+        std::uint64_t minimum_repeat_microseconds) const noexcept;
+    [[nodiscard]] std::size_t deferred_retransmission_count() const noexcept
+    {
+        return deferred_retransmission_count_;
+    }
     // Commit the repeat clock only after the retransmission reached the wire.
     void note_retransmission_sent(
         SequenceNumber sequence, std::uint64_t now_microseconds) noexcept;
@@ -366,6 +393,7 @@ private:
         bool group_recovery_gap : 1 = false;
         bool retransmission_queued : 1 = false;
         bool has_retransmission_send_time : 1 = false;
+        bool retransmission_deferred : 1 = false;
     };
     static_assert(std::is_trivially_copyable_v<Slot>);
     static_assert(sizeof(Slot) == 64U, "sender slot must fit one cache line");
@@ -407,6 +435,7 @@ private:
     // Fenwick counts change only on tombstone creation/removal, not DATA sends.
     [[nodiscard]] std::size_t dropped_prefix(std::size_t end) const noexcept;
     [[nodiscard]] std::size_t first_occupied_offset() const noexcept;
+    void retire_prefix_slots(std::size_t count, bool advance_peer_ack) noexcept;
     std::vector<std::uint32_t> dropped_counts_;
     detail::PayloadPool payloads_;
     std::vector<Slot> slots_;
@@ -415,6 +444,7 @@ private:
     detail::RangeDropQueue range_drop_request_queue_;
     SequenceNumber first_sequence_;
     std::uint64_t next_sequence_position_ = 0;
+    std::uint64_t peer_acknowledged_position_ = 0;
     std::optional<GroupOriginalSubmission> highest_submitted_;
     std::size_t capacity_ = 0;
     std::size_t maximum_payload_size_ = maximum_data_payload_size;
@@ -438,6 +468,8 @@ private:
     std::size_t retransmission_head_ = 0;
     std::size_t retransmission_size_ = 0;
     std::uint64_t retransmission_revision_ = 0;
+    std::size_t deferred_retransmission_count_ = 0;
+    std::uint64_t earliest_deferred_retransmission_send_microseconds_ = 0;
     std::size_t drop_request_head_ = 0;
     std::size_t drop_request_size_ = 0;
     std::size_t packets_in_flight_ = 0;

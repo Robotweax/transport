@@ -89,6 +89,11 @@ void close_socket(NativeSocket socket) noexcept { (void)closesocket(socket); }
     return ioctlsocket(socket, FIONBIO, &enabled) == 0;
 }
 
+[[nodiscard]] NativeSocket open_udp_socket(int native_family) noexcept
+{
+    return ::socket(native_family, SOCK_DGRAM, IPPROTO_UDP);
+}
+
 // Winsock reports an ICMP Port Unreachable drawn by an earlier sendto() as
 // WSAECONNRESET on the next recvfrom() of an unconnected UDP socket. One
 // vanished peer must not surface as a failure of the shared socket.
@@ -142,6 +147,37 @@ void close_socket(NativeSocket socket) noexcept { (void)::close(socket); }
 {
     const int flags = fcntl(socket, F_GETFL, 0);
     return flags >= 0 && fcntl(socket, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+[[nodiscard]] bool make_close_on_exec(NativeSocket socket) noexcept
+{
+    const int flags = ::fcntl(socket, F_GETFD, 0);
+    return flags >= 0 && ::fcntl(socket, F_SETFD, flags | FD_CLOEXEC) == 0;
+}
+
+[[nodiscard]] NativeSocket open_udp_socket(int native_family) noexcept
+{
+#if defined(SOCK_CLOEXEC)
+    NativeSocket socket =
+        ::socket(native_family, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
+    if (socket != invalid_socket) {
+        return socket;
+    }
+    if (errno != EINVAL && errno != EPROTONOSUPPORT) {
+        return invalid_socket;
+    }
+#endif
+    NativeSocket fallback = ::socket(native_family, SOCK_DGRAM, IPPROTO_UDP);
+    if (fallback == invalid_socket) {
+        return invalid_socket;
+    }
+    if (!make_close_on_exec(fallback)) {
+        const int error = errno;
+        close_socket(fallback);
+        errno = error;
+        return invalid_socket;
+    }
+    return fallback;
 }
 
 void suppress_connection_reset_reports(NativeSocket) noexcept { }
@@ -303,8 +339,7 @@ UdpSocket::UdpSocket(IpAddressFamily family) noexcept
     }
     const int native_family =
         family == IpAddressFamily::ipv4 ? AF_INET : AF_INET6;
-    const NativeSocket socket =
-        ::socket(native_family, SOCK_DGRAM, IPPROTO_UDP);
+    const NativeSocket socket = open_udp_socket(native_family);
     if (socket == invalid_socket) {
         open_system_error_ = last_socket_error();
         return;

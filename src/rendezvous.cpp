@@ -490,9 +490,11 @@ Error RendezvousHandshakeMachine::set_key_material_request(
     const auto crypt_flag =
         static_cast<std::uint32_t>(
             HandshakeExtensionFlag::crypt);
+    const auto distinct_keys_flag = static_cast<std::uint32_t>(
+        HandshakeExtensionFlag::distinct_encryption_keys);
     if (clearing) {
         configuration_.extension_parameters.flags &=
-            ~crypt_flag;
+            ~(crypt_flag | distinct_keys_flag);
     } else if (request.size != 0U) {
         configuration_.extension_parameters.flags |=
             crypt_flag;
@@ -503,14 +505,21 @@ Error RendezvousHandshakeMachine::set_key_material_request(
 Error RendezvousHandshakeMachine::set_key_material_response(
     const KeyMaterialBuffer& response) noexcept
 {
+    if (has_key_material_response_
+        && response.size == key_material_response_.size
+        && std::equal(response.view().begin(), response.view().end(),
+            key_material_response_.view().begin())) {
+        return Error::none;
+    }
     const bool active_state =
         state_ == RendezvousState::waving
         || state_ == RendezvousState::attention
         || state_ == RendezvousState::fine
         || state_ == RendezvousState::initiated;
-    if (!active_state
-        || response.size != 4U
-        || role_ == RendezvousRole::initiator) {
+    const bool valid_size = response.size == 4U
+        || (response.size >= key_material_header_size + srt_salt_size
+            && response.size <= maximum_key_material_size);
+    if (!active_state || !valid_size || role_ == RendezvousRole::initiator) {
         return Error::invalid_state;
     }
     key_material_response_ = response;

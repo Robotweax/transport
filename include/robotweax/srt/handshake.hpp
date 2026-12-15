@@ -260,6 +260,7 @@ public:
         // supplies SRTO_MINVERSION's public default (1.0.0).
         std::uint32_t minimum_peer_srt_version = 0;
         KeyMaterialBuffer key_material_request{};
+        KeyMaterialBuffer key_material_response {};
         StreamId stream_id{};
         CongestionController congestion_controller =
             CongestionController::live;

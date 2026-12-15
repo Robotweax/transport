@@ -31,11 +31,34 @@ std::uint64_t steady_now_ns() noexcept
 }
 
 #ifndef _WIN32
-bool prepare_pipe_end(int fd) noexcept
+bool open_nonblocking_cloexec_pipe(int (&fds)[2]) noexcept
 {
-    const int flags = ::fcntl(fd, F_GETFL);
-    return flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0
-        && ::fcntl(fd, F_SETFD, FD_CLOEXEC) == 0;
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)          \
+    || defined(__OpenBSD__)
+    if (::pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0) {
+        return true;
+    }
+    if (errno != ENOSYS) {
+        return false;
+    }
+#endif
+    if (::pipe(fds) != 0) {
+        return false;
+    }
+    for (int fd : fds) {
+        const int status_flags = ::fcntl(fd, F_GETFL, 0);
+        const int fd_flags = ::fcntl(fd, F_GETFD, 0);
+        if (status_flags < 0 || fd_flags < 0
+            || ::fcntl(fd, F_SETFL, status_flags | O_NONBLOCK) != 0
+            || ::fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) != 0) {
+            (void)::close(fds[0]);
+            (void)::close(fds[1]);
+            fds[0] = -1;
+            fds[1] = -1;
+            return false;
+        }
+    }
+    return true;
 }
 #endif
 
@@ -411,14 +434,11 @@ std::unique_ptr<GroupAdmissionWatch> GroupAdmissionWatch::open(
             std::unique_ptr<GroupAdmissionWatch>(new GroupAdmissionWatch);
 #ifndef _WIN32
         int fds[2] {-1, -1};
-        if (::pipe(fds) != 0) {
+        if (!open_nonblocking_cloexec_pipe(fds)) {
             return {};
         }
         watch->read_fd_ = fds[0];
         watch->write_fd_ = fds[1];
-        if (!prepare_pipe_end(fds[0]) || !prepare_pipe_end(fds[1])) {
-            return {};
-        }
         watch->ended_write_fd_.store(fds[1], std::memory_order_release);
 #endif
         if (monitor_expiry) {

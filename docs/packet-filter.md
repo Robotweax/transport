@@ -204,6 +204,10 @@ Single-sequence DROPREQs remain the wire contract. Each retirement timer admits
 at most 32 additional controls through the existing four-action and runtime
 send budgets. Continued TTL expiry does not postpone an already armed repeat.
 The receiver still limits every retirement to its observed physical DATA horizon.
+When all in-flight Sensor samples have expired and a positive window is
+exhausted, the sender can send one fresh sample per 10 ms retirement interval
+to advance that horizon. This does not retransmit expired samples, grant
+window credit, or override an explicitly closed window.
 
 Live/reliable DATA beyond the bounded receive window now exposes the missing
 prefix within that window to ordinary loss reporting. A sender that abandoned

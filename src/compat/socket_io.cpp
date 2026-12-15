@@ -18,6 +18,7 @@
 #  include <winsock2.h>
 #else
 #  include <arpa/inet.h>
+#include <fcntl.h>
 #  include <netinet/in.h>
 #include <sys/socket.h>
 #endif
@@ -629,9 +630,30 @@ private:
         (void)channel->socket.release_native();
         return fail(SRT_ESOCKFAIL, actual_df.system_error);
     }
+#if !defined(_WIN32)
+    const int native_fd = static_cast<int>(channel->socket.native_handle());
+    const int previous_fd_flags = ::fcntl(native_fd, F_GETFD, 0);
+    if (previous_fd_flags < 0) {
+        const int error = errno;
+        (void)channel->socket.release_native();
+        return fail(SRT_ESOCKFAIL, error);
+    }
+    const bool set_cloexec = (previous_fd_flags & FD_CLOEXEC) == 0;
+    if (set_cloexec
+        && ::fcntl(native_fd, F_SETFD, previous_fd_flags | FD_CLOEXEC) != 0) {
+        const int error = errno;
+        (void)channel->socket.release_native();
+        return fail(SRT_ESOCKFAIL, error);
+    }
+#endif
     if (binding_registry().register_acquired(
             socket, local.endpoint, effective_ipv6_only, channel, dont_fragment)
         == SRT_ERROR) {
+#if !defined(_WIN32)
+        if (set_cloexec) {
+            (void)::fcntl(native_fd, F_SETFD, previous_fd_flags);
+        }
+#endif
         (void)channel->socket.release_native();
         return SRT_ERROR;
     }

@@ -98,6 +98,7 @@ enum class HandshakeExtensionFlag : std::uint32_t {
     retransmit_flag = 0x0000'0020U,
     stream = 0x0000'0040U,
     packet_filter = 0x0000'0080U,
+    distinct_encryption_keys = 0x0000'0100U,
 };
 
 [[nodiscard]] constexpr std::uint32_t operator|(

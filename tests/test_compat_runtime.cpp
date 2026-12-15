@@ -2274,6 +2274,180 @@ TEST(compat_runtime_initializes_sender_window_from_peer_handshake)
         runtime.statistics(false, true).instantaneous.flow_window_packets, 2U);
 }
 
+TEST(compat_runtime_receive_edge_survives_local_drop_lite_ack_and_shrink)
+{
+    for (const SequenceNumber initial :
+        {SequenceNumber {10U}, SequenceNumber {SequenceNumber::mask}}) {
+        const auto channel = std::make_shared<DatagramChannel>();
+        CapturedDatagrams output;
+        channel->set_send_hook_for_testing(capture_datagram, &output);
+        const Ipv4Endpoint peer {
+            .address = {192, 0, 2, 33},
+            .port = 12'033,
+        };
+        SocketOptions options;
+        REQUIRE_EQ(
+            options.set(SocketOption::send_buffer_packets, 8), Error::none);
+        REQUIRE_EQ(options.set(SocketOption::receiver_latency_milliseconds, 40),
+            Error::none);
+        REQUIRE_EQ(options.set(SocketOption::peer_latency_milliseconds, 40),
+            Error::none);
+        REQUIRE_EQ(
+            options.set(SocketOption::sender_drop_delay_milliseconds, 10),
+            Error::none);
+        std::uint64_t now = 1'000;
+        ConnectionRuntime runtime {{
+            .channel = channel,
+            .peer = peer,
+            .peer_socket_id = 303,
+            .initial_sequence = initial,
+            .flow_window_packets = 8,
+            .peer_flow_window_packets = 2,
+            .options = options,
+            .negotiated_options =
+                {
+                    .send_tsbpd = true,
+                    .receive_tsbpd = true,
+                    .too_late_packet_drop = true,
+                    .sender_too_late_packet_drop = true,
+                    .periodic_nak = true,
+                    .retransmit_flag = true,
+                    .receive_delay_milliseconds = 40,
+                    .peer_receive_delay_milliseconds = 40,
+                },
+            .origin = ConnectionRuntime::Clock::now(),
+            .now_function = injected_now,
+            .now_context = &now,
+        }};
+        const auto poll_data = [&] {
+            std::vector<SequenceNumber> sequences;
+            for (int i = 0; i < 4; ++i) {
+                now += 1'000;
+                (void)runtime.poll();
+            }
+            for (const auto& datagram : take_datagrams(output)) {
+                const auto decoded = decode_packet(datagram);
+                REQUIRE(decoded);
+                if (decoded.packet.kind == PacketKind::data) {
+                    sequences.push_back(decoded.packet.data.sequence);
+                }
+            }
+            return sequences;
+        };
+        std::uint32_t ack_number = 0;
+        const auto deliver_ack = [&](AcknowledgementKind kind,
+                                     std::uint32_t advance,
+                                     std::uint32_t free) {
+            std::array<std::byte, 32> bytes {};
+            const Acknowledgement acknowledgement {
+                .kind = kind,
+                .acknowledgement_number =
+                    kind == AcknowledgementKind::full ? ++ack_number : 0U,
+                .next_sequence = initial.advanced(advance),
+                .available_receive_buffer_packets = free,
+            };
+            const auto encoded =
+                encode_acknowledgement_payload(acknowledgement, bytes);
+            REQUIRE(encoded);
+            runtime.process_packet(
+                {
+                    .kind = PacketKind::control,
+                    .control =
+                        {
+                            .type = ControlType::acknowledgement,
+                            .type_specific =
+                                acknowledgement.acknowledgement_number,
+                            .destination_socket_id = 303,
+                        },
+                    .payload = std::span {bytes}.first(encoded.bytes_written),
+                },
+                peer);
+            (void)take_datagrams(output);
+        };
+
+        const std::array<std::byte, 1> payload {std::byte {'f'}};
+        REQUIRE_EQ(runtime.queue_message(payload, 0, true, false, -1).status,
+            MessageIoStatus::success);
+        // Send packet 0 at t=2'000.
+        const auto first = poll_data();
+        REQUIRE_EQ(first.size(), 1U);
+        REQUIRE_EQ(first[0], initial);
+
+        // Advance time so packet 0 is older than packet 1, then send packet 1
+        // and queue packet 2 (blocked at edge=2).
+        now += 100'000;
+        REQUIRE_EQ(runtime.queue_message(payload, 0, true, false, -1).status,
+            MessageIoStatus::success);
+        REQUIRE_EQ(runtime.queue_message(payload, 0, true, false, -1).status,
+            MessageIoStatus::success);
+        const auto second = poll_data();
+        REQUIRE_EQ(second.size(), 1U);
+        REQUIRE_EQ(second[0], initial.advanced(1));
+
+        // Let packet 0 expire via sender TLPKTDROP (threshold ~ 1'050'000 us)
+        // while packet 1 stays in flight. Packet 2 MUST remain blocked!
+        now += 1'000'000;
+        const auto after_drop = poll_data();
+        REQUIRE(after_drop.empty());
+        REQUIRE_EQ(
+            runtime.statistics(false, true).instantaneous.packets_in_flight,
+            1U);
+
+        // A Lite ACK covering the locally dropped packet 0 (next = initial+1)
+        // advances peer ACK knowledge without extending the receive edge.
+        deliver_ack(AcknowledgementKind::lite, 1, 0);
+        REQUIRE_EQ(
+            runtime.statistics(false, true).instantaneous.flow_window_packets,
+            1U);
+        REQUIRE(poll_data().empty());
+
+        // An explicit zero Full ACK at initial+1 closes the window; a delayed
+        // stale Full ACK at initial+0 must NOT reopen it.
+        deliver_ack(AcknowledgementKind::full, 1, 0);
+        REQUIRE_EQ(
+            runtime.statistics(false, true).instantaneous.flow_window_packets,
+            0U);
+        deliver_ack(AcknowledgementKind::full, 0, 2);
+        REQUIRE_EQ(
+            runtime.statistics(false, true).instantaneous.flow_window_packets,
+            0U);
+        REQUIRE(poll_data().empty());
+
+        // Remaining in-flight packet 1 is still eligible for NAK repair at 0.
+        std::array<std::byte, 8> loss_bytes {};
+        const std::array<SequenceRange, 1> losses {{
+            {initial.advanced(1), initial.advanced(1)},
+        }};
+        const auto encoded_loss = encode_loss_ranges(losses, loss_bytes);
+        REQUIRE(encoded_loss);
+        runtime.process_packet(
+            {
+                .kind = PacketKind::control,
+                .control =
+                    {
+                        .type = ControlType::negative_acknowledgement,
+                        .destination_socket_id = 303,
+                    },
+                .payload =
+                    std::span {loss_bytes}.first(encoded_loss.bytes_written),
+            },
+            peer);
+        const auto repaired = poll_data();
+        REQUIRE_EQ(repaired.size(), 1U);
+        REQUIRE_EQ(repaired[0], initial.advanced(1));
+
+        // A fresh Full ACK at initial+1 with 2 slots moves edge to initial+3,
+        // finally admitting packet 2.
+        deliver_ack(AcknowledgementKind::full, 1, 2);
+        REQUIRE_EQ(
+            runtime.statistics(false, true).instantaneous.flow_window_packets,
+            2U);
+        const auto resumed = poll_data();
+        REQUIRE_EQ(resumed.size(), 1U);
+        REQUIRE_EQ(resumed[0], initial.advanced(2));
+    }
+}
+
 TEST(compat_runtime_control_profile_forces_order_and_infinite_ttl)
 {
     const auto channel = std::make_shared<DatagramChannel>();

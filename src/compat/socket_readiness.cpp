@@ -28,6 +28,7 @@
 #elif (defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__)       \
     || defined(__OpenBSD__) || defined(__DragonFly__))                         \
     && UINTPTR_MAX >= UINT64_MAX
+#include <fcntl.h>
 #include <sys/event.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -229,9 +230,28 @@ struct SocketReadiness::State {
 #elif defined(ROBOTWEAX_READINESS_KQUEUE)
     [[nodiscard]] bool open_queue() noexcept
     {
-        queue = ::kqueue();
+        bool needs_cloexec = true;
+#if defined(KQUEUE_CLOEXEC)
+        queue = ::kqueuex(KQUEUE_CLOEXEC);
+        if (queue >= 0) {
+            needs_cloexec = false;
+        } else if (errno != ENOSYS && errno != EINVAL) {
+            return false;
+        }
+#endif
+        if (queue < 0) {
+            queue = ::kqueue();
+        }
         if (queue < 0) {
             return false;
+        }
+        if (needs_cloexec) {
+            const int flags = ::fcntl(queue, F_GETFD, 0);
+            if (flags < 0 || ::fcntl(queue, F_SETFD, flags | FD_CLOEXEC) != 0) {
+                (void)::close(queue);
+                queue = -1;
+                return false;
+            }
         }
         struct kevent change;
         EV_SET(&change, wake_socket.native_handle(), EVFILT_READ, EV_ADD, 0, 0,

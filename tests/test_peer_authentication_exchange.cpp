@@ -12037,27 +12037,21 @@ TEST(ag1_commit_after_a_long_pending_phase_is_not_idle)
 }
 
 namespace {
-// Shapes the caller's DATA by message index (0 = position 1). Indices in
-// [lost_first, held_first) never arrive. DROPREQs are held until
-// release_drop_requests(). Indices in [held_first, last) are held back until
-// release_data(). The last index passes at once, so it reaches the receiver
-// beyond its window with the buffer empty; release_data() sends it again.
+// Lose a full receive window and hold DROPREQs. Let the terminal
+// probe pass once, then retain a copy for delivery after the gap closes.
 struct LifetimeTailHold {
     std::shared_ptr<compat::DatagramChannel> channel;
-    unsigned lost_first = 0, held_first = 0, last = 0;
+    unsigned lost_first = 0, last = 0;
     std::mutex mutex;
     std::optional<std::uint32_t> first_sequence;
-    std::vector<std::vector<std::byte>> held;
     std::vector<std::vector<std::byte>> held_drops;
     std::vector<std::byte> last_copy;
     IpEndpoint peer {};
     bool holding_drops = true;
     bool holding_data = true;
 
-    LifetimeTailHold(
-        SRTSOCKET socket, unsigned lost, unsigned hold, unsigned final_index)
+    LifetimeTailHold(SRTSOCKET socket, unsigned lost, unsigned final_index)
         : lost_first(lost)
-        , held_first(hold)
         , last(final_index)
     {
         const auto record = compat::SocketRegistry::instance().find(socket);
@@ -12085,13 +12079,8 @@ struct LifetimeTailHold {
             if (!test.first_sequence)
                 test.first_sequence = sequence;
             const auto index = (sequence - *test.first_sequence) & 0x7fff'ffffU;
-            if (index >= test.lost_first && index < test.held_first)
+            if (index >= test.lost_first && index < test.last)
                 return {.bytes_transferred = bytes.size()};
-            if (index >= test.held_first && index < test.last
-                && test.holding_data) {
-                test.held.emplace_back(bytes.begin(), bytes.end());
-                return {.bytes_transferred = bytes.size()};
-            }
             if (index == test.last && test.holding_data) {
                 if (!test.last_copy.empty())
                     return {.bytes_transferred = bytes.size()};
@@ -12119,16 +12108,10 @@ struct LifetimeTailHold {
         }
         return true;
     }
-    // Sends the held DATA, in order, then the last packet once more.
     bool release_data()
     {
         std::lock_guard lock(mutex);
         holding_data = false;
-        for (const auto& bytes : held) {
-            if (channel->socket.send_to(bytes, peer).bytes_transferred
-                != bytes.size())
-                return false;
-        }
         return !last_copy.empty()
             && channel->socket.send_to(last_copy, peer).bytes_transferred
             == last_copy.size();
@@ -12137,16 +12120,13 @@ struct LifetimeTailHold {
 
 void exercise_ag1_tail_beyond_window(bool discard_tail)
 {
-    // The receiver keeps 32 packets. The caller's packets 11 to 42 are lost
-    // and dropped by the caller as too late, and its DROPREQs are lost too,
-    // so the receiver's window still starts at 11. Packets 43 to 47 are held
-    // back and the last one, 48, passes: it authenticates but lies beyond
-    // the window and is not stored. The receiver must not start its end
-    // then: with nothing buffered that would end it at once, and 43 to 48,
-    // which arrive after the next DROPREQ, would be lost.
-    constexpr unsigned before = 10;
+    // Place the terminal packet exactly one position beyond the last
+    // advertised window. After total abandonment the caller can send only
+    // one probe. Its first copy must not end the empty receiver before
+    // the missing prefix is retired and the final position is resolved.
     constexpr unsigned window = 32;
     constexpr unsigned last = test_lifetime_positions - 1;
+    constexpr unsigned before = last - window;
     const KeyLifetimeSeam seam(KeyLifetimeMutant::none, test_lifetime_positions,
         test_lifetime_window, 1'000'000);
     LiveAg1Listener listener(0, 0, 1);
@@ -12163,7 +12143,7 @@ void exercise_ag1_tail_beyond_window(bool discard_tail)
     }
     REQUIRE(receiver);
     const auto initial_sequence = receiver->receive_floor_sequence();
-    LifetimeTailHold hold(member.caller, before, before + window, last);
+    LifetimeTailHold hold(member.caller, before, last);
     REQUIRE_EQ(lifetime_send(member.caller, before), before);
     auto delivered =
         lifetime_receive(listener, group, std::chrono::milliseconds(400));
