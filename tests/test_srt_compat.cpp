@@ -3128,6 +3128,77 @@ TEST(srt_compat_bind_acquire_rejects_unbound_and_connected_udp)
     REQUIRE_EQ(srt_cleanup(), 0);
 }
 
+#if !defined(_WIN32)
+TEST(srt_compat_bind_acquire_sets_cloexec_on_success_and_preserves_flags_on_failure)
+{
+    // 1. Validation failure (unbound UDP socket) must not alter caller FD flags.
+    const UDPSOCKET unbound = create_udp_socket();
+    REQUIRE(unbound >= 0);
+    const int unbound_flags_before = ::fcntl(unbound, F_GETFD, 0);
+    REQUIRE(unbound_flags_before >= 0);
+    REQUIRE_EQ(unbound_flags_before & FD_CLOEXEC, 0);
+
+    const SRTSOCKET rejected_unbound = srt_create_socket();
+    REQUIRE(rejected_unbound != SRT_INVALID_SOCK);
+    REQUIRE_EQ(srt_bind_acquire(rejected_unbound, unbound), SRT_ERROR);
+    REQUIRE_EQ(::fcntl(unbound, F_GETFD, 0), unbound_flags_before);
+    close_udp_socket(unbound);
+    REQUIRE_EQ(srt_close(rejected_unbound), 0);
+
+    // 2. Successful adoption must set FD_CLOEXEC before publication.
+    const UDPSOCKET adopted = create_udp_socket();
+    REQUIRE(adopted >= 0);
+    REQUIRE_EQ(::fcntl(adopted, F_GETFD, 0) & FD_CLOEXEC, 0);
+    sockaddr_in address {};
+    address.sin_family = AF_INET;
+    address.sin_port = 0;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (::bind(adopted, reinterpret_cast<const sockaddr*>(&address),
+            static_cast<NativeSocketLength>(sizeof(address)))
+        != 0) {
+        close_udp_socket(adopted);
+        REQUIRE_EQ(srt_cleanup(), 0);
+        return;
+    }
+
+    const SRTSOCKET owner = srt_create_socket();
+    REQUIRE(owner != SRT_INVALID_SOCK);
+    REQUIRE_EQ(srt_bind_acquire(owner, adopted), 0);
+    const int adopted_flags = ::fcntl(adopted, F_GETFD, 0);
+    REQUIRE(adopted_flags >= 0);
+    REQUIRE((adopted_flags & FD_CLOEXEC) != 0);
+
+    // 3. Registration failure (colliding port / already-bound endpoint) must
+    // preserve the caller's original FD_CLOEXEC flag on rollback.
+    sockaddr_in bound_addr {};
+    NativeSocketLength bound_size = static_cast<NativeSocketLength>(sizeof(bound_addr));
+    REQUIRE_EQ(::getsockname(adopted, reinterpret_cast<sockaddr*>(&bound_addr),
+                   &bound_size),
+        0);
+    const UDPSOCKET duplicate = create_udp_socket();
+    REQUIRE(duplicate >= 0);
+    const int dup_flags_before = ::fcntl(duplicate, F_GETFD, 0);
+    REQUIRE(dup_flags_before >= 0);
+    REQUIRE_EQ(dup_flags_before & FD_CLOEXEC, 0);
+    int reuse_enabled = 1;
+    if (::setsockopt(duplicate, SOL_SOCKET, SO_REUSEADDR, &reuse_enabled,
+            static_cast<NativeSocketLength>(sizeof(reuse_enabled)))
+            == 0
+        && ::bind(duplicate, reinterpret_cast<const sockaddr*>(&bound_addr),
+               bound_size)
+            == 0) {
+        const SRTSOCKET collider = srt_create_socket();
+        REQUIRE(collider != SRT_INVALID_SOCK);
+        REQUIRE_EQ(srt_bind_acquire(collider, duplicate), SRT_ERROR);
+        REQUIRE_EQ(::fcntl(duplicate, F_GETFD, 0), dup_flags_before);
+        REQUIRE_EQ(srt_close(collider), 0);
+    }
+    close_udp_socket(duplicate);
+    REQUIRE_EQ(srt_close(owner), 0);
+    REQUIRE_EQ(srt_cleanup(), 0);
+}
+#endif
+
 TEST(srt_compat_shared_binding_routes_sequential_connections)
 {
     constexpr std::int32_t timeout_milliseconds = 2'000;

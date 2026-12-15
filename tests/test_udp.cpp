@@ -23,6 +23,7 @@
 #include <thread>
 #include <utility>
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -350,6 +351,24 @@ UdpIoResult receive_until_ready(UdpSocket& socket, std::span<std::byte> destinat
 }
 
 } // namespace
+
+#if !defined(_WIN32)
+TEST(udp_internal_sockets_set_close_on_exec)
+{
+    for (const IpAddressFamily family :
+        {IpAddressFamily::ipv4, IpAddressFamily::ipv6}) {
+        if (family == IpAddressFamily::ipv6 && !ipv6_loopback_available()) {
+            continue;
+        }
+        UdpSocket socket {family};
+        REQUIRE(socket.valid());
+        const int flags =
+            ::fcntl(static_cast<int>(socket.native_handle()), F_GETFD, 0);
+        REQUIRE(flags >= 0);
+        REQUIRE((flags & FD_CLOEXEC) != 0);
+    }
+}
+#endif
 
 TEST(udp_readiness_wait_is_bounded_and_validated)
 {
