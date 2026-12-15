@@ -4591,22 +4591,31 @@ TEST(
     struct AckCapture {
         std::mutex mutex;
         std::vector<std::pair<std::uint32_t, std::uint32_t>> full_acks;
+        std::vector<std::pair<std::uint32_t, std::vector<std::byte>>> naks;
     } ack_capture;
     const auto capture_datagram =
         +[](std::span<const std::byte> bytes, IpEndpoint,
              void* opaque) noexcept -> robotweax::srt::UdpIoResult {
         auto* cap = static_cast<AckCapture*>(opaque);
         const auto parsed = robotweax::srt::decode_packet(bytes);
-        if (parsed && parsed.packet.kind == PacketKind::control
-            && parsed.packet.control.type == ControlType::acknowledgement) {
-            const auto decoded =
-                robotweax::srt::decode_acknowledgement(parsed.packet);
-            if (decoded
-                && decoded.acknowledgement.kind == AcknowledgementKind::full) {
+        if (parsed && parsed.packet.kind == PacketKind::control) {
+            if (parsed.packet.control.type == ControlType::acknowledgement) {
+                const auto decoded =
+                    robotweax::srt::decode_acknowledgement(parsed.packet);
+                if (decoded
+                    && decoded.acknowledgement.kind
+                        == AcknowledgementKind::full) {
+                    std::lock_guard lock(cap->mutex);
+                    cap->full_acks.emplace_back(
+                        parsed.packet.control.destination_socket_id,
+                        decoded.acknowledgement.next_sequence.value());
+                }
+            } else if (parsed.packet.control.type
+                == ControlType::negative_acknowledgement) {
                 std::lock_guard lock(cap->mutex);
-                cap->full_acks.emplace_back(
+                cap->naks.emplace_back(
                     parsed.packet.control.destination_socket_id,
-                    decoded.acknowledgement.next_sequence.value());
+                    std::vector<std::byte>(bytes.begin(), bytes.end()));
             }
         }
         return {.bytes_transferred = bytes.size()};
@@ -4624,6 +4633,7 @@ TEST(
         REQUIRE_EQ(opts.set(SocketOption::tsbpd_mode, 1), Error::none);
         REQUIRE_EQ(
             opts.set(SocketOption::too_late_packet_drop, 1), Error::none);
+        REQUIRE_EQ(opts.set(SocketOption::periodic_nak, 1), Error::none);
         const IpEndpoint peer = IpEndpoint::loopback(9'201);
         auto rt = std::make_shared<ConnectionRuntime>(
             ConnectionRuntime::Configuration {
@@ -4640,8 +4650,10 @@ TEST(
                     {
                         .receive_tsbpd = true,
                         .too_late_packet_drop = true,
+                        .periodic_nak = true,
                         .receive_delay_milliseconds = 0U,
                         .peer_receive_delay_milliseconds = 0U,
+                        .local_periodic_nak = true,
                     },
                 .origin = ConnectionRuntime::Clock::now(),
                 .handshake_arrival_microseconds = 0U,
@@ -4811,18 +4823,177 @@ TEST(
     }
     REQUIRE_EQ(query_status().zero_loss_failover_covered, 0U);
 
-    // Positive control: once sender probe itself drops [110, 115) and delivers
-    // DROPREQ [110, 114] to P_rx, P_rx releases the local-drop ACK hold and
-    // advertises 116. Feeding 116 to sender probe credits ONLY [15, 16)
-    // (packet 115) — NEVER [10, 15).
+    // Lost-DROPREQ recovery path:
+    // 1. Sender probe expires [110, 115), generating its initial DROPREQ
+    //    [110, 114], which is lost on the wire (withheld from P_rx).
+    // 2. P_rx (receive floor 116, periodic NAKs enabled) holds ACK at 110 and
+    //    emits bounded, rate-limited confirmation-solicitation NAKs for
+    //    [110, 114] rather than stalling indefinitely.
+    // 3. Delivering one retry NAK to sender probe prompts probe's stale-NAK
+    //    handler to emit a repeated ACP1-authenticated DROPREQ [110, 114].
+    // 4. Delivering that recovered DROPREQ releases P_rx's ACK to 116 (only
+    //    packet 115 receives clean credit; zero_loss_failover_covered stays 0).
+    // 5. A duplicate DROPREQ [110, 114] is handled idempotently and retries
+    //    stop completely after confirmation.
+    struct SenderCapture {
+        std::mutex mutex;
+        std::vector<std::vector<std::byte>> datagrams;
+    } sender_capture;
+    const auto capture_sender_datagram =
+        +[](std::span<const std::byte> bytes, IpEndpoint,
+             void* opaque) noexcept -> robotweax::srt::UdpIoResult {
+        auto* cap = static_cast<SenderCapture*>(opaque);
+        std::lock_guard lock(cap->mutex);
+        cap->datagrams.emplace_back(bytes.begin(), bytes.end());
+        return {.bytes_transferred = bytes.size()};
+    };
+    sender.channel->set_send_hook_for_testing(
+        capture_sender_datagram, &sender_capture);
+
     M2Gate1RuntimeTestAccess::submit_group_data(
         *probe.runtime, SequenceNumber {115U});
     M2Gate1RuntimeTestAccess::expire_submitted_prefix(
-        *probe.runtime, 2'000U, 500U);
-    p_rx->process_packet(drop_pkt, IpEndpoint::loopback(9'201));
+        *probe.runtime, 2'000U, 500U); // initial DROPREQ [110, 114] withheld
+
+    {
+        std::lock_guard lock(ack_capture.mutex);
+        ack_capture.full_acks.clear();
+        ack_capture.naks.clear();
+    }
+    REQUIRE_EQ(p_rx->receive_floor_sequence(), SequenceNumber {116U});
+
+    // Advance rx_clock in 100 steps of 10 ms (1 second total) and poll P_rx.
+    for (int step = 0; step < 100; ++step) {
+        rx_clock.fetch_add(10'000U, std::memory_order_acq_rel);
+        (void)p_rx->poll();
+    }
+    REQUIRE_EQ(p_rx->receive_floor_sequence(), SequenceNumber {116U});
+    REQUIRE_EQ(M2Gate1RuntimeTestAccess::receive_ack_sequence(*p_rx),
+        SequenceNumber {110U});
+
+    std::vector<std::vector<std::byte>> p_rx_retry_naks;
+    {
+        std::lock_guard lock(ack_capture.mutex);
+        for (const auto& [dst_id, ack_seq] : ack_capture.full_acks) {
+            if (dst_id == 1802U) {
+                REQUIRE_EQ(ack_seq, 110U);
+            }
+        }
+        for (const auto& [dst_id, raw] : ack_capture.naks) {
+            if (dst_id == 1802U) {
+                p_rx_retry_naks.push_back(raw);
+            }
+        }
+    }
+    // Rate-limited and bounded: 2 retries in 1 second (+150 ms, +450 ms) under
+    // default startup RTT — never spamming every 10 ms poll.
+    REQUIRE(p_rx_retry_naks.size() >= 1U);
+    REQUIRE(p_rx_retry_naks.size() <= 4U);
+
+    // Verify each retry NAK requests exactly [110, 114] and feed the first
+    // retry NAK through probe's real ACP1 receive + stale-NAK path.
+    std::vector<std::byte> retry_nak_payload;
+    for (const auto& raw : p_rx_retry_naks) {
+        const auto parsed = robotweax::srt::decode_packet(raw);
+        REQUIRE(parsed);
+        REQUIRE_EQ(parsed.packet.kind, PacketKind::control);
+        REQUIRE_EQ(
+            parsed.packet.control.type, ControlType::negative_acknowledgement);
+        const auto range =
+            robotweax::srt::decode_loss_range(parsed.packet.payload);
+        REQUIRE(range);
+        REQUIRE_EQ(range.range.first, SequenceNumber {110U});
+        REQUIRE_EQ(range.range.last, SequenceNumber {114U});
+        REQUIRE_EQ(range.bytes_consumed, parsed.packet.payload.size());
+        if (retry_nak_payload.empty()) {
+            retry_nak_payload.assign(
+                parsed.packet.payload.begin(), parsed.packet.payload.end());
+        }
+    }
+
+    {
+        std::lock_guard lock(sender_capture.mutex);
+        sender_capture.datagrams.clear();
+    }
+    {
+        robotweax::srt::MutablePacketView bare_nak {};
+        bare_nak.kind = PacketKind::control;
+        bare_nak.control.type = ControlType::negative_acknowledgement;
+        bare_nak.control.timestamp = PacketTimestamp {300U};
+        bare_nak.control.destination_socket_id =
+            static_cast<std::uint32_t>(probe.socket);
+        bare_nak.payload = retry_nak_payload;
+        std::array<std::byte, 64> bare {};
+        const auto encoded_bare = robotweax::srt::encode_packet(bare_nak, bare);
+        REQUIRE(encoded_bare);
+        std::array<std::byte, 128> sealed {};
+        std::size_t sealed_size = 0;
+        REQUIRE_EQ(
+            probe.crypto.listener->session_authentication()->seal_control(
+                std::span {bare}.first(encoded_bare.bytes_written), sealed,
+                sealed_size),
+            Error::none);
+        const auto decoded = robotweax::srt::decode_packet(
+            std::span {sealed}.first(sealed_size));
+        REQUIRE(decoded);
+        probe.runtime->process_packet(
+            decoded.packet, IpEndpoint::loopback(9'000));
+    }
+
+    // Open the ACP1-authenticated repeated DROPREQ [110, 114] emitted by probe.
+    std::vector<std::byte> recovered_drop_payload;
+    {
+        std::lock_guard lock(sender_capture.mutex);
+        for (const auto& wire : sender_capture.datagrams) {
+            const auto parsed = robotweax::srt::decode_packet(wire);
+            if (!parsed || parsed.packet.kind != PacketKind::control) {
+                continue;
+            }
+            PacketView opened {};
+            if (!probe.crypto.listener->session_authentication()->open_control(
+                    parsed.packet, opened)) {
+                continue;
+            }
+            if (opened.kind == PacketKind::control
+                && opened.control.type == ControlType::drop_request) {
+                const auto dec = robotweax::srt::decode_drop_request(opened);
+                REQUIRE(dec);
+                REQUIRE_EQ(dec.request.sequences.first, SequenceNumber {110U});
+                REQUIRE_EQ(dec.request.sequences.last, SequenceNumber {114U});
+                recovered_drop_payload.assign(
+                    opened.payload.begin(), opened.payload.end());
+            }
+        }
+    }
+    REQUIRE(!recovered_drop_payload.empty());
+    sender.channel->set_send_hook_for_testing(accept_datagram, nullptr);
+
+    {
+        std::lock_guard lock(ack_capture.mutex);
+        ack_capture.full_acks.clear();
+        ack_capture.naks.clear();
+    }
+
+    PacketView recovered_drop_pkt {};
+    recovered_drop_pkt.kind = PacketKind::control;
+    recovered_drop_pkt.control.type = ControlType::drop_request;
+    recovered_drop_pkt.payload = recovered_drop_payload;
+    p_rx->process_packet(recovered_drop_pkt, IpEndpoint::loopback(9'201));
+
     const SequenceNumber p_rx_ack_after_dropreq =
         M2Gate1RuntimeTestAccess::receive_ack_sequence(*p_rx);
     REQUIRE_EQ(p_rx_ack_after_dropreq, SequenceNumber {116U});
+    {
+        std::lock_guard lock(ack_capture.mutex);
+        bool saw_116 = false;
+        for (const auto& [dst_id, ack_seq] : ack_capture.full_acks) {
+            if (dst_id == 1802U && ack_seq == 116U) {
+                saw_116 = true;
+            }
+        }
+        REQUIRE(saw_116);
+    }
+
     sender.ack(probe, p_rx_ack_after_dropreq.value());
     {
         const auto probe_tracking = probe.runtime->group_ack_tracking();
@@ -4830,6 +5001,48 @@ TEST(
             REQUIRE(!probe_tracking.clean_ack_ranges.contains(pos));
         }
         REQUIRE(probe_tracking.clean_ack_ranges.contains(15U));
+        REQUIRE(!probe_tracking.clean_ack_ranges.contains(16U));
+    }
+    REQUIRE_EQ(query_status().zero_loss_failover_covered, 0U);
+
+    // Deliver a duplicate confirmation (the withheld original DROPREQ arriving
+    // late) and verify idempotency and complete cessation of retry NAKs.
+    p_rx->process_packet(drop_pkt, IpEndpoint::loopback(9'201));
+    REQUIRE_EQ(M2Gate1RuntimeTestAccess::receive_ack_sequence(*p_rx),
+        SequenceNumber {116U});
+    {
+        std::lock_guard lock(ack_capture.mutex);
+        ack_capture.naks.clear();
+    }
+    for (int step = 0; step < 200; ++step) {
+        rx_clock.fetch_add(10'000U, std::memory_order_acq_rel);
+        (void)p_rx->poll();
+    }
+    {
+        std::lock_guard lock(ack_capture.mutex);
+        for (const auto& [dst_id, raw] : ack_capture.naks) {
+            (void)raw;
+            REQUIRE(dst_id != 1802U);
+        }
+    }
+    {
+        const auto probe_tracking = probe.runtime->group_ack_tracking();
+        for (std::uint64_t pos = 10U; pos < 15U; ++pos) {
+            REQUIRE(!probe_tracking.clean_ack_ranges.contains(pos));
+        }
+        REQUIRE(probe_tracking.clean_ack_ranges.contains(15U));
+        REQUIRE(!probe_tracking.clean_ack_ranges.contains(16U));
+    }
+    // Now that both active and probe genuinely delivered packet 115 past the
+    // abandoned [10, 15) prefix, recheck_backup retires 115 (confirmed = 16)
+    // while retaining the recorded 5-packet abandonment history.
+    recheck_backup(sender.record);
+    {
+        const auto st = query_status();
+        REQUIRE_EQ(st.replay_abandoned_position, 15U);
+        REQUIRE_EQ(st.replay_confirmed_position, 16U);
+        REQUIRE_EQ(st.replay_copies_discarded_packets, 5U);
+        REQUIRE_EQ(st.zero_loss_failover_covered, 1U);
     }
 
     REQUIRE_EQ(srt_close(a_rx_sock), 0);
@@ -4873,6 +5086,184 @@ TEST(
         std::lock_guard lock(s2.record->mutex);
         REQUIRE_EQ(s2.record->replay_confirmed_position, 10U);
         REQUIRE_EQ(s2.record->replay_first_sequence, std::optional {110U});
+    }
+
+    // Part C (Session-level retry cap, backoff, and multi-gap frontier advance):
+    // Verify confirmation-solicitation NAKs are strictly bounded (capped at 8
+    // attempts with monotonic exponential backoff), cannot be revived on an
+    // exhausted frontier by unrelated DROPREQs, and cleanly advance with a
+    // fresh budget when the leading unconfirmed frontier is confirmed.
+    {
+        ReliabilitySession::Configuration cfg {};
+        cfg.local_initial_sequence = SequenceNumber {1U};
+        cfg.peer_initial_sequence = SequenceNumber {100U};
+        cfg.send_capacity_packets = 64U;
+        cfg.receive_capacity_packets = 64U;
+        cfg.start_microseconds = 0U;
+
+        auto make_live_receiver = [&]() {
+            ReliabilitySession session {cfg};
+            session.enable_local_receive_drop_ack_hold();
+            robotweax::srt::NegotiatedLiveOptions opts {};
+            opts.receive_tsbpd = true;
+            opts.too_late_packet_drop = true;
+            opts.periodic_nak = true;
+            opts.local_periodic_nak = true;
+            opts.receive_delay_milliseconds = 0U;
+            opts.peer_receive_delay_milliseconds = 0U;
+            session.configure_live(opts, 0U, PacketTimestamp {0U}, {});
+            return session;
+        };
+
+        auto feed_data = [](ReliabilitySession& session, std::uint32_t seq,
+                             std::uint32_t ts_us, std::uint64_t now_us) {
+            const char text[] = "payload";
+            PacketView pkt {};
+            pkt.kind = PacketKind::data;
+            pkt.data.sequence = SequenceNumber {seq};
+            pkt.data.message_number = seq - 99U;
+            pkt.data.boundary = MessageBoundary::solo;
+            pkt.data.in_order = true;
+            pkt.data.timestamp = PacketTimestamp {ts_us};
+            pkt.payload = std::as_bytes(std::span {text, 7U});
+            REQUIRE(session.receive(pkt, now_us));
+        };
+
+        auto feed_dropreq = [](ReliabilitySession& session, std::uint32_t first,
+                                std::uint32_t last, std::uint64_t now_us) {
+            std::array<std::byte, 8> payload {};
+            const auto enc = robotweax::srt::encode_drop_request_payload(
+                {.message_number = 0U,
+                    .sequences = {.first = SequenceNumber {first},
+                        .last = SequenceNumber {last}}},
+                payload);
+            REQUIRE(enc);
+            PacketView pkt {};
+            pkt.kind = PacketKind::control;
+            pkt.control.type = ControlType::drop_request;
+            pkt.payload = std::span {payload}.first(enc.bytes_written);
+            REQUIRE(session.receive(pkt, now_us));
+        };
+
+        // C.1: Exhaust retry cap on an unconfirmed local drop [100, 102], then
+        // confirm unrelated later drop [106, 107] does not revive retries.
+        {
+            auto session = make_live_receiver();
+            feed_data(session, 103U, 1'000U, 10'000U);
+            REQUIRE(session.drop_too_late_receiver(20'000U));
+            REQUIRE_EQ(session.receive_acknowledgement_sequence(),
+                SequenceNumber {100U});
+            std::array<std::byte, 32> out {};
+            REQUIRE(session.pop_message_at(out, 20'000U));
+            feed_data(session, 104U, 1'100U, 20'000U);
+            REQUIRE(session.pop_message_at(out, 20'000U));
+            feed_data(session, 105U, 1'200U, 20'000U);
+            REQUIRE(session.pop_message_at(out, 20'000U));
+            feed_data(session, 108U, 1'300U, 20'000U);
+            REQUIRE(session.drop_too_late_receiver(20'000U));
+            REQUIRE_EQ(session.receive_acknowledgement_sequence(),
+                SequenceNumber {100U});
+
+            std::vector<std::uint64_t> retry_times;
+            std::uint64_t now = 20'000U;
+            for (int step = 0; step < 3'000; ++step) {
+                now += 10'000U;
+                const auto actions = session.poll_timers(now);
+                for (std::size_t i = 0; i < actions.size; ++i) {
+                    if (actions.values[i].kind
+                        == robotweax::srt::ReliabilityActionKind::loss_report) {
+                        const auto ranges =
+                            actions.loss_ranges(actions.values[i]);
+                        REQUIRE_EQ(ranges.size(), 2U);
+                        REQUIRE_EQ(ranges[0].first, SequenceNumber {100U});
+                        REQUIRE_EQ(ranges[0].last, SequenceNumber {102U});
+                        REQUIRE_EQ(ranges[1].first, SequenceNumber {106U});
+                        REQUIRE_EQ(ranges[1].last, SequenceNumber {107U});
+                        retry_times.push_back(now);
+                    }
+                }
+            }
+            REQUIRE_EQ(retry_times.size(), 8U);
+            for (std::size_t i = 2; i < retry_times.size(); ++i) {
+                const auto prev_gap = retry_times[i - 1U] - retry_times[i - 2U];
+                const auto curr_gap = retry_times[i] - retry_times[i - 1U];
+                REQUIRE(curr_gap >= prev_gap);
+            }
+            REQUIRE_EQ(session.receive_acknowledgement_sequence(),
+                SequenceNumber {100U});
+
+            // Confirming only the second gap [106, 107] leaves the exhausted
+            // leading frontier at 100 unchanged -> ACK stays 100, 0 new retries.
+            feed_dropreq(session, 106U, 107U, now);
+            REQUIRE_EQ(session.receive_acknowledgement_sequence(),
+                SequenceNumber {100U});
+            for (int step = 0; step < 200; ++step) {
+                now += 10'000U;
+                const auto actions = session.poll_timers(now);
+                for (std::size_t i = 0; i < actions.size; ++i) {
+                    REQUIRE(actions.values[i].kind
+                        != robotweax::srt::ReliabilityActionKind::loss_report);
+                }
+            }
+
+            // Confirming the leading gap [100, 102] releases ACK to 109.
+            feed_dropreq(session, 100U, 102U, now);
+            REQUIRE_EQ(session.receive_acknowledgement_sequence(),
+                SequenceNumber {109U});
+        }
+
+        // C.2: Confirming the leading gap [100, 102] while [106, 107] remains
+        // unconfirmed advances ACK to 106 and arms fresh retries for [106, 107]
+        // only; confirming [106, 107] releases ACK to 109 and stops retries.
+        {
+            auto session = make_live_receiver();
+            feed_data(session, 103U, 1'000U, 10'000U);
+            REQUIRE(session.drop_too_late_receiver(20'000U));
+            std::array<std::byte, 32> out {};
+            REQUIRE(session.pop_message_at(out, 20'000U));
+            feed_data(session, 104U, 1'100U, 20'000U);
+            REQUIRE(session.pop_message_at(out, 20'000U));
+            feed_data(session, 105U, 1'200U, 20'000U);
+            REQUIRE(session.pop_message_at(out, 20'000U));
+            feed_data(session, 108U, 1'300U, 20'000U);
+            REQUIRE(session.drop_too_late_receiver(20'000U));
+
+            feed_dropreq(session, 100U, 102U, 20'000U);
+            REQUIRE_EQ(session.receive_acknowledgement_sequence(),
+                SequenceNumber {106U});
+
+            std::size_t second_gap_retries = 0U;
+            std::uint64_t now = 20'000U;
+            for (int step = 0; step < 50; ++step) {
+                now += 10'000U;
+                const auto actions = session.poll_timers(now);
+                for (std::size_t i = 0; i < actions.size; ++i) {
+                    if (actions.values[i].kind
+                        == robotweax::srt::ReliabilityActionKind::loss_report) {
+                        const auto ranges =
+                            actions.loss_ranges(actions.values[i]);
+                        REQUIRE_EQ(ranges.size(), 1U);
+                        REQUIRE_EQ(ranges[0].first, SequenceNumber {106U});
+                        REQUIRE_EQ(ranges[0].last, SequenceNumber {107U});
+                        ++second_gap_retries;
+                    }
+                }
+            }
+            REQUIRE(second_gap_retries >= 1U);
+            REQUIRE(second_gap_retries <= 3U);
+
+            feed_dropreq(session, 106U, 107U, now);
+            REQUIRE_EQ(session.receive_acknowledgement_sequence(),
+                SequenceNumber {109U});
+            for (int step = 0; step < 200; ++step) {
+                now += 10'000U;
+                const auto actions = session.poll_timers(now);
+                for (std::size_t i = 0; i < actions.size; ++i) {
+                    REQUIRE(actions.values[i].kind
+                        != robotweax::srt::ReliabilityActionKind::loss_report);
+                }
+            }
+        }
     }
 }
 

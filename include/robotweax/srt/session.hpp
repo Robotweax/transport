@@ -896,7 +896,8 @@ public:
     {
         return send_buffer_.size() == 0U && receive_buffer_.occupied() == 0U
             && pending_peer_drops_.empty() && receive_loss_list_.empty()
-            && filter_loss_list_.empty();
+            && filter_loss_list_.empty()
+            && !next_local_drop_confirm_retry_microseconds_.has_value();
     }
     [[nodiscard]] std::uint64_t next_control_deadline(
         std::uint64_t now) const noexcept
@@ -906,6 +907,10 @@ public:
         }
         auto deadline =
             timer_scheduler_.next_deadline(now, should_retry_window_reopen());
+        if (next_local_drop_confirm_retry_microseconds_.has_value()) {
+            deadline = std::min(
+                deadline, *next_local_drop_confirm_retry_microseconds_);
+        }
         if (const auto deferred =
                 send_buffer_.next_deferred_retransmission_deadline(
                     sender_retransmission_repeat_guard_microseconds());
@@ -1282,9 +1287,18 @@ private:
         std::uint64_t arrival_microseconds, bool advance_epoch = true) noexcept;
     void sync_receive_floor_position() noexcept;
     [[nodiscard]] std::uint64_t current_receive_floor_position() const noexcept;
-    void record_local_receive_drop(
-        std::uint64_t start_position, std::uint64_t end_position) noexcept;
-    void confirm_peer_receive_drop(SequenceRange range) noexcept;
+    void record_local_receive_drop(std::uint64_t start_position,
+        std::uint64_t end_position, std::uint64_t now_microseconds) noexcept;
+    void confirm_peer_receive_drop(
+        SequenceRange range, std::uint64_t now_microseconds) noexcept;
+    void sync_local_drop_confirm_retry(std::uint64_t now_microseconds) noexcept;
+    void append_local_drop_confirmation_request(
+        ReliabilityActions& actions, std::uint64_t now_microseconds) noexcept;
+
+    static constexpr std::size_t local_drop_confirm_max_ranges_per_report = 16U;
+    static constexpr std::uint8_t local_drop_confirm_max_retries = 8U;
+    static constexpr std::uint64_t
+        local_drop_confirm_max_interval_microseconds = 1'000'000U;
 
     SendBuffer send_buffer_;
     SequenceNumber initial_send_sequence_;
@@ -1296,6 +1310,9 @@ private:
     std::uint64_t local_receive_drop_overflow_pos_ = 0;
     CoalescedPositionIntervals local_unconfirmed_receive_drops_ {};
     CoalescedPositionIntervals peer_confirmed_receive_drops_ {};
+    std::optional<std::uint64_t> next_local_drop_confirm_retry_microseconds_;
+    std::uint64_t local_drop_confirm_hold_position_ = 0;
+    std::uint8_t local_drop_confirm_retry_attempts_ = 0;
     // ACK floor for pending drop requests, including local epoch adjustments.
     SequenceNumber peer_acknowledged_sequence_;
     std::uint64_t validated_peer_ack_position_ = 0;
