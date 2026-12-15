@@ -53,6 +53,18 @@ struct ReferenceIntervalSet {
         }
     }
 
+    void erase(std::uint64_t start, std::uint64_t end) noexcept
+    {
+        if (start >= end || start >= domain_size) {
+            return;
+        }
+        const std::size_t hi =
+            static_cast<std::size_t>(std::min<std::uint64_t>(end, domain_size));
+        for (std::size_t p = static_cast<std::size_t>(start); p < hi; ++p) {
+            bits[p] = false;
+        }
+    }
+
     void clear() noexcept
     {
         bits.fill(false);
@@ -191,13 +203,25 @@ void fuzz_coalesced_intervals(std::span<const std::byte> input) noexcept
             ref_actual.prune_before(a);
             verify_matches_reference(actual, ref_actual);
         } else if (op == 6U) {
+            std::vector<CoalescedPositionIntervals::Interval> before(
+                actual.entries().begin(), actual.entries().end());
+            const bool ok = actual.erase(a, b);
+            verify_structural_invariants(actual);
+            if (ok) {
+                ref_actual.erase(a, b);
+                verify_matches_reference(actual, ref_actual);
+            } else {
+                const auto after = actual.entries();
+                if (after.size() != before.size()
+                    || !std::equal(
+                        before.begin(), before.end(), after.begin())) {
+                    std::abort();
+                }
+            }
+        } else {
             excluded.prune_before(a);
             ref_excluded.prune_before(a);
             verify_matches_reference(excluded, ref_excluded);
-        } else {
-            actual.clear();
-            ref_actual.clear();
-            verify_matches_reference(actual, ref_actual);
         }
     }
 }

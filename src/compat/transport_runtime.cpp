@@ -2497,6 +2497,10 @@ ConnectionRuntime::ConnectionRuntime(Configuration configuration)
         backup_member_id_ = configuration.group_member_id;
         backup_member_generation_ = configuration.group_member_generation;
         session_.enable_group_ack_tracking();
+        if (configuration.group != nullptr
+            && configuration.group->type == SRT_GTYPE_BACKUP) {
+            session_.enable_local_receive_drop_ack_hold();
+        }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         group_bound_caller_ = configuration.group_bound_caller;
         prepared_group_member_ = std::move(configuration.prepared_group_member);
@@ -3169,27 +3173,36 @@ RuntimeReceiveSnapshot ConnectionRuntime::receive_snapshot(
     SequenceNumber expected, bool retire_consumed_prefix,
     std::optional<SequenceNumber> skip_barrier) noexcept
 {
-    std::lock_guard lock(mutex_);
-    if (retire_consumed_prefix) {
-        (void)discard_received_before_locked(expected, skip_barrier);
+    bool wake_channel = false;
+    RuntimeReceiveSnapshot result {};
+    {
+        std::lock_guard lock(mutex_);
+        if (retire_consumed_prefix) {
+            (void)discard_received_before_locked(expected, skip_barrier);
+        }
+        const auto now = now_microseconds();
+        const auto prev_deadline = session_.next_control_deadline(now);
+        const bool serviced = service_receiver_tlpktdrop_locked(now);
+        wake_channel = session_.next_control_deadline(now) < prev_deadline;
+        const auto& buffer = session_.receive_buffer();
+        result = RuntimeReceiveSnapshot {
+            .floor_sequence = buffer.first_stored_sequence(),
+            .complete_expected = buffer.first_stored_sequence() == expected
+                && buffer.has_complete_message(),
+            .buffered = buffer.occupied() != 0U,
+            .terminal = broken_ || peer_closed_ || locally_closed_,
+        };
+        if (serviced && session_.message_ready_at(now)) {
+            result.readable_sequence = buffer.first_stored_sequence();
+        }
+        if (!result.readable_sequence.has_value() && !locally_closed_) {
+            result.next_delivery = session_.data_ready_at(now)
+                ? std::optional<Clock::time_point> {Clock::now()}
+                : next_receive_wakeup_locked(now);
+        }
     }
-    const auto now = now_microseconds();
-    const bool serviced = service_receiver_tlpktdrop_locked(now);
-    const auto& buffer = session_.receive_buffer();
-    RuntimeReceiveSnapshot result {
-        .floor_sequence = buffer.first_stored_sequence(),
-        .complete_expected = buffer.first_stored_sequence() == expected
-            && buffer.has_complete_message(),
-        .buffered = buffer.occupied() != 0U,
-        .terminal = broken_ || peer_closed_ || locally_closed_,
-    };
-    if (serviced && session_.message_ready_at(now)) {
-        result.readable_sequence = buffer.first_stored_sequence();
-    }
-    if (!result.readable_sequence.has_value() && !locally_closed_) {
-        result.next_delivery = session_.data_ready_at(now)
-            ? std::optional<Clock::time_point> {Clock::now()}
-            : next_receive_wakeup_locked(now);
+    if (wake_channel) {
+        notify_channel_receive_release();
     }
     return result;
 }
