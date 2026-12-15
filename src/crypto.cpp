@@ -2035,6 +2035,16 @@ Error CryptoSession::acknowledge_key_material(
         // now holds both generations.
         rotation_prepared_ = false;
     }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    // At C - 1 the old key cannot seal another packet. A paused DATA
+    // candidate may already be prepared, so switch before it can resume.
+    if (peer_auth_group_bound_ && rotation_prepared_
+        && packets_on_active_key_ + 1U >= refresh_overrun_limit()) {
+        activate_acknowledged_sender_key();
+        prepared_sequence_position_known_ = false;
+        prepared_packet_sent_ = false;
+    }
+#endif
     remember_key_material(acknowledged_key_material_history_,
         acknowledged_key_material_history_size_, response);
     if (clone_for_bidirectional_receiver
@@ -2434,11 +2444,7 @@ Error CryptoSession::note_idle_sequence_skip(
             return Error::none;
         }
         if (rotation_prepared_ && pending_acknowledged_) {
-            active_sender_key_ = other_key(active_sender_key_);
-            packets_on_active_key_ = 0;
-            rotation_prepared_ = false;
-            pending_acknowledged_ = false;
-            sender_state_ = CryptoState::secured;
+            activate_acknowledged_sender_key();
             // The fresh key has encrypted zero packets; clear the anchor so
             // further idle skips do not burn its sequence budget or rotate it
             // before DATA resumes on this path.
@@ -2450,6 +2456,15 @@ Error CryptoSession::note_idle_sequence_skip(
     prepared_sequence_position_ = next_sequence_position - 1U;
     prepared_packet_sent_ = true;
     return prepare_rotation();
+}
+
+void CryptoSession::activate_acknowledged_sender_key() noexcept
+{
+    active_sender_key_ = other_key(active_sender_key_);
+    packets_on_active_key_ = 0;
+    rotation_prepared_ = false;
+    pending_acknowledged_ = false;
+    sender_state_ = CryptoState::secured;
 }
 
 Error CryptoSession::note_sequences_consumed(std::uint64_t count) noexcept
@@ -2524,11 +2539,7 @@ Error CryptoSession::note_sequences_consumed(std::uint64_t count) noexcept
         // bounds the overrun and switches after acknowledgement.
         return Error::none;
     }
-    active_sender_key_ = other_key(active_sender_key_);
-    packets_on_active_key_ = 0;
-    rotation_prepared_ = false;
-    pending_acknowledged_ = false;
-    sender_state_ = CryptoState::secured;
+    activate_acknowledged_sender_key();
     return Error::none;
 }
 

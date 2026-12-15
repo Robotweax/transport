@@ -1152,6 +1152,7 @@ private:
     [[nodiscard]] std::uint64_t effective_refresh_rate() const noexcept;
     [[nodiscard]] std::uint64_t refresh_overrun_limit() const noexcept;
     [[nodiscard]] std::uint64_t effective_preannouncement() const noexcept;
+    void activate_acknowledged_sender_key() noexcept;
     [[nodiscard]] Error note_sequences_consumed(std::uint64_t count) noexcept;
 
     EncryptionKey active_sender_key_ = EncryptionKey::even;

@@ -3558,10 +3558,24 @@ TEST(
     // is reached without breaking the session, and resumes once KMRSP arrives.
     {
         auto [sender, receiver] = make_committed_pair();
+        const auto seal_and_send = [&](std::uint32_t position,
+                                       EncryptionKey expected) {
+            const std::array<std::byte, 16> plain {};
+            std::array<std::byte, 16> cipher {};
+            std::array<std::byte, 16> tag {};
+            DataHeader hdr {};
+            hdr.sequence = SequenceNumber {position};
+            hdr.encryption_key = sender->active_sender_key();
+            EncryptionKey used = EncryptionKey::none;
+            REQUIRE_EQ(
+                sender->seal(hdr, plain, cipher, tag, used), Error::none);
+            REQUIRE_EQ(used, expected);
+            REQUIRE_EQ(sender->note_data_packet_sent(), Error::none);
+        };
         for (std::uint32_t i = 0; i < 16U; ++i) {
             REQUIRE(sender->ready_to_send_data());
             REQUIRE_EQ(sender->prepare_data_packet(i), Error::none);
-            REQUIRE_EQ(sender->note_data_packet_sent(), Error::none);
+            seal_and_send(i, EncryptionKey::even);
         }
         // Rotation announced at packet 12 (16 - 4); no KMRSP delivered yet.
         // Normal post-ACK bounded overrun [R, 2R) stays open for sequential
@@ -3571,7 +3585,7 @@ TEST(
         for (std::uint32_t i = 16U; i < 31U; ++i) {
             REQUIRE(sender->ready_to_send_data());
             REQUIRE_EQ(sender->prepare_data_packet(i), Error::none);
-            REQUIRE_EQ(sender->note_data_packet_sent(), Error::none);
+            seal_and_send(i, EncryptionKey::even);
         }
         REQUIRE_EQ(sender->packets_on_active_key(), 31U);
         REQUIRE_EQ(sender->refresh_overrun_positions(), 15U);
@@ -3593,11 +3607,12 @@ TEST(
         REQUIRE(sender->pending_key_material().empty());
         REQUIRE(sender->ready_to_send_data());
         REQUIRE_EQ(sender->prepare_data_packet(31U), Error::none);
-        REQUIRE_EQ(sender->note_data_packet_sent(), Error::none);
+        seal_and_send(31U, EncryptionKey::odd);
         REQUIRE_EQ(sender->active_sender_key(), EncryptionKey::odd);
-        REQUIRE_EQ(sender->packets_on_active_key(), 0U);
+        REQUIRE_EQ(sender->packets_on_active_key(), 1U);
         REQUIRE_EQ(sender->prepare_data_packet(32U), Error::none);
-        REQUIRE_EQ(sender->note_data_packet_sent(), Error::none);
+        seal_and_send(32U, EncryptionKey::odd);
+        REQUIRE_EQ(sender->packets_on_active_key(), 2U);
     }
 
     // Part B: Post-commit sequence skip (skipped > 0) stays allowed within the
