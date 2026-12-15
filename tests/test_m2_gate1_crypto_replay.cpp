@@ -4994,17 +4994,6 @@ TEST(
         REQUIRE(saw_116);
     }
 
-    sender.ack(probe, p_rx_ack_after_dropreq.value());
-    {
-        const auto probe_tracking = probe.runtime->group_ack_tracking();
-        for (std::uint64_t pos = 10U; pos < 15U; ++pos) {
-            REQUIRE(!probe_tracking.clean_ack_ranges.contains(pos));
-        }
-        REQUIRE(probe_tracking.clean_ack_ranges.contains(15U));
-        REQUIRE(!probe_tracking.clean_ack_ranges.contains(16U));
-    }
-    REQUIRE_EQ(query_status().zero_loss_failover_covered, 0U);
-
     // Deliver a duplicate confirmation (the withheld original DROPREQ arriving
     // late) and verify idempotency and complete cessation of retry NAKs.
     p_rx->process_packet(drop_pkt, IpEndpoint::loopback(9'201));
@@ -5025,7 +5014,13 @@ TEST(
             REQUIRE(dst_id != 1802U);
         }
     }
+
+    // Feed P_rx's released ACK(116) to probe while holding send_mutex so an
+    // asynchronous backup recheck cannot retire and prune [15, 16) before we
+    // verify exact clean-delivery attribution (packet 115 only, never 110..114).
     {
+        std::lock_guard send_lock(sender.record->send_mutex);
+        sender.ack(probe, p_rx_ack_after_dropreq.value());
         const auto probe_tracking = probe.runtime->group_ack_tracking();
         for (std::uint64_t pos = 10U; pos < 15U; ++pos) {
             REQUIRE(!probe_tracking.clean_ack_ranges.contains(pos));
