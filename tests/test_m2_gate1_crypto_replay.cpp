@@ -4414,11 +4414,39 @@ TEST(
         deliver_data(a_rx, 115U, 1'115U);
 
         rx_clock.store(20'000U, std::memory_order_release);
+        // Exercise the post-pop readiness refresh with an edge observer.
+        const int eid = srt_epoll_create();
+        REQUIRE(eid >= 0);
+        const int watched = SRT_EPOLL_IN | SRT_EPOLL_ET;
+        REQUIRE_EQ(srt_epoll_add_usock(eid, rx_group, &watched), 0);
+        SRT_EPOLL_EVENT event {};
+        REQUIRE_EQ(srt_epoll_uwait(eid, &event, 1, 0), 1);
+        REQUIRE((event.events & SRT_EPOLL_IN) != 0);
+
         SRT_MSGCTRL ctrl115 = srt_msgctrl_default;
         REQUIRE_EQ(srt_recvmsg2(rx_group, recv_buf.data(),
                        static_cast<int>(recv_buf.size()), &ctrl115),
             7);
         REQUIRE_EQ(ctrl115.pktseq, 115);
+
+        const auto check_probe_gap = [&] {
+            REQUIRE_EQ(p_rx->receive_floor_sequence(), SequenceNumber {110U});
+            REQUIRE_EQ(M2Gate1RuntimeTestAccess::receive_ack_sequence(*p_rx),
+                SequenceNumber {110U});
+        };
+        check_probe_gap();
+        REQUIRE_EQ(srt_epoll_uwait(eid, &event, 1, 0), 0);
+        REQUIRE_EQ(srt_epoll_release(eid), 0);
+        check_probe_gap();
+
+        // Neither readiness query may retire the gap on the probe.
+        REQUIRE(!robotweax::srt::compat::group_receive_readiness(rx_record)
+                .message_ready);
+        check_probe_gap();
+        REQUIRE((robotweax::srt::compat::group_poll_readiness(rx_record).events
+                    & SRT_EPOLL_IN)
+            == 0);
+        check_probe_gap();
 
         // Now DATA 115 arrives on P_rx while [110, 115) was lost on P's wire.
         // Without the skip_barrier fix, discard_received_before(116) would have
