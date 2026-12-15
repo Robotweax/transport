@@ -46,6 +46,7 @@
 #include <windows.h>
 #include <psapi.h>
 #else
+#include <dlfcn.h>
 #include <netinet/in.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -159,18 +160,25 @@ std::size_t resident_bytes(bool peak)
     return 0U;
 }
 
-constexpr bool sanitizer_enabled() noexcept
+bool sanitizer_enabled() noexcept
 {
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
     return true;
-#elif defined(__has_feature)
+#else
+#if defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
     return true;
+#endif
+#endif
+#if !defined(_WIN32)
+    // Fuzz builds instrument robotweax_srt with PRIVATE -fsanitize=address
+    // while linking the sanitizer runtime PUBLICly into tests, so the test
+    // translation unit itself may not define __SANITIZE_ADDRESS__.
+    return dlsym(RTLD_DEFAULT, "__asan_init") != nullptr
+        || dlsym(RTLD_DEFAULT, "__tsan_init") != nullptr;
 #else
     return false;
 #endif
-#else
-    return false;
 #endif
 }
 

@@ -113,6 +113,8 @@ void publish_prepared_member(const PreparedGroupMember::Snapshot& snapshot,
     if (!publish) {
         return;
     }
+    GroupRegistry::instance().mark_opened(
+        snapshot.listener_group_socket, snapshot.group_generation);
     GroupRegistry::instance().update_member(snapshot.listener_group_socket,
         snapshot.group_generation, snapshot.member_socket,
         snapshot.member_generation, SRTS_CONNECTED, SRT_SUCCESS, false,

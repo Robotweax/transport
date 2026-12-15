@@ -75,6 +75,8 @@ public:
     ListenerAcceptQueue& operator=(const ListenerAcceptQueue&) = delete;
 
     [[nodiscard]] Reservation reserve() noexcept;
+    [[nodiscard]] Reservation unreserved() noexcept;
+    [[nodiscard]] bool is_closed() const noexcept;
     [[nodiscard]] ListenerAcceptPublishStatus publish(Reservation&& reservation,
         ListenerAcceptedConnection connection,
         std::atomic_size_t* observed_size = nullptr) noexcept;

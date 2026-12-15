@@ -80,11 +80,12 @@ private:
     ListenerAdmissionBudget crypto_budget_;
     ListenerAdmissionBudget group_overflow_budget_;
     ::robotweax::srt::compat::lks::ConditionVariable result_idle_;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     static constexpr std::size_t maximum_concurrent_peer_auth_setups = 64U;
+    static constexpr std::size_t maximum_unverified_peer_auth_setups = 48U;
     static constexpr std::size_t
         maximum_concurrent_peer_auth_setups_per_source = 2U;
     static constexpr std::chrono::seconds peer_auth_stale_eviction_age {1};
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     void set_front_unauthenticated_bytes_sent_for_testing(
         std::size_t bytes) noexcept;
 #endif

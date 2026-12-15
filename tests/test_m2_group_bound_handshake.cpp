@@ -3301,8 +3301,9 @@ TEST(m2_group_bound_l11_prepared_commit_rolls_back_phase2_on_phase3_failure)
             REQUIRE(!rec->peer_auth_peer_known);
             REQUIRE(!rec->receive_sequence_initialized);
             REQUIRE(!rec->accept_published);
-            REQUIRE_EQ(rec->members.size(), 1U);
-            REQUIRE(rec->members[0].deferred_pending);
+            REQUIRE(rec->members.empty());
+            REQUIRE_EQ(rec->pending_members.size(), 1U);
+            REQUIRE(rec->pending_members[0].deferred_pending);
         }
 
         GroupRegistry::instance().remove_member(
@@ -3310,5 +3311,440 @@ TEST(m2_group_bound_l11_prepared_commit_rolls_back_phase2_on_phase3_failure)
         GroupRegistry::instance().release_empty_mirror(
             mirror.group, mirror.generation);
         REQUIRE(GroupRegistry::instance().find(mirror.group) == nullptr);
+    }
+}
+
+TEST(m2_group_bound_rollback_preserves_application_held_mirror)
+{
+    SrtSessionGuard guard;
+    const auto kp_a = make_keypair(102);
+    const auto kp_b = make_keypair(103);
+    SocketCloser listener {srt_create_socket()};
+    REQUIRE(listener.handle != SRT_INVALID_SOCK);
+
+    auto join = [&](SRTSOCKET peer_group, const auto& kp,
+                    GroupRegistry::MirrorDescription& mirror, SRTSOCKET& sock,
+                    std::uint64_t& gen) {
+        GroupRegistry::MirrorExtensions ext {};
+        ext.peer_auth_group_bound = true;
+        ext.peer_auth_key_id = kp.key_id;
+        if (!GroupRegistry::instance().prepare_mirror(listener.handle,
+                peer_group, SRT_GTYPE_BROADCAST, 1'000U, mirror, 1U, ext))
+            return false;
+        sock = srt_create_socket();
+        sockaddr_storage peer_addr {};
+        auto& peer4 = reinterpret_cast<sockaddr_in&>(peer_addr);
+        peer4.sin_family = AF_INET;
+        peer4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        peer4.sin_port = htons(12345);
+        std::uint64_t group_gen = 0;
+        bool first = false;
+        return GroupRegistry::instance().add_member(mirror.group, sock,
+            peer_addr, 10U, -1, group_gen, gen, &first, {}, false, std::nullopt,
+            true);
+    };
+    auto commit = [&](const auto& kp,
+                      const GroupRegistry::MirrorDescription& mirror,
+                      SRTSOCKET sock, std::uint64_t gen) {
+        std::uint32_t floor = 0;
+        return GroupRegistry::instance().commit_group_bound_member(mirror.group,
+            mirror.generation, sock, gen, 1'000U,
+            std::span<const std::byte, 32> {kp.key_id},
+            std::span<const std::byte, 64> {kp.pub}, floor);
+    };
+
+    // Variants 0 and 1 (inverted Stage B Phase 2 P2-M1 reproducer):
+    // rollback of a re-joining member after the last member left an
+    // application-held mirror must NEVER clear opened, accept_published,
+    // key binding, or peer public key, destroy the group, or allow another
+    // pinned principal to hijack or re-publish it.
+    for (int variant = 0; variant < 2; ++variant) {
+        const SRTSOCKET peer_group =
+            static_cast<SRTSOCKET>(0x4000'0777 + variant);
+        GroupRegistry::MirrorDescription m1 {};
+        SRTSOCKET a1 = SRT_INVALID_SOCK;
+        std::uint64_t a1_gen = 0;
+        REQUIRE(join(peer_group, kp_a, m1, a1, a1_gen));
+        REQUIRE(commit(kp_a, m1, a1, a1_gen));
+        REQUIRE(GroupRegistry::instance().claim_group_accept_publication(
+            m1.group, m1.generation));
+        GroupRegistry::instance().mark_opened(m1.group, m1.generation);
+        const SRTSOCKET app_handle = m1.group;
+
+        // A's only link drops; the application-held mirror persists.
+        GroupRegistry::instance().remove_member(
+            m1.group, m1.generation, a1, a1_gen);
+        (void)srt_close(a1);
+        {
+            const auto rec = GroupRegistry::instance().find(app_handle);
+            REQUIRE(rec != nullptr);
+            std::lock_guard lock(rec->mutex);
+            REQUIRE(rec->opened);
+            REQUIRE(rec->accept_published);
+            REQUIRE(rec->peer_auth_key_id_bound);
+            REQUIRE(rec->peer_auth_peer_known);
+        }
+
+        // A reconnects, commits, then rolls back before finishing setup.
+        GroupRegistry::MirrorDescription m2 {};
+        SRTSOCKET a2 = SRT_INVALID_SOCK;
+        std::uint64_t a2_gen = 0;
+        REQUIRE(join(peer_group, kp_a, m2, a2, a2_gen));
+        REQUIRE_EQ(m2.group, app_handle);
+        REQUIRE(commit(kp_a, m2, a2, a2_gen));
+        GroupRegistry::instance().rollback_group_bound_member_commit(
+            m2.group, m2.generation, a2, a2_gen);
+        {
+            const auto rec = GroupRegistry::instance().find(app_handle);
+            REQUIRE(rec != nullptr);
+            std::lock_guard lock(rec->mutex);
+            REQUIRE(rec->opened);
+            REQUIRE(rec->accept_published);
+            REQUIRE(rec->peer_auth_key_id_bound);
+            REQUIRE(std::equal(rec->peer_auth_key_id.begin(),
+                rec->peer_auth_key_id.end(), kp_a.key_id.begin()));
+            REQUIRE(rec->peer_auth_peer_known);
+        }
+
+        if (variant == 0) {
+            GroupRegistry::instance().remove_member(
+                m2.group, m2.generation, a2, a2_gen);
+            GroupRegistry::instance().release_empty_mirror(
+                m2.group, m2.generation);
+            (void)srt_close(a2);
+            REQUIRE(GroupRegistry::instance().find(app_handle) != nullptr);
+            (void)srt_close(app_handle);
+        } else {
+            // A different pinned principal must be rejected before joining,
+            // cannot commit, and cannot re-claim accept publication.
+            GroupRegistry::MirrorDescription m3 {};
+            SRTSOCKET b1 = SRT_INVALID_SOCK;
+            std::uint64_t b1_gen = 0;
+            REQUIRE(!join(peer_group, kp_b, m3, b1, b1_gen));
+            GroupRegistry::instance().remove_member(
+                m2.group, m2.generation, a2, a2_gen);
+            GroupRegistry::instance().release_empty_mirror(
+                m2.group, m2.generation);
+            (void)srt_close(a2);
+            REQUIRE(GroupRegistry::instance().find(app_handle) != nullptr);
+            REQUIRE(!GroupRegistry::instance().claim_group_accept_publication(
+                m2.group, m2.generation));
+            REQUIRE(!join(peer_group, kp_b, m3, b1, b1_gen));
+            (void)srt_close(app_handle);
+        }
+    }
+
+    // Variant 2: deferred GROUP_BOUND mirror (no srt_accept publication,
+    // committed via mark_opened / ever_committed). Rollback of a subsequent
+    // re-joiner must preserve mirror binding and handle lifetime.
+    {
+        const SRTSOCKET peer_group = static_cast<SRTSOCKET>(0x4000'0779);
+        GroupRegistry::MirrorDescription m1 {};
+        SRTSOCKET a1 = SRT_INVALID_SOCK;
+        std::uint64_t a1_gen = 0;
+        REQUIRE(join(peer_group, kp_a, m1, a1, a1_gen));
+        REQUIRE(commit(kp_a, m1, a1, a1_gen));
+        GroupRegistry::instance().mark_opened(m1.group, m1.generation);
+        const SRTSOCKET app_handle = m1.group;
+        GroupRegistry::instance().remove_member(
+            m1.group, m1.generation, a1, a1_gen);
+        (void)srt_close(a1);
+
+        GroupRegistry::MirrorDescription m2 {};
+        SRTSOCKET a2 = SRT_INVALID_SOCK;
+        std::uint64_t a2_gen = 0;
+        REQUIRE(join(peer_group, kp_a, m2, a2, a2_gen));
+        REQUIRE_EQ(m2.group, app_handle);
+        REQUIRE(commit(kp_a, m2, a2, a2_gen));
+        GroupRegistry::instance().rollback_group_bound_member_commit(
+            m2.group, m2.generation, a2, a2_gen);
+        GroupRegistry::instance().remove_member(
+            m2.group, m2.generation, a2, a2_gen);
+        GroupRegistry::instance().release_empty_mirror(m2.group, m2.generation);
+        (void)srt_close(a2);
+
+        const auto rec = GroupRegistry::instance().find(app_handle);
+        REQUIRE(rec != nullptr);
+        {
+            std::lock_guard lock(rec->mutex);
+            REQUIRE(rec->opened);
+            REQUIRE(rec->ever_committed);
+            REQUIRE(rec->peer_auth_key_id_bound);
+            REQUIRE(rec->peer_auth_peer_known);
+        }
+        (void)srt_close(app_handle);
+    }
+
+    // Variant 3: two concurrent commits on a fresh never-published mirror.
+    // Rolling back the first keeps the mirror bound while the second remains
+    // in flight; rolling back the second as well cleanly reverts and frees it.
+    {
+        const SRTSOCKET peer_group = static_cast<SRTSOCKET>(0x4000'077a);
+        GroupRegistry::MirrorDescription m1 {};
+        GroupRegistry::MirrorDescription m2 {};
+        SRTSOCKET a1 = SRT_INVALID_SOCK;
+        SRTSOCKET a2 = SRT_INVALID_SOCK;
+        std::uint64_t a1_gen = 0;
+        std::uint64_t a2_gen = 0;
+        REQUIRE(join(peer_group, kp_a, m1, a1, a1_gen));
+        REQUIRE(join(peer_group, kp_a, m2, a2, a2_gen));
+        REQUIRE_EQ(m1.group, m2.group);
+        REQUIRE(commit(kp_a, m1, a1, a1_gen));
+        REQUIRE(commit(kp_a, m2, a2, a2_gen));
+
+        GroupRegistry::instance().rollback_group_bound_member_commit(
+            m1.group, m1.generation, a1, a1_gen);
+        GroupRegistry::instance().remove_member(
+            m1.group, m1.generation, a1, a1_gen);
+        (void)srt_close(a1);
+        {
+            const auto rec = GroupRegistry::instance().find(m1.group);
+            REQUIRE(rec != nullptr);
+            std::lock_guard lock(rec->mutex);
+            REQUIRE(rec->opened);
+            REQUIRE(rec->peer_auth_key_id_bound);
+            REQUIRE_EQ(rec->members.size(), 1U);
+        }
+
+        GroupRegistry::instance().rollback_group_bound_member_commit(
+            m2.group, m2.generation, a2, a2_gen);
+        GroupRegistry::instance().remove_member(
+            m2.group, m2.generation, a2, a2_gen);
+        GroupRegistry::instance().release_empty_mirror(m2.group, m2.generation);
+        (void)srt_close(a2);
+        REQUIRE(GroupRegistry::instance().find(m1.group) == nullptr);
+    }
+}
+
+TEST(m2_group_bound_unverified_pending_isolated_from_authenticated_group)
+{
+    SrtSessionGuard guard;
+    const auto kp_a = make_keypair(104);
+    const auto kp_b = make_keypair(105);
+    SocketCloser listener {srt_create_socket()};
+    REQUIRE(listener.handle != SRT_INVALID_SOCK);
+
+    sockaddr_storage peer_addr {};
+    auto& peer4 = reinterpret_cast<sockaddr_in&>(peer_addr);
+    peer4.sin_family = AF_INET;
+    peer4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    peer4.sin_port = htons(12346);
+
+    // 1. Capacity + aggregate_state + snapshot_version + readiness isolation
+    //    on an established authenticated group.
+    {
+        const SRTSOCKET peer_group = static_cast<SRTSOCKET>(0x4000'0780);
+        GroupRegistry::MirrorExtensions ext_a {};
+        ext_a.peer_auth_group_bound = true;
+        ext_a.peer_auth_key_id = kp_a.key_id;
+
+        GroupRegistry::MirrorDescription mirror {};
+        REQUIRE(GroupRegistry::instance().prepare_mirror(listener.handle,
+            peer_group, SRT_GTYPE_BACKUP, 2'000U, mirror, 1U, ext_a));
+        const SRTSOCKET app_group = mirror.group;
+
+        // Commit 63 legitimate members (leaving exactly 1 capacity slot).
+        std::vector<SRTSOCKET> real_sockets;
+        std::vector<std::uint64_t> real_gens;
+        for (int i = 0; i < ROBOTWEAX_SRT_MAX_GROUP_MEMBERS - 1; ++i) {
+            const SRTSOCKET s = srt_create_socket();
+            REQUIRE(s != SRT_INVALID_SOCK);
+            std::uint64_t g_gen = 0;
+            std::uint64_t m_gen = 0;
+            bool first = false;
+            REQUIRE(GroupRegistry::instance().add_member(app_group, s,
+                peer_addr, 10U, -1, g_gen, m_gen, &first, {}, false,
+                std::nullopt, true));
+            std::uint32_t floor = 0;
+            REQUIRE(GroupRegistry::instance().commit_group_bound_member(
+                app_group, mirror.generation, s, m_gen,
+                static_cast<std::uint32_t>(2'000 + i),
+                std::span<const std::byte, 32> {kp_a.key_id},
+                std::span<const std::byte, 64> {kp_a.pub}, floor));
+            GroupRegistry::instance().mark_opened(app_group, mirror.generation);
+            GroupRegistry::instance().update_member(app_group,
+                mirror.generation, s, m_gen, SRTS_BROKEN, SRT_ECONNLOST);
+            real_sockets.push_back(s);
+            real_gens.push_back(m_gen);
+        }
+
+        // All committed members are BROKEN -> group state must report BROKEN.
+        REQUIRE_EQ(srt_getsockstate(app_group), SRTS_BROKEN);
+        std::uint64_t version_before = 0;
+        {
+            const auto rec = GroupRegistry::instance().find(app_group);
+            REQUIRE(rec != nullptr);
+            std::lock_guard lock(rec->mutex);
+            version_before = rec->snapshot_version;
+            REQUIRE_EQ(rec->members.size(),
+                std::size_t {ROBOTWEAX_SRT_MAX_GROUP_MEMBERS - 1});
+        }
+
+        // Flood 64 unverified M1 pending rows into the established group.
+        std::vector<SRTSOCKET> unverified_sockets;
+        std::vector<std::uint64_t> unverified_gens;
+        for (int i = 0; i < ROBOTWEAX_SRT_MAX_GROUP_MEMBERS; ++i) {
+            const SRTSOCKET s = srt_create_socket();
+            REQUIRE(s != SRT_INVALID_SOCK);
+            std::uint64_t g_gen = 0;
+            std::uint64_t m_gen = 0;
+            bool first = true;
+            REQUIRE(GroupRegistry::instance().add_member(app_group, s,
+                peer_addr, 10U, -1, g_gen, m_gen, &first, {}, false,
+                std::nullopt, true));
+            REQUIRE(!first);
+            unverified_sockets.push_back(s);
+            unverified_gens.push_back(m_gen);
+        }
+
+        // Unverified rows must NOT change aggregate_state, snapshot_version,
+        // or consume ROBOTWEAX_SRT_MAX_GROUP_MEMBERS capacity.
+        REQUIRE_EQ(srt_getsockstate(app_group), SRTS_BROKEN);
+        {
+            const auto rec = GroupRegistry::instance().find(app_group);
+            REQUIRE(rec != nullptr);
+            std::lock_guard lock(rec->mutex);
+            REQUIRE_EQ(rec->snapshot_version, version_before);
+            REQUIRE_EQ(rec->members.size(),
+                std::size_t {ROBOTWEAX_SRT_MAX_GROUP_MEMBERS - 1});
+            REQUIRE_EQ(rec->pending_members.size(),
+                std::size_t {ROBOTWEAX_SRT_MAX_GROUP_MEMBERS});
+        }
+
+        // The 64th legitimate member must still join and commit cleanly.
+        const SRTSOCKET final_real = srt_create_socket();
+        REQUIRE(final_real != SRT_INVALID_SOCK);
+        std::uint64_t g_gen = 0;
+        std::uint64_t final_gen = 0;
+        REQUIRE(GroupRegistry::instance().add_member(app_group, final_real,
+            peer_addr, 10U, -1, g_gen, final_gen, nullptr, {}, false,
+            std::nullopt, true));
+        std::uint32_t floor = 0;
+        REQUIRE(GroupRegistry::instance().commit_group_bound_member(app_group,
+            mirror.generation, final_real, final_gen, 2'100U,
+            std::span<const std::byte, 32> {kp_a.key_id},
+            std::span<const std::byte, 64> {kp_a.pub}, floor));
+        {
+            const auto rec = GroupRegistry::instance().find(app_group);
+            REQUIRE(rec != nullptr);
+            std::lock_guard lock(rec->mutex);
+            REQUIRE_EQ(rec->members.size(),
+                std::size_t {ROBOTWEAX_SRT_MAX_GROUP_MEMBERS});
+        }
+
+        // A 65th commit must fail capacity even though staging succeeded.
+        const SRTSOCKET overflow_sock = srt_create_socket();
+        REQUIRE(overflow_sock != SRT_INVALID_SOCK);
+        std::uint64_t overflow_gen = 0;
+        REQUIRE(GroupRegistry::instance().add_member(app_group, overflow_sock,
+            peer_addr, 10U, -1, g_gen, overflow_gen, nullptr, {}, false,
+            std::nullopt, true));
+        REQUIRE(!GroupRegistry::instance().commit_group_bound_member(app_group,
+            mirror.generation, overflow_sock, overflow_gen, 2'101U,
+            std::span<const std::byte, 32> {kp_a.key_id},
+            std::span<const std::byte, 64> {kp_a.pub}, floor));
+        GroupRegistry::instance().remove_member(
+            app_group, mirror.generation, overflow_sock, overflow_gen);
+        (void)srt_close(overflow_sock);
+
+        // Removing unverified rows must not bump snapshot_version.
+        std::uint64_t version_after_commit = 0;
+        {
+            const auto rec = GroupRegistry::instance().find(app_group);
+            REQUIRE(rec != nullptr);
+            std::lock_guard lock(rec->mutex);
+            version_after_commit = rec->snapshot_version;
+        }
+        for (std::size_t i = 0; i < unverified_sockets.size(); ++i) {
+            GroupRegistry::instance().remove_member(app_group,
+                mirror.generation, unverified_sockets[i], unverified_gens[i]);
+            (void)srt_close(unverified_sockets[i]);
+        }
+        {
+            const auto rec = GroupRegistry::instance().find(app_group);
+            REQUIRE(rec != nullptr);
+            std::lock_guard lock(rec->mutex);
+            REQUIRE_EQ(rec->snapshot_version, version_after_commit);
+            REQUIRE(rec->pending_members.empty());
+        }
+
+        GroupRegistry::instance().remove_member(
+            app_group, mirror.generation, final_real, final_gen);
+        (void)srt_close(final_real);
+        for (std::size_t i = 0; i < real_sockets.size(); ++i) {
+            GroupRegistry::instance().remove_member(
+                app_group, mirror.generation, real_sockets[i], real_gens[i]);
+            (void)srt_close(real_sockets[i]);
+        }
+        (void)srt_close(app_group);
+    }
+
+    // 2. First-join type-match isolation: an unverified-only mirror created
+    //    with a different group type or principal key ID must NOT block a
+    //    legitimate first join for the same peer group ID.
+    {
+        const SRTSOCKET peer_group = static_cast<SRTSOCKET>(0x4000'0781);
+        GroupRegistry::MirrorExtensions ext_attacker {};
+        ext_attacker.peer_auth_group_bound = true;
+        ext_attacker.peer_auth_key_id = kp_b.key_id;
+
+        GroupRegistry::MirrorDescription attacker_mirror {};
+        REQUIRE(GroupRegistry::instance().prepare_mirror(listener.handle,
+            peer_group, SRT_GTYPE_BROADCAST, 9'000U, attacker_mirror, 1U,
+            ext_attacker));
+        SocketCloser attacker_sock {srt_create_socket()};
+        REQUIRE(attacker_sock.handle != SRT_INVALID_SOCK);
+        std::uint64_t g_gen = 0;
+        std::uint64_t attacker_gen = 0;
+        REQUIRE(GroupRegistry::instance().add_member(attacker_mirror.group,
+            attacker_sock.handle, peer_addr, 10U, -1, g_gen, attacker_gen,
+            nullptr, {}, false, std::nullopt, true));
+
+        // Legitimate caller joins with SRT_GTYPE_BACKUP and principal A:
+        // must get a distinct unverified mirror and commit as authoritative.
+        GroupRegistry::MirrorExtensions ext_legit {};
+        ext_legit.peer_auth_group_bound = true;
+        ext_legit.peer_auth_key_id = kp_a.key_id;
+        GroupRegistry::MirrorDescription legit_mirror {};
+        REQUIRE(GroupRegistry::instance().prepare_mirror(listener.handle,
+            peer_group, SRT_GTYPE_BACKUP, 3'000U, legit_mirror, 1U, ext_legit));
+        REQUIRE(legit_mirror.group != attacker_mirror.group);
+
+        SocketCloser legit_sock {srt_create_socket()};
+        REQUIRE(legit_sock.handle != SRT_INVALID_SOCK);
+        std::uint64_t legit_gen = 0;
+        bool legit_first = false;
+        REQUIRE(GroupRegistry::instance().add_member(legit_mirror.group,
+            legit_sock.handle, peer_addr, 10U, -1, g_gen, legit_gen,
+            &legit_first, {}, false, std::nullopt, true));
+        REQUIRE(legit_first);
+
+        std::uint32_t floor = 0;
+        REQUIRE(GroupRegistry::instance().commit_group_bound_member(
+            legit_mirror.group, legit_mirror.generation, legit_sock.handle,
+            legit_gen, 3'000U, std::span<const std::byte, 32> {kp_a.key_id},
+            std::span<const std::byte, 64> {kp_a.pub}, floor));
+        GroupRegistry::instance().mark_opened(
+            legit_mirror.group, legit_mirror.generation);
+
+        // Once legit_mirror is authoritative, the stale unverified mirror
+        // cannot also commit for the same peer_group.
+        std::uint32_t attacker_floor = 0;
+        REQUIRE(!GroupRegistry::instance().commit_group_bound_member(
+            attacker_mirror.group, attacker_mirror.generation,
+            attacker_sock.handle, attacker_gen, 9'000U,
+            std::span<const std::byte, 32> {kp_b.key_id},
+            std::span<const std::byte, 64> {kp_b.pub}, attacker_floor));
+
+        GroupRegistry::instance().remove_member(attacker_mirror.group,
+            attacker_mirror.generation, attacker_sock.handle, attacker_gen);
+        GroupRegistry::instance().release_empty_mirror(
+            attacker_mirror.group, attacker_mirror.generation);
+        REQUIRE(
+            GroupRegistry::instance().find(attacker_mirror.group) == nullptr);
+
+        GroupRegistry::instance().remove_member(legit_mirror.group,
+            legit_mirror.generation, legit_sock.handle, legit_gen);
+        (void)srt_close(legit_mirror.group);
     }
 }

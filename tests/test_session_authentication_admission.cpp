@@ -1,16 +1,24 @@
 /* SPDX-License-Identifier: MIT */
 #include "test.hpp"
+#include "listener_runtime_test_access.hpp"
+#include "compat/connection.hpp"
 #include "compat/socket_registry.hpp"
 #include "compat/transport_runtime.hpp"
+#include "robotweax/srt/crypto.hpp"
 #include "robotweax/srt/handshake_datagram.hpp"
 #include "robotweax/srt/handshake_extensions.hpp"
 #include "srt/srt.h"
+#include "srt/version.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
 #include <string_view>
+#include <vector>
 
 using namespace robotweax::srt;
 using namespace robotweax::srt::compat;
@@ -454,4 +462,206 @@ TEST(srt_compat_session_auth_caller_ignores_forged_responses)
         exchange(caller.id, child);
         REQUIRE_EQ(srt_close(child), 0);
     }
+}
+
+// Stage B Phase 2 P2-C3: stalled standalone SESSIONAUTH/ACP1 callers that
+// replay a valid passphrase-wrapped KMREQ and never send the third flight
+// must neither head-of-line block handshake intake nor pin the accept backlog.
+TEST(
+    srt_compat_session_auth_listener_stalled_kmreq_does_not_block_other_callers)
+{
+    using Clock = std::chrono::steady_clock;
+    using namespace std::chrono_literals;
+
+    Runtime runtime;
+    Socket listener;
+    constexpr std::int32_t conn_timeout_ms = 3'000;
+    configure(listener.id, true, 1);
+    REQUIRE_EQ(set(listener.id, SRTO_CONNTIMEO, conn_timeout_ms), 0);
+    REQUIRE_EQ(set(listener.id, SRTO_ENFORCEDENCRYPTION, true), 0);
+    sockaddr_in listen_addr {};
+    listen_addr.sin_family = AF_INET;
+    listen_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE_EQ(
+        srt_bind(listener.id, reinterpret_cast<const sockaddr*>(&listen_addr),
+            sizeof(listen_addr)),
+        0);
+    REQUIRE_EQ(srt_listen(listener.id, 4), 0);
+    int addr_len = sizeof(listen_addr);
+    REQUIRE_EQ(srt_getsockname(listener.id,
+                   reinterpret_cast<sockaddr*>(&listen_addr), &addr_len),
+        0);
+
+    const auto listener_record = SocketRegistry::instance().find(listener.id);
+    REQUIRE(listener_record != nullptr);
+    std::shared_ptr<DatagramChannel> channel;
+    std::shared_ptr<ListenerRuntime> listener_runtime;
+    {
+        std::lock_guard lock(listener_record->mutex);
+        channel = listener_record->channel;
+        listener_runtime = listener_record->listener_runtime;
+    }
+    REQUIRE(channel != nullptr);
+    REQUIRE(listener_runtime != nullptr);
+
+    struct Capture {
+        std::shared_ptr<DatagramChannel> channel;
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::vector<std::pair<IpEndpoint, std::vector<std::byte>>> packets;
+    } capture;
+    capture.channel = channel;
+
+    const auto hook = +[](std::span<const std::byte> bytes, IpEndpoint peer,
+                           void* opaque) noexcept -> UdpIoResult {
+        auto& cap = *static_cast<Capture*>(opaque);
+        if (peer.family == IpAddressFamily::ipv4 && peer.address[0] == 10U) {
+            {
+                std::lock_guard lock(cap.mutex);
+                cap.packets.emplace_back(
+                    peer, std::vector<std::byte>(bytes.begin(), bytes.end()));
+            }
+            cap.cv.notify_all();
+            return {.bytes_transferred = bytes.size()};
+        }
+        return cap.channel->socket.send_to(bytes, peer);
+    };
+    channel->set_send_hook_for_testing(hook, &capture);
+
+    struct HookReset {
+        std::shared_ptr<DatagramChannel> ch;
+        ~HookReset()
+        {
+            if (ch != nullptr) {
+                ch->set_send_hook_for_testing(nullptr, nullptr);
+            }
+        }
+    } hook_reset {channel};
+
+    // Build one valid passphrase-wrapped KMREQ matching the listener secret.
+    CryptoSession sender_crypto(CryptoConfiguration {
+        .passphrase = shared_secret,
+        .mode = CryptoMode::aes_ctr,
+        .key_length = 16U,
+    });
+    REQUIRE_EQ(sender_crypto.start_initiator(), Error::none);
+    const auto kmreq_view = sender_crypto.pending_key_material();
+    REQUIRE(!kmreq_view.empty());
+
+    const auto wait_for_reply = [&](const IpEndpoint& peer, std::size_t& cursor,
+                                    std::vector<std::byte>& out) {
+        std::unique_lock lock(capture.mutex);
+        return capture.cv.wait_for(lock, 2s, [&] {
+            while (cursor < capture.packets.size()) {
+                const auto& entry = capture.packets[cursor++];
+                if (entry.first == peer) {
+                    out = entry.second;
+                    return true;
+                }
+            }
+            return false;
+        });
+    };
+
+    // Inject 4 stalled callers from 4 distinct IPs (matching backlog = 4):
+    // each completes WAVEAHAND + CONCLUSION with valid KMREQ + SESSIONAUTH
+    // offer and withholds the third flight for the full 3 s timeout.
+    for (std::uint8_t i = 0; i < 4; ++i) {
+        IpEndpoint attacker {};
+        attacker.family = IpAddressFamily::ipv4;
+        attacker.address = {10U, 99U, 0U, static_cast<std::uint8_t>(1U + i)};
+        attacker.port = static_cast<std::uint16_t>(48'000U + i);
+        const std::uint32_t attacker_sid = 90'100U + i;
+
+        HandshakeAction ind {};
+        ind.kind = HandshakeActionKind::send;
+        ind.packet.version = handshake_version_4;
+        ind.packet.extension_field = udt_datagram_socket_type;
+        ind.packet.initial_sequence = SequenceNumber {1000U + i};
+        ind.packet.maximum_transmission_unit = 1500U;
+        ind.packet.flow_window = 8192U;
+        ind.packet.request = HandshakeRequest::induction;
+        ind.packet.socket_id = attacker_sid;
+        std::array<std::byte, DatagramEnvelope::maximum_size> wire {};
+        const auto enc_ind = encode_handshake_datagram(
+            ind, PacketTimestamp {100U + i}, 0U, wire);
+        REQUIRE(enc_ind);
+
+        std::size_t cursor = 0;
+        {
+            std::lock_guard lock(capture.mutex);
+            cursor = capture.packets.size();
+        }
+        channel->inject_setup_datagram_for_testing(
+            std::span {wire}.first(enc_ind.bytes_written), attacker);
+        std::vector<std::byte> ind_resp_bytes;
+        REQUIRE(wait_for_reply(attacker, cursor, ind_resp_bytes));
+        const auto ind_resp = decode_handshake_datagram(ind_resp_bytes);
+        REQUIRE(ind_resp);
+
+        HandshakeAction concl = ind;
+        concl.packet.version = handshake_version_5;
+        concl.packet.request = HandshakeRequest::conclusion;
+        concl.packet.syn_cookie = ind_resp.message.packet.syn_cookie;
+        concl.packet.encryption_field = 2U; // AES-128
+        concl.packet.extension_field = handshake_extension_flag_handshake
+            | handshake_extension_flag_key_material
+            | handshake_extension_flag_config;
+        concl.has_handshake_extension = true;
+        concl.extension_type = HandshakeExtensionType::handshake_request;
+        concl.extension_parameters.srt_version = SRT_VERSION_VALUE;
+        concl.extension_parameters.flags =
+            static_cast<std::uint32_t>(HandshakeExtensionFlag::tsbpd_send)
+            | static_cast<std::uint32_t>(HandshakeExtensionFlag::tsbpd_receive)
+            | static_cast<std::uint32_t>(HandshakeExtensionFlag::crypt)
+            | static_cast<std::uint32_t>(
+                HandshakeExtensionFlag::too_late_packet_drop)
+            | static_cast<std::uint32_t>(HandshakeExtensionFlag::periodic_nak)
+            | static_cast<std::uint32_t>(
+                HandshakeExtensionFlag::retransmit_flag);
+        concl.has_key_material_extension = true;
+        concl.key_material_extension_type =
+            HandshakeExtensionType::key_material_request;
+        concl.key_material.size = kmreq_view.size();
+        std::copy(kmreq_view.begin(), kmreq_view.end(),
+            concl.key_material.bytes.begin());
+        concl.has_session_authentication = true;
+        concl.session_authentication.version = session_authentication_version;
+        concl.session_authentication.caller_nonce.fill(
+            std::byte {static_cast<unsigned char>(0x21U + i)});
+
+        const auto enc_concl = encode_handshake_datagram(
+            concl, PacketTimestamp {200U + i}, 0U, wire);
+        REQUIRE(enc_concl);
+        channel->inject_setup_datagram_for_testing(
+            std::span {wire}.first(enc_concl.bytes_written), attacker);
+        std::vector<std::byte> concl_resp_bytes;
+        REQUIRE(wait_for_reply(attacker, cursor, concl_resp_bytes));
+    }
+
+    REQUIRE_EQ(
+        ListenerRuntimeTestAccess::active_setup_count(*listener_runtime), 4U);
+    REQUIRE_EQ(
+        ListenerRuntimeTestAccess::accept_reserved(*listener_runtime), 0U);
+    REQUIRE(!ListenerRuntimeTestAccess::admission_paused(*listener_runtime));
+
+    // A legitimate caller must connect and complete well before the 3 s timeout
+    // of the stalled setups.
+    Socket caller;
+    configure(caller.id, true, 1);
+    REQUIRE_EQ(set(caller.id, SRTO_CONNTIMEO, std::int32_t {1'500}), 0);
+    const auto started = Clock::now();
+    REQUIRE_EQ(
+        srt_connect(caller.id, reinterpret_cast<const sockaddr*>(&listen_addr),
+            sizeof(listen_addr)),
+        0);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        Clock::now() - started);
+    REQUIRE(elapsed < 1'500ms);
+    const SRTSOCKET child = srt_accept(listener.id, nullptr, nullptr);
+    REQUIRE(child != SRT_INVALID_SOCK);
+    expect_runtime_auth(caller.id, true);
+    expect_runtime_auth(child, true);
+    exchange(caller.id, child);
+    REQUIRE_EQ(srt_close(child), 0);
 }

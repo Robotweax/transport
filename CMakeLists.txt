@@ -919,6 +919,9 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             tests/test_m2_gate1_crypto_replay.cpp
             tests/test_m2_group_bound_handshake.cpp
             tests/test_m4_peerauth_flood_hardening.cpp)
+        if(CMAKE_DL_LIBS)
+            target_link_libraries(robotweax_srt_tests PRIVATE ${CMAKE_DL_LIBS})
+        endif()
         # These objects satisfy the test executable's references before the
         # linker looks in the static library. The installed archive always
         # uses the fixed refresh floor and excludes test-only hooks, even when

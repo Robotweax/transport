@@ -590,9 +590,24 @@ void ListenerConnectionSetupActor::close() noexcept
 
 void ListenerConnectionSetupActor::stop() noexcept
 {
-    close();
     std::unique_lock lock(mutex_);
+    close_requested_ = true;
+    if (terminal_ && active_thread_ == std::thread::id {}) {
+        return;
+    }
     if (active_thread_ == std::this_thread::get_id()) {
+        return;
+    }
+    if (active_thread_ == std::thread::id {}) {
+        // Complete teardown inline rather than waiting on a queued task in the
+        // shared worker pool, preventing worker-pool self-wait deadlocks when
+        // multiple listeners evict or stop setups concurrently.
+        active_thread_ = std::this_thread::get_id();
+        lock.unlock();
+        finish_closed();
+        lock.lock();
+        active_thread_ = {};
+        completed_.notify_all();
         return;
     }
     completed_.wait(lock, [this] {
@@ -809,7 +824,7 @@ void ListenerConnectionSetupActor::run() noexcept
 {
     {
         std::lock_guard lock(mutex_);
-        if (terminal_) {
+        if (terminal_ || active_thread_ != std::thread::id {}) {
             scheduled_ = false;
             completed_.notify_all();
             return;
@@ -841,6 +856,9 @@ void ListenerConnectionSetupActor::run() noexcept
             active_thread_ = {};
             completed_.notify_all();
             return;
+        }
+        if (close_requested_) {
+            continue;
         }
         if (result_pending_ || !pending_) {
             scheduled_ = false;
