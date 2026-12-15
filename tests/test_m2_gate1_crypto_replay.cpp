@@ -3552,22 +3552,49 @@ TEST(
         return std::pair {std::move(sender), std::move(receiver)};
     };
 
-    // Part A: Post-commit unacknowledged rotation pauses sequential DATA
-    // (skipped == 0) via ready_to_send_data() == false without breaking the
-    // session, and resumes cleanly once KMRSP arrives.
+    // Part A: Post-commit unacknowledged rotation keeps the normal Gate 1
+    // bounded overrun [R, min(2R, 2^25)) for sequential DATA (skipped == 0),
+    // pauses cleanly via ready_to_send_data() == false once the overrun limit
+    // is reached without breaking the session, and resumes once KMRSP arrives.
     {
         auto [sender, receiver] = make_committed_pair();
-        for (std::uint32_t i = 0; i < 16U; ++i) {
-            REQUIRE_EQ(sender->prepare_data_packet(i), Error::none);
+        const auto seal_and_send = [&](std::uint32_t position,
+                                       EncryptionKey expected) {
+            const std::array<std::byte, 16> plain {};
+            std::array<std::byte, 16> cipher {};
+            std::array<std::byte, 16> tag {};
+            DataHeader hdr {};
+            hdr.sequence = SequenceNumber {position};
+            hdr.encryption_key = sender->active_sender_key();
+            EncryptionKey used = EncryptionKey::none;
+            REQUIRE_EQ(
+                sender->seal(hdr, plain, cipher, tag, used), Error::none);
+            REQUIRE_EQ(used, expected);
             REQUIRE_EQ(sender->note_data_packet_sent(), Error::none);
+        };
+        for (std::uint32_t i = 0; i < 16U; ++i) {
+            REQUIRE(sender->ready_to_send_data());
+            REQUIRE_EQ(sender->prepare_data_packet(i), Error::none);
+            seal_and_send(i, EncryptionKey::even);
         }
         // Rotation announced at packet 12 (16 - 4); no KMRSP delivered yet.
+        // Normal post-ACK bounded overrun [R, 2R) stays open for sequential
+        // DATA while KMRSP is in flight.
         REQUIRE(!sender->pending_key_material().empty());
+        REQUIRE(sender->ready_to_send_data());
+        for (std::uint32_t i = 16U; i < 31U; ++i) {
+            REQUIRE(sender->ready_to_send_data());
+            REQUIRE_EQ(sender->prepare_data_packet(i), Error::none);
+            seal_and_send(i, EncryptionKey::even);
+        }
+        REQUIRE_EQ(sender->packets_on_active_key(), 31U);
+        REQUIRE_EQ(sender->refresh_overrun_positions(), 15U);
         REQUIRE(!sender->ready_to_send_data());
 
-        // Sequential prepare_data_packet (skipped == 0) does NOT terminate the
-        // session (runtime pauses via ready_to_send_data()).
-        REQUIRE_EQ(sender->prepare_data_packet(16U), Error::none);
+        // Sequential prepare_data_packet (skipped == 0) at the 2R pause bound
+        // does NOT terminate the session (runtime pauses via
+        // ready_to_send_data() == false).
+        REQUIRE_EQ(sender->prepare_data_packet(31U), Error::none);
         REQUIRE(!sender->ready_to_send_data());
 
         // Delivering KMREQ -> KMRSP unblocks rotation and resumes sending.
@@ -3579,12 +3606,18 @@ TEST(
             Error::none);
         REQUIRE(sender->pending_key_material().empty());
         REQUIRE(sender->ready_to_send_data());
-        REQUIRE_EQ(sender->prepare_data_packet(17U), Error::none);
-        REQUIRE_EQ(sender->note_data_packet_sent(), Error::none);
+        REQUIRE_EQ(sender->prepare_data_packet(31U), Error::none);
+        seal_and_send(31U, EncryptionKey::odd);
+        REQUIRE_EQ(sender->active_sender_key(), EncryptionKey::odd);
+        REQUIRE_EQ(sender->packets_on_active_key(), 1U);
+        REQUIRE_EQ(sender->prepare_data_packet(32U), Error::none);
+        seal_and_send(32U, EncryptionKey::odd);
+        REQUIRE_EQ(sender->packets_on_active_key(), 2U);
     }
 
-    // Part B: Post-commit sequence skip (skipped > 0) past refresh_rate while
-    // rotation is unacknowledged MUST terminate fail-closed.
+    // Part B: Post-commit sequence skip (skipped > 0) stays allowed within the
+    // bounded overrun (< min(2R, 2^25)) and terminates fail-closed without
+    // mutating state if it reaches min(2R, 2^25) while rotation is unacked.
     {
         auto [sender, receiver] = make_committed_pair();
         (void)receiver;
@@ -3594,9 +3627,35 @@ TEST(
         }
         REQUIRE(!sender->pending_key_material().empty());
 
-        // Jump from 12 -> 20 (skipped == 7 > 0), crossing refresh_rate (16).
+        // Skip within bounded overrun (12 -> 20, skipped == 7, prospective
+        // total 13 + 7 + 1 = 21 < 32) succeeds.
+        REQUIRE_EQ(sender->prepare_data_packet(20U), Error::none);
+        REQUIRE_EQ(sender->note_data_packet_sent(), Error::none);
+        REQUIRE_EQ(sender->packets_on_active_key(), 21U);
+
+        // Skip reaching 2R (20 -> 31, skipped == 10, prospective total
+        // 21 + 10 + 1 = 32 >= 32) MUST terminate fail-closed before mutation.
         REQUIRE_EQ(
-            sender->prepare_data_packet(20U), Error::cryptographic_failure);
+            sender->prepare_data_packet(31U), Error::cryptographic_failure);
+        REQUIRE_EQ(sender->packets_on_active_key(), 21U);
+    }
+
+    // Part C: Standby idle skip guard also uses min(2R, 2^25) while rotation
+    // is unacknowledged (preserving the [R, 2R) window and failing closed at
+    // 2R without mutating state).
+    {
+        auto [sender, receiver] = make_committed_pair();
+        (void)receiver;
+        for (std::uint32_t i = 0; i < 13U; ++i) {
+            REQUIRE_EQ(sender->prepare_data_packet(i), Error::none);
+            REQUIRE_EQ(sender->note_data_packet_sent(), Error::none);
+        }
+        REQUIRE(!sender->pending_key_material().empty());
+        REQUIRE(sender->can_skip_to_position(31U));
+        REQUIRE(!sender->can_skip_to_position(32U));
+        REQUIRE_EQ(
+            sender->note_idle_sequence_skip(32U), Error::cryptographic_failure);
+        REQUIRE_EQ(sender->packets_on_active_key(), 13U);
     }
 }
 
