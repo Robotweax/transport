@@ -247,14 +247,14 @@ jobs:
           otool -L "$RUNNER_TEMP/consumer-037" | grep -F librobotweax-srt.0.3.dylib
           cp packaging/homebrew/robotweax-srt.rb "$recipe"
           brew upgrade --build-from-source robotweax/tap/robotweax-srt
-          test "$(pkg-config --modversion robotweax-srt)" = 0.4.0
+          test "$(pkg-config --modversion robotweax-srt)" = 0.5.0
           brew install --only-dependencies --include-test robotweax/tap/robotweax-srt
       - name: Execute standalone consumers before installing Haivision
         run: |
           cmake -S packaging/tests -B package-standalone -DCMAKE_BUILD_TYPE=Release -DTEST_HAIVISION=OFF -DCMAKE_PREFIX_PATH="$(brew --prefix robotweax-srt);$(brew --prefix openssl@3)"
           cmake --build package-standalone
           ctest --test-dir package-standalone --output-on-failure
-          otool -L package-standalone/robotweax_native | grep -F librobotweax-srt.0.4.dylib
+          otool -L package-standalone/robotweax_native | grep -F librobotweax-srt.0.5.dylib
           brew install srt
       - name: Audit and execute consumers
         run: |

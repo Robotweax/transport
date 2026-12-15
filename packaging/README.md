@@ -1,9 +1,9 @@
 # Package manager recipes
 
-## Version 0.4.0 source recipes
+## Version 0.5.0 source recipes
 
-The recipes build Robotweax Transport 0.4.0 from frozen product commit
-`31c0293bb99a0a25e6ff5ee3a71ed259913b56ab`. The [source manifest](source-0.4.0.json)
+The recipes build Robotweax Transport 0.5.0 from frozen product commit
+`7a28a3907029e8032f53400458412099c30da7e8`. The [source manifest](source-0.5.0.json)
 records the archive checksums and the intended release tag.
 
 Tagged packaging runs use the active recipes on the default branch. The active
@@ -33,9 +33,11 @@ older release records remain unchanged. No vcpkg registry, PPA or COPR is publis
   Do not overwrite Haivision headers, libraries, `srt.pc` or package entries.
 - Export `RobotweaxSRT::srt` and `robotweax-srt.pc`. Public headers are below
   `include/robotweax-srt`; consumers obtain include paths from package metadata.
-- Use OpenSSL from the package manager. BCrypt and AES-GCM preview are outside
-  the initial recipes. Do not bundle third-party application binaries.
-- Preserve project version 0.4.0, ABI line 0.4 and compatible API 1.5.7 as separate
+- Use OpenSSL from the package manager. Starting in 0.5.0, package builds use
+  the default CMake feature set (AES-GCM, ACP1, and P-256 peer authentication
+  compiled in, all runtime opt-in and off by default on new sockets); BCrypt
+  remains a Windows SDK opt-in. Do not bundle third-party application binaries.
+- Preserve project version 0.5.0, ABI line 0.5 and compatible API 1.5.7 as separate
   version axes. Download only the exact source revision with verified hashes.
 - Installing this package does not redirect installed FFmpeg, GStreamer, VLC or
   OBS applications. Rebuild consumers explicitly with the selected provider;
@@ -47,7 +49,7 @@ older release records remain unchanged. No vcpkg registry, PPA or COPR is publis
 ## Linux package prototypes
 
 The [Debian and RPM recipes](linux/README.md) build DEB and RPM packages
-from the pinned 0.4.0 source archive. Separate runtime and development
+from the pinned 0.5.0 source archive. Separate runtime and development
 packages retain Robotweax-specific filenames and metadata. The Packaging
 workflow builds and installs them on Ubuntu 26.04 and 24.04, Debian 13,
 Fedora 44, AlmaLinux 9 and AlmaLinux 10, each on amd64 and arm64, plus Ubuntu
