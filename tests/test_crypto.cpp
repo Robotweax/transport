@@ -5851,4 +5851,94 @@ TEST(crypto_session_secdist_establishes_distinct_keys_in_handshake)
         REQUIRE(caller.directional_key_pending());
         REQUIRE_EQ(caller.sender_state(), CryptoState::securing);
     }
+
+    // 5. CryptoMode::automatic caller (latches CTR on start_initiator) rejects
+    //    mismatched AES-GCM KMRSP under SECDIST.
+    {
+        const CryptoConfiguration cfg_auto {
+            .passphrase = "secdist rejection verification secret",
+            .mode = CryptoMode::automatic,
+            .enable_aes_gcm = true,
+            .key_length = 16,
+        };
+        CryptoSession caller {cfg_auto};
+        CryptoSession peer_gcm {cfg_gcm};
+        REQUIRE_EQ(caller.start_initiator(), Error::none);
+        REQUIRE_EQ(peer_gcm.start_initiator(), Error::none);
+        REQUIRE_EQ(caller.acknowledge_key_material(
+                       peer_gcm.pending_key_material(), true, true),
+            Error::unsupported);
+        REQUIRE_EQ(caller.sender_state(), CryptoState::bad_crypto_mode);
+        REQUIRE(caller.key_material_response().empty());
+    }
+
+    // 6. SessionAuthentication / ACP1 excludes SECDIST inside CryptoSession:
+    //    responder echoes KMREQ and leaves directional key pending; initiator
+    //    rejects a distinct KMRSP even if peer_distinct_keys=true is passed.
+    {
+        CryptoSession caller {cfg_gcm};
+        CryptoSession listener {cfg_gcm};
+        CryptoSession other {cfg_gcm};
+        REQUIRE_EQ(caller.start_session_authentication(true), Error::none);
+        REQUIRE_EQ(listener.start_session_authentication(false), Error::none);
+        REQUIRE_EQ(caller.start_initiator(), Error::none);
+        REQUIRE_EQ(other.start_initiator(), Error::none);
+        const std::vector<std::byte> caller_kmreq(
+            caller.pending_key_material().begin(),
+            caller.pending_key_material().end());
+        REQUIRE_EQ(listener.accept_key_material(caller_kmreq, true, true),
+            Error::none);
+        REQUIRE(listener.directional_key_pending());
+        REQUIRE_EQ(
+            listener.key_material_response().size(), caller_kmreq.size());
+        REQUIRE(std::equal(listener.key_material_response().begin(),
+            listener.key_material_response().end(), caller_kmreq.begin()));
+        REQUIRE_EQ(caller.acknowledge_key_material(
+                       other.pending_key_material(), true, true),
+            Error::invalid_key_material);
+    }
+
+    // 7. shared_handshake_key excludes SECDIST inside CryptoSession.
+    {
+        CryptoConfiguration cfg_shared = cfg16;
+        cfg_shared.shared_handshake_key = true;
+        CryptoSession caller {cfg_shared};
+        CryptoSession listener {cfg_shared};
+        CryptoSession other {cfg16};
+        REQUIRE_EQ(caller.start_initiator(), Error::none);
+        REQUIRE_EQ(other.start_initiator(), Error::none);
+        const std::vector<std::byte> caller_kmreq(
+            caller.pending_key_material().begin(),
+            caller.pending_key_material().end());
+        REQUIRE_EQ(listener.accept_key_material(caller_kmreq, true, true),
+            Error::none);
+        REQUIRE_EQ(
+            listener.key_material_response().size(), caller_kmreq.size());
+        REQUIRE(std::equal(listener.key_material_response().begin(),
+            listener.key_material_response().end(), caller_kmreq.begin()));
+        REQUIRE_EQ(caller.acknowledge_key_material(
+                       other.pending_key_material(), true, true),
+            Error::invalid_key_material);
+    }
+
+    // 8. Caller key_material_response() stays empty after SECDIST install,
+    //    and erase_key_material() clears responder's cached handshake response.
+    {
+        CryptoSession caller {cfg_gcm};
+        CryptoSession listener {cfg_gcm};
+        REQUIRE_EQ(caller.start_initiator(), Error::none);
+        const std::vector<std::byte> caller_kmreq(
+            caller.pending_key_material().begin(),
+            caller.pending_key_material().end());
+        REQUIRE_EQ(listener.accept_key_material(caller_kmreq, true, true),
+            Error::none);
+        const std::vector<std::byte> listener_kmrsp(
+            listener.key_material_response().begin(),
+            listener.key_material_response().end());
+        REQUIRE_EQ(caller.acknowledge_key_material(listener_kmrsp, true, true),
+            Error::none);
+        REQUIRE(caller.key_material_response().empty());
+        listener.erase_key_material();
+        REQUIRE(listener.key_material_response().empty());
+    }
 }

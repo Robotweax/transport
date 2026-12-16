@@ -4327,6 +4327,9 @@ public:
                 const bool local_distinct_keys =
                     !setup_.options.experimental_acp1()
                     && !setup_.options.session_authentication()
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+                    && !setup_.options.peer_authentication_required()
+#endif
                     && (setup_.configuration.extension_parameters.flags
                            & static_cast<std::uint32_t>(HandshakeExtensionFlag::
                                    distinct_encryption_keys))
@@ -4385,6 +4388,9 @@ public:
                 const bool local_distinct_keys =
                     !setup_.options.experimental_acp1()
                     && !setup_.options.session_authentication()
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+                    && !setup_.options.peer_authentication_required()
+#endif
                     && (setup_.configuration.extension_parameters.flags
                            & static_cast<std::uint32_t>(HandshakeExtensionFlag::
                                    distinct_encryption_keys))
@@ -5774,7 +5780,11 @@ int connect_socket(
                 socket->native_options.experimental_acp1();
             if (socket->public_options.shared_handshake_key
                 || socket->native_options.session_authentication()
-                || socket->native_options.experimental_acp1()) {
+                || socket->native_options.experimental_acp1()
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+                || socket->native_options.peer_authentication_required()
+#endif
+            ) {
                 setup.configuration.extension_parameters.flags &=
                     ~static_cast<std::uint32_t>(
                         HandshakeExtensionFlag::distinct_encryption_keys);
@@ -5960,7 +5970,11 @@ int connect_socket(
             || socket->public_options.multicast_independent
             || socket->group_type == ROBOTWEAX_SRT_GTYPE_MULTICAST
             || socket->native_options.session_authentication()
-            || socket->native_options.experimental_acp1()) {
+            || socket->native_options.experimental_acp1()
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            || socket->native_options.peer_authentication_required()
+#endif
+        ) {
             setup.configuration.extension_parameters.flags &=
                 ~static_cast<std::uint32_t>(
                     HandshakeExtensionFlag::distinct_encryption_keys);

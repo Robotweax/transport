@@ -2062,7 +2062,12 @@ Error CryptoSession::accept_key_material(std::span<const std::byte> request,
         && !transmit_odd_.ready()) {
         if (shared_handshake_key_) {
             result = clone_receive_keys_to_transmit();
-        } else if (peer_distinct_keys && shared_schedule_ == nullptr) {
+        } else if (peer_distinct_keys && shared_schedule_ == nullptr
+            && session_authentication_ == nullptr
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            && !peer_authentication_
+#endif
+        ) {
             result = prepare_distinct_bidirectional_sender(key_length());
             used_distinct_response = (result == Error::none);
         } else {
@@ -2130,6 +2135,10 @@ Error CryptoSession::acknowledge_key_material(
     if (!constant_time_equal(response, pending_key_material_.view())) {
         if (clone_for_bidirectional_receiver && peer_distinct_keys
             && !shared_handshake_key_ && shared_schedule_ == nullptr
+            && session_authentication_ == nullptr
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            && !peer_authentication_
+#endif
             && !receive_even_.ready() && !receive_odd_.ready()
             && !preserve_secured_state) {
             const auto decoded = decode_key_material(response);
@@ -2144,6 +2153,8 @@ Error CryptoSession::acknowledge_key_material(
                 return Error::invalid_key_material;
             }
             const Error accepted = accept_key_material(response, false, false);
+            provider_.secure_erase(key_material_response_.bytes);
+            key_material_response_.size = 0;
             if (accepted != Error::none) {
                 sender_state_ = receiver_state_;
                 return accepted;
