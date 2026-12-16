@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -268,6 +269,7 @@ struct GroupRecord {
         std::uint64_t total_discarded_packets = 0;
         std::uint64_t total_discarded_ranges = 0;
         std::uint32_t reason = ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_NONE;
+        bool emit_log = true;
     };
     std::uint64_t replay_copies_discarded_packets = 0;
     std::uint64_t replay_copies_discarded_ranges = 0;
@@ -275,6 +277,8 @@ struct GroupRecord {
     std::uint64_t last_discarded_range_end = 0;
     std::uint32_t last_discard_reason =
         ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_NONE;
+    bool storage_failure_log_active = false;
+    std::uint64_t last_storage_failure_log_microseconds = 0;
     bool group_bound_peer_auth = false;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     bool peer_auth_key_id_bound = false;
@@ -312,8 +316,8 @@ struct GroupRecord {
     // Both Backup profiles record each discarded range once. Discarding
     // replay copies never advances the receiver-confirmed position.
     [[nodiscard]] std::optional<ReplayAbandonmentEvent>
-    note_backup_replay_abandonment(
-        std::uint64_t abandoned_end_position, std::uint32_t reason) noexcept
+    note_backup_replay_abandonment(std::uint64_t abandoned_end_position,
+        std::uint32_t reason, std::uint64_t now_microseconds = 0U) noexcept
     {
         const std::uint64_t effective_floor =
             std::max(replay_confirmed_position, replay_abandoned_position);
@@ -325,11 +329,35 @@ struct GroupRecord {
         replay_abandoned_position = abandoned_end_position;
         replay_abandoned_before = SequenceNumber {initial_sequence}.advanced(
             static_cast<std::uint32_t>(abandoned_end_position));
-        replay_copies_discarded_packets += discarded;
-        ++replay_copies_discarded_ranges;
+        constexpr std::uint64_t max_u64 =
+            std::numeric_limits<std::uint64_t>::max();
+        replay_copies_discarded_packets =
+            discarded > max_u64 - replay_copies_discarded_packets
+            ? max_u64
+            : replay_copies_discarded_packets + discarded;
+        if (replay_copies_discarded_ranges < max_u64) {
+            ++replay_copies_discarded_ranges;
+        }
         last_discarded_range_start = effective_floor;
         last_discarded_range_end = abandoned_end_position;
         last_discard_reason = reason;
+        bool emit_log = true;
+        if (reason
+            == ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_STORAGE_FAILURE) {
+            constexpr std::uint64_t storage_warning_interval_us = 1'000'000ULL;
+            if (storage_failure_log_active
+                && now_microseconds >= last_storage_failure_log_microseconds
+                && (now_microseconds - last_storage_failure_log_microseconds)
+                    < storage_warning_interval_us) {
+                emit_log = false;
+            } else {
+                storage_failure_log_active = true;
+                last_storage_failure_log_microseconds = now_microseconds;
+            }
+        } else {
+            storage_failure_log_active = false;
+            last_storage_failure_log_microseconds = 0;
+        }
         return ReplayAbandonmentEvent {
             .group = handle,
             .start_position = effective_floor,
@@ -338,6 +366,7 @@ struct GroupRecord {
             .total_discarded_packets = replay_copies_discarded_packets,
             .total_discarded_ranges = replay_copies_discarded_ranges,
             .reason = reason,
+            .emit_log = emit_log,
         };
     }
     std::optional<std::uint32_t> replay_first_sequence;

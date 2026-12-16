@@ -2671,6 +2671,15 @@ Error CryptoSession::note_sequences_consumed(std::uint64_t count) noexcept
         return Error::none;
     }
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    if (peer_auth_group_bound_ && !unacknowledged_sending_
+        && !(rotation_prepared_ && pending_acknowledged_)) {
+        const std::uint64_t overrun = refresh_overrun_limit();
+        if (count >= overrun || packets_on_active_key_ >= overrun - count) {
+            return Error::cryptographic_failure;
+        }
+    }
+#endif
     const std::uint64_t refresh = effective_refresh_rate();
     const std::uint64_t before = packets_on_active_key_;
     packets_on_active_key_ += count;
@@ -3370,6 +3379,18 @@ Error CryptoSession::seal(const DataHeader& header,
     if (!ready_to_send_data()) {
         return reject(Error::cryptographic_failure);
     }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    if (peer_auth_group_bound_ && !unacknowledged_sending_
+        && shared_schedule_ == nullptr
+        && !(rotation_prepared_ && pending_acknowledged_)) {
+        const std::uint64_t ceiling = pre_ack_deferral_active_
+            ? pre_ack_ceiling()
+            : refresh_overrun_limit();
+        if (packets_on_active_key_ + 1U >= ceiling) {
+            return reject(Error::cryptographic_failure);
+        }
+    }
+#endif
     EncryptionKey selector = active_sender_key_;
     KeySlot* slot = transmit_slot(active_sender_key_);
 #ifdef ROBOTWEAX_SRT_AG1_R6_FIXTURES

@@ -85,10 +85,19 @@ callback that starts additional connections must handle admission failure.
 Connections without completion callbacks do not reserve a worker.
 
 A late-installed failure callback or an established connection's break callback
-can queue when all workers are busy. Closing the socket waits for a committed
-callback. If a callback worker closes another socket whose notification is
-still queued, it runs that notification on the closing worker before returning
-from `srt_close`. Applications should allow for nested callbacks.
+can queue when all workers are busy. Explicit `srt_close` waits without bound
+for a committed callback on that socket to return (unless called from the
+callback itself), and `srt_cleanup` waits without bound for all active callback
+workers to finish. Do not hold an application lock needed by a connect or break
+callback across `srt_close` or `srt_cleanup`, and do not have two concurrent
+callbacks each close the other's socket (self-close is supported; mutual
+cross-socket close between two running callbacks deadlocks). If a callback
+worker closes another socket whose notification is still queued, it runs that
+notification on the closing worker before returning from `srt_close`;
+applications should allow for nested callbacks. Internal member retirement
+(such as group send closing a failed member on the sending thread) cancels
+unsubmitted callbacks and defers retirement for already-committed callbacks so
+the sending thread does not block on application callback code.
 
 Workers are retained until final cleanup, including idle workers, so application
 thread-local destruction cannot bypass the thread bound. Do not rely on a distinct

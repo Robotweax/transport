@@ -4243,6 +4243,18 @@ public:
 
         const bool wire_rejection =
             static_cast<std::int32_t>(decoded.message.packet.request) >= 1'000;
+        if (wire_rejection && setup_.options.experimental_acp1()) {
+            // An unauthenticated wire rejection must not abort an ACP1
+            // rendezvous handshake on a single spoofed datagram; count it
+            // against the bounded authentication-failure tolerance.
+            const std::int32_t raw_request =
+                static_cast<std::int32_t>(decoded.message.packet.request);
+            const int reason =
+                raw_request < 2'000 ? raw_request - 1'000 : raw_request;
+            const int status = ignore_or_fail_authentication(reason);
+            return status == SRT_ERROR ? std::optional<int> {SRT_ERROR}
+                                       : std::nullopt;
+        }
         RendezvousRole event_role = machine_.role();
         if (!role_prepared_ && !wire_rejection) {
             const RendezvousRole resolved =
@@ -4634,13 +4646,15 @@ private:
                 const auto filter = negotiate_packet_filter_configuration(
                     local_cfg.packet_filter_configuration,
                     message.packet_filter_configuration, true);
+                const std::size_t effective_receive_capacity =
+                    local_cfg.receive_capacity_packets != 0U
+                    ? local_cfg.receive_capacity_packets
+                    : static_cast<std::size_t>(local_cfg.flow_window);
                 if (local_cfg.congestion_controller
                         == CongestionController::control
                     || !filter
-                    || (local_cfg.receive_capacity_packets != 0U
-                        && !fec_geometry_fits_receive_capacity(
-                            filter.configuration,
-                            local_cfg.receive_capacity_packets))) {
+                    || !fec_geometry_fits_receive_capacity(
+                        filter.configuration, effective_receive_capacity)) {
                     return ignore_or_fail_authentication(SRT_REJ_FILTER);
                 }
                 negotiated_filter = filter.configuration;
@@ -6282,6 +6296,9 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         if (listener->state == SRTS_CLOSED) {
             return fail_accept(SRT_EINVSOCK);
         }
+        if (listener->state == SRTS_BROKEN) {
+            return fail_accept(SRT_ESCLOSED);
+        }
         if (listener->state != SRTS_LISTENING) {
             return fail_accept(SRT_ENOLISTEN);
         }
@@ -7296,6 +7313,14 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         std::lock_guard lock(accepted->mutex);
         accepted->native_options.forget_peer_authentication_key();
         accepted->native_options.forget_passphrase();
+    } else if (policy_rejected) {
+        // A policy-rejected child never completes authentication; drop copied
+        // listener secrets right away instead of waiting for socket close.
+        native_options.forget_peer_authentication_key();
+        native_options.forget_passphrase();
+        std::lock_guard lock(accepted->mutex);
+        accepted->native_options.forget_peer_authentication_key();
+        accepted->native_options.forget_passphrase();
     }
 #endif
     const bool concurrent_auth_setup =
@@ -7954,8 +7979,17 @@ void ListenerRuntime::request_result_work() noexcept
         abandon_setup_context(abandoned.context);
     }
     const auto listener = listener_.lock();
+    if (listener != nullptr) {
+        std::lock_guard listener_lock(listener->mutex);
+        if (listener->state == SRTS_LISTENING) {
+            listener->state = SRTS_BROKEN;
+        }
+    }
     accepts_.close(listener != nullptr ? &listener->pending_accepts : nullptr);
     result_idle_.notify_all();
+    if (listener != nullptr && listener->readiness_source != nullptr) {
+        ReadinessSignal::notify(*listener->readiness_source);
+    }
     ReadinessSignal::notify();
 }
 
@@ -8959,8 +8993,8 @@ void ListenerRuntime::abandon_setup_context(
         }
     }
     context->setup_route.reset();
-    SocketRegistry::instance().close(context->accepted_handle);
     context->group_admission.rollback();
+    SocketRegistry::instance().close(context->accepted_handle);
 }
 
 void ListenerRuntime::finish_result_consumer() noexcept
@@ -8988,7 +9022,16 @@ void ListenerRuntime::finish_result_consumer() noexcept
         abandon_setup_context(abandoned.context);
     }
     const auto listener = listener_.lock();
+    if (listener != nullptr) {
+        std::lock_guard listener_lock(listener->mutex);
+        if (listener->state == SRTS_LISTENING) {
+            listener->state = SRTS_BROKEN;
+        }
+    }
     accepts_.close(listener != nullptr ? &listener->pending_accepts : nullptr);
+    if (listener != nullptr && listener->readiness_source != nullptr) {
+        ReadinessSignal::notify(*listener->readiness_source);
+    }
     ReadinessSignal::notify();
 }
 
@@ -9091,6 +9134,9 @@ SRTSOCKET accept_socket(
         std::lock_guard lock(listener->mutex);
         if (listener->state == SRTS_CLOSED) {
             return fail_accept(SRT_EINVSOCK);
+        }
+        if (listener->state == SRTS_BROKEN) {
+            return fail_accept(SRT_ESCLOSED);
         }
         if (listener->state != SRTS_LISTENING) {
             return fail_accept(SRT_ENOLISTEN);
