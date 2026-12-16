@@ -354,6 +354,8 @@ typedef enum SRT_SOCKOPT {
      * zero-loss failover coverage currently holds. Returns SRT_EINVOP on
      * non-Backup groups and standalone sockets. */
     SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS = 0x0100002a,
+    /** Local read-only ROBOTWEAX_SRT_SERVICE_STATS for a service filter. */
+    SRTO_ROBOTWEAX_SERVICE_STATS = 0x0100002b,
 #ifdef ENABLE_AEAD_API_PREVIEW
     SRTO_CRYPTOMODE = 62,
 #endif
@@ -474,6 +476,26 @@ typedef struct ROBOTWEAX_SRT_PeerIdentityV1_ {
 #define ROBOTWEAX_SRT_CRYPTO_BACKEND_OPENSSL 1
 #define ROBOTWEAX_SRT_CRYPTO_BACKEND_BCRYPT 2
 #define ROBOTWEAX_SRT_CRYPTO_BACKEND_MBEDTLS 3
+
+/* Sender MPEG-TS bytes since the last service selection change. Shared
+ * elementary or PCR PIDs count once per service, once in output_bytes. */
+#define ROBOTWEAX_SRT_MAX_SERVICES 8
+typedef struct ROBOTWEAX_SRT_SERVICE_COUNTERS {
+    uint32_t service_id;
+    uint32_t pmt_pid; /* zero until discovered */
+    uint64_t media_bytes; /* includes PCR, excludes PAT and PMT */
+    uint64_t pmt_bytes;
+} ROBOTWEAX_SRT_SERVICE_COUNTERS;
+
+typedef struct ROBOTWEAX_SRT_SERVICE_STATS {
+    uint32_t service_count;
+    uint32_t cbr;
+    uint64_t elapsed_us;
+    uint64_t input_bytes;
+    uint64_t output_bytes;
+    uint64_t null_bytes;
+    ROBOTWEAX_SRT_SERVICE_COUNTERS services[ROBOTWEAX_SRT_MAX_SERVICES];
+} ROBOTWEAX_SRT_SERVICE_STATS;
 
 typedef enum SRT_TRANSTYPE {
     SRTT_LIVE = 0,

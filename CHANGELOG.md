@@ -6,6 +6,12 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Add the optional [MPEG-TS Service Filter](docs/packet-filter.md) for
+  sender-side PID and service selection, PAT/PMT regeneration, CBR stuffing,
+  live service switching and per-service statistics. Standard builds include
+  the filter with per-socket activation through `SRTO_PACKETFILTER`.
+  Configure `ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=OFF` to omit it.
+
 ## 0.5.0 — Peer authentication, authenticated groups, and transport fixes
 
 - The shared-library ABI moves to 0.5 and exports 97 C symbols (0.4.0's 86

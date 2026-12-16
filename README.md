@@ -60,6 +60,8 @@ for qualified VLC, GStreamer and OBS build profiles and platform limits.
 - LiveCC and FileCC congestion control;
 - AES-CTR with 128-, 192-, or 256-bit keys and runtime key rotation;
 - released, opt-in AES-GCM extension with authenticated payloads;
+- Sender-side MPEG-TS service and PID filtering with PAT/PMT regeneration,
+  live service switching, optional CBR stuffing and per-service statistics;
 - Row, Column, and Matrix packet-filter FEC;
 - Broadcast and Backup connection groups for supported Live use cases;
 - Stream ID, socket-option, statistics, logging, and file-helper APIs;
@@ -117,6 +119,14 @@ cmake --install build-install --prefix "$PWD/stage"
 
 See [Building and installing](docs/building.md) for shared libraries, build
 options, platform notes, and troubleshooting.
+
+### Optional MPEG-TS Service Filter
+
+Standard builds include the [MPEG-TS Service Filter](docs/packet-filter.md).
+Activate it on a sending socket with `SRTO_PACKETFILTER`, for example
+`pid,service:101`. Filtering is off by default. To omit the plugin entirely,
+pass `-DROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=OFF` when configuring CMake.
+FEC remains available.
 
 ## Use from CMake
 
@@ -236,7 +246,7 @@ Start with the [documentation index](docs/README.md):
 - [Reliable control-message profile](docs/control-profile.md)
 - [Rendezvous](docs/rendezvous.md)
 - [Connection groups](docs/connection-groups.md)
-- [Packet-filter FEC](docs/packet-filter.md)
+- [MPEG-TS PID filtering and FEC](docs/packet-filter.md)
 - [Live timing](docs/live-timing.md)
 - [Statistics](docs/statistics.md)
 - [Logging](docs/logging.md)

@@ -193,7 +193,7 @@ reconstruction allocations. The 128-column ceiling is retained as bounded
 resource protection and means that complete FEC option-range parity is not
 claimed. The qualified common geometries remain interoperable.
 
-Packet filtering reduces payload capacity and changes statistics. Applications
+FEC reduces payload capacity and changes statistics. Applications
 must validate expected loss bursts and overhead rather than enabling a filter
 without a traffic-specific geometry. See [Packet-filter FEC](packet-filter.md).
 
@@ -235,9 +235,14 @@ See [Recovery validation](testing.md#live-and-file-recovery-contracts).
 ## Timing and media scope
 
 Robotweax provides SRT pacing, TSBPD delivery, source-time metadata, and timing
-measurement support. It is not a media parser, MPEG-TS muxer, PCR generator, or
-general-purpose PCR repacer. Applications remain responsible for media clock
-discipline and for generating coherent source timestamps.
+measurement support. The optional [MPEG-TS Service Filter](packet-filter.md)
+selects PIDs or programs from aligned 188-byte packets and regenerates PAT
+and PMT sections in service mode. Applications remain responsible for
+multiplexing, PCR generation and pacing, and coherent source timestamps.
+CBR mode preserves the packet count of a paced input. It cannot guarantee
+packet spacing or bounded delay when the sender falls behind. See the
+[ARM64 timing results](service-filter-qualification.md#arm64-cbr-timing)
+before sizing a multi-stream deployment.
 
 Loopback timing evidence does not cover every NIC, kernel scheduler, virtual
 machine, clock source, or wide-area network. Validate timing on representative

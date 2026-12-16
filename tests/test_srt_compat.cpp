@@ -9113,3 +9113,34 @@ TEST(srt_compat_explicit_livecc_caps_file_profile_messages)
     REQUIRE_EQ(srt_close(socket), 0);
     REQUIRE_EQ(srt_cleanup(), 0);
 }
+#if !ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+TEST(srt_compat_disabled_mpegts_filter_rejects_pid_and_preserves_fec)
+{
+    const auto socket = srt_create_socket();
+    REQUIRE(socket != SRT_INVALID_SOCK);
+    auto configure = [&](std::string_view text) {
+        return srt_setsockflag(socket, SRTO_PACKETFILTER, text.data(),
+            static_cast<int>(text.size()));
+    };
+    constexpr std::string_view fec = "fec,cols:4";
+    REQUIRE_EQ(configure(fec), 0);
+    for (auto config :
+        {"pid,service:101", "pid,keep:0", "pid,drop:1,mode:cbr"}) {
+        REQUIRE_EQ(configure(config), SRT_ERROR);
+        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVPARAM);
+    }
+    std::array<char, 32> value {};
+    int size = static_cast<int>(value.size());
+    REQUIRE_EQ(
+        srt_getsockflag(socket, SRTO_PACKETFILTER, value.data(), &size), 0);
+    REQUIRE_EQ(std::string_view(value.data()), fec);
+    ROBOTWEAX_SRT_SERVICE_STATS stats {};
+    size = static_cast<int>(sizeof(stats));
+    REQUIRE_EQ(
+        srt_getsockflag(socket, SRTO_ROBOTWEAX_SERVICE_STATS, &stats, &size),
+        SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
+    REQUIRE_EQ(srt_close(socket), 0);
+    REQUIRE_EQ(srt_cleanup(), 0);
+}
+#endif

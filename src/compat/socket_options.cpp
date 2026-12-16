@@ -222,6 +222,9 @@ int get_socket_option(
     }
 #endif
     if (option == SRTO_EVENT || option == SRTO_SNDDATA
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+        || option == SRTO_ROBOTWEAX_SERVICE_STATS
+#endif
         || option == SRTO_RCVDATA) {
         std::shared_ptr<ConnectionRuntime> runtime;
         {
@@ -232,6 +235,15 @@ int get_socket_option(
             }
             runtime = socket.runtime;
         }
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+        if (option == SRTO_ROBOTWEAX_SERVICE_STATS) {
+            ROBOTWEAX_SRT_SERVICE_STATS stats {};
+            if (!runtime || !runtime->service_statistics(stats)) {
+                return unsupported_option();
+            }
+            return write_value(value, value_size, stats);
+        }
+#endif
         if (option == SRTO_EVENT) {
             const auto readiness = socket_readiness(handle);
             if (!readiness.exists) {
@@ -823,6 +835,32 @@ static int set_socket_option_value(SocketRecord& socket, SRT_SOCKOPT option,
                 : SRT_EBOUNDSOCK);
         return SRT_ERROR;
     }
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    // Only the local selection may change. Never renegotiate a wire
+    // filter or change the send path on an established connection.
+    if (option == SRTO_PACKETFILTER && socket.state == SRTS_CONNECTED
+        && socket.native_options.pid_filter()
+        && !socket.native_options.pid_filter()->services().empty()) {
+        if (!value || !value_size) {
+            return invalid_parameter();
+        }
+        const std::string_view config {static_cast<const char*>(value),
+            static_cast<std::size_t>(value_size)};
+        if (!config.starts_with("pid,service:")) {
+            return invalid_parameter();
+        }
+        if (config == socket.native_options.packet_filter()) {
+            return 0;
+        }
+        const auto wire_filter =
+            socket.native_options.packet_filter_configuration();
+        if (socket.native_options.set_packet_filter(config) != Error::none) {
+            return invalid_parameter();
+        }
+        socket.native_options.set_effective_packet_filter(wire_filter);
+        return 0;
+    }
+#endif
     if (is_pre_connection(option)
         && is_connection_state(socket.state)
         && !socket.listen_callback_active) {
@@ -1390,6 +1428,11 @@ static int set_socket_option_value(SocketRecord& socket, SRT_SOCKOPT option,
                 || options.npd_policy != ROBOTWEAX_SRT_EXTENSION_OFF)
             && parsed != static_cast<std::int32_t>(SRTT_LIVE))
             return invalid_parameter();
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+        if (socket.native_options.pid_filter() && parsed != SRTT_LIVE) {
+            return invalid_parameter();
+        }
+#endif
         SocketOptions selected = socket.native_options;
         if (selected.packet_filter_configuration().sensor_profile()
             && parsed != static_cast<std::int32_t>(SRTT_SENSOR)
@@ -1474,6 +1517,12 @@ static int set_socket_option_value(SocketRecord& socket, SRT_SOCKOPT option,
                 && configuration != sensor_profile_filter_v1)) {
             return invalid_parameter();
         }
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+        if ((options.group_connect || socket.group_id != SRT_INVALID_SOCK)
+            && configuration.starts_with("pid,")) {
+            return invalid_parameter();
+        }
+#endif
         if (socket.native_options.set_packet_filter(
                 configuration) != Error::none) {
             return invalid_parameter();
@@ -1560,6 +1609,11 @@ static int set_socket_option_value(SocketRecord& socket, SRT_SOCKOPT option,
                         == FecPolicy::arqfirst))) {
             return invalid_parameter();
         }
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+        if (parsed && socket.native_options.pid_filter()) {
+            return invalid_parameter();
+        }
+#endif
         options.group_connect = parsed;
         return 0;
     }

@@ -4,6 +4,8 @@
 #include "robotweax/srt/packet.hpp"
 
 #include <array>
+#include <bitset>
+#include <optional>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -17,6 +19,49 @@ inline constexpr std::size_t fec_filter_header_size = 4;
 inline constexpr std::size_t experimental_member_filter_overhead = 23;
 inline constexpr std::string_view sensor_profile_filter_v1 =
     "fec-sensor-v1,cols:4,rows:1,arq:never";
+
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+// Local MPEG-TS selection is never advertised as a wire filter.
+class PidPacketFilter {
+public:
+    [[nodiscard]] static std::optional<PidPacketFilter> parse(
+        std::string_view text) noexcept;
+
+    [[nodiscard]] std::string_view view() const noexcept
+    {
+        return {text_.data(), text_size_};
+    }
+
+    [[nodiscard]] bool cbr() const noexcept
+    {
+        return cbr_;
+    }
+    static void write_null_packet(std::span<std::byte, 188> packet) noexcept;
+
+    static constexpr std::size_t maximum_services = 8;
+    [[nodiscard]] std::span<const std::uint16_t> services() const noexcept
+    {
+        return {services_.data(), service_count_};
+    }
+
+    // For stateless keep/drop lists only. Service selection needs per-connection PSI.
+    // Returns the retained length (possibly zero), or nullopt for
+    // malformed framing or insufficient output space.
+    [[nodiscard]] std::optional<std::size_t> filter(
+        std::span<const std::byte> input,
+        std::span<std::byte> output) const noexcept;
+
+private:
+    PidPacketFilter() = default;
+    std::bitset<8192> selected_ {};
+    bool keep_ = false;
+    bool cbr_ = false;
+    std::array<std::uint16_t, maximum_services> services_ {};
+    std::size_t service_count_ = 0;
+    std::array<char, maximum_packet_filter_configuration_size> text_ {};
+    std::size_t text_size_ = 0;
+};
+#endif
 
 struct FecControlHeader {
     std::int8_t group_index = -1;

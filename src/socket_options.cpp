@@ -412,6 +412,11 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
             && value == 0) {
             return Error::invalid_state;
         }
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+        if (pid_filter_ && value == 0) {
+            return Error::invalid_state;
+        }
+#endif
 #ifdef ENABLE_AEAD_API_PREVIEW
         if (crypto_mode_ == CryptoMode::aes_gcm
             && !supports_aes_gcm_transport_bundle(transmission_type_,
@@ -442,6 +447,11 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
             }
             return Error::none;
         }
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+        if (pid_filter_) {
+            return Error::invalid_state;
+        }
+#endif
         if (value == static_cast<std::int64_t>(TransmissionType::file)) {
             if (packet_filter_configuration_.sensor_profile()
                 || packet_filter_configuration_.experimental()
@@ -660,9 +670,24 @@ Error SocketOptions::set_packet_filter(
         && !configuration.empty()) {
         return Error::invalid_state;
     }
-    const auto parsed =
-        parse_packet_filter_configuration(
-            configuration);
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    if (configuration.starts_with("pid,")) {
+        const auto filter = PidPacketFilter::parse(configuration);
+        if (!filter || transmission_type_ != TransmissionType::live
+            || !message_api_) {
+            return Error::invalid_state;
+        }
+        try {
+            pid_filter_ = std::make_shared<const PidPacketFilter>(*filter);
+        } catch (const std::bad_alloc&) {
+            return Error::io_error;
+        }
+        ++service_revision_;
+        set_effective_packet_filter({});
+        return Error::none;
+    }
+#endif
+    const auto parsed = parse_packet_filter_configuration(configuration);
     if (!parsed) {
         return parsed.error;
     }
@@ -705,6 +730,9 @@ Error SocketOptions::set_packet_filter(
         if (candidate.maximum_payload_size_limit() == 0U)
             return Error::invalid_state;
     }
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    pid_filter_.reset();
+#endif
     packet_filter_configuration_ =
         parsed.configuration;
     if (packet_filter_configuration_.sensor_profile()) {
@@ -724,6 +752,11 @@ Error SocketOptions::set_congestion_controller(
     if (!parse_congestion_controller(name, parsed)) {
         return Error::invalid_state;
     }
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    if (pid_filter_ && is_experimental_congestion_controller(parsed)) {
+        return Error::invalid_state;
+    }
+#endif
     if (is_experimental_congestion_controller(parsed)
         && (transmission_type_ != TransmissionType::live || !tsbpd_mode_
             || !message_api_ || rendezvous_

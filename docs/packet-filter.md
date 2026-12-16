@@ -1,11 +1,208 @@
-# Packet-filter FEC
+# SRT packet filters
+
+## Build and activation
+
+Robotweax Transport ships the **MPEG-TS Service Filter** as an optional
+built-in plugin. Standard builds include it. Each socket starts with
+filtering disabled. No external plugin loader, FFmpeg or TSDuck library
+is required. Only the sending library needs this feature.
+
+To omit the PID parser, service discovery, table regeneration, CBR stuffing
+and filter statistics from a build, configure the library with
+
+```sh
+cmake -S . -B build-minimal -DROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=OFF
+cmake --build build-minimal --parallel
+```
+
+With the option off, setting a `pid,` filter on a new socket returns
+`SRT_ERROR` with `SRT_EINVPARAM` and leaves the previous configuration
+intact. The service statistics query returns `SRT_EINVOP`. FEC remains
+available in both builds.
+
+The `RobotweaxSRT::srt` CMake target and pkg-config compile flags define
+`ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER` as `1` or `0`. Use `#if` to check the
+value. The public C headers declare the same options and structures in both
+builds. Applications using headers directly or loading a different shared
+library should check the result of `srt_setsockflag` before sending media.
+
+## MPEG-TS PID filtering
+
+Use the built-in `pid` filter on a sending Live/Message socket to select
+packets from a multi-program transport stream (MPTS). Configure
+`SRTO_PACKETFILTER` before binding, listening, or connecting. Select a service
+by program number to extract a single-program transport stream (SPTS).
+
+```c
+const char filter[] = "pid,service:101";
+if (srt_setsockflag(sender, SRTO_PACKETFILTER, filter,
+                    (int)(sizeof(filter) - 1)) == SRT_ERROR) {
+    return SRT_ERROR;
+}
+```
+
+### Service selection
+
+Use `pid,service:101,102` to retain two programs. Supply 1 to 8 distinct
+service IDs from 1 through 65535 in decimal or hexadecimal. These are
+the program numbers in the input Program Association Table (PAT).
+For example, list the IDs and stream assignments of a captured multiplex
+with `ffprobe -v error -show_programs input.ts`.
+
+Each connection learns the selected PMT PIDs from a complete, current PAT.
+It emits a new PAT containing only the selected programs present in that
+table, retaining the transport stream ID and starting version. If none are present
+the output PAT has no programs. Each selected Program Map Table (PMT)
+is reassembled and repacketized with its program and elementary stream
+descriptors, PCR PID, and stream entries intact. Both tables receive
+new CRCs and output continuity counters. The filter follows PAT and PMT
+changes, including service removal, and ignores incomplete or CRC-invalid
+table updates.
+
+Media starts after the filter reads a valid PMT. It forwards all listed
+elementary streams and the PCR PID, including a separate clock stream.
+Shared PIDs are forwarded once. Media packets retain their original
+timestamps and continuity counters. Sections can span sends. A long PMT
+uses spare output capacity or continues in later available packet slots.
+
+Use clear MPEG-TS programs with standard PAT/PMT sections up to 1024 bytes.
+SRT transport encryption remains available. The filter does not regenerate
+DVB service information, EPG or conditional-access tables, or retime PCRs.
+
+### Explicit PID lists
+
+For manual control, configure a keep or drop list instead.
+
+```c
+const char filter[] = "pid,keep:0,0x100,0x101,0x102";
+if (srt_setsockflag(sender, SRTO_PACKETFILTER, filter,
+                    (int)(sizeof(filter) - 1)) == SRT_ERROR) {
+    return SRT_ERROR;
+}
+```
+
+- `pid,keep:0,0x100,0x101,0x102` forwards only the listed PIDs.
+- `pid,drop:0x1fff` removes null packets and forwards everything else.
+
+Supply one or more distinct PIDs from 0 through 8191 in decimal or
+`0x` hexadecimal, separated by commas without spaces. The 512-byte limit
+includes the filter name. Omit the terminating NUL.
+
+Choose the PAT, PMT, PCR and elementary stream PIDs needed by your
+decoder. Explicit lists pass the original tables through unchanged.
+
+### Preserve a constant bitrate
+
+By default the sender removes discarded packets to save bandwidth. Append
+`,mode:cbr` to a service, keep or drop list to preserve the input packet
+count and message sizes. For example, `pid,service:101,mode:cbr` replaces
+unused slots with MPEG-TS null packets (PID 8191). Selected media and PCR
+packets keep their input positions. The application must supply a paced
+CBR input. This option does not convert a variable-rate source to CBR or
+guarantee constant spacing of UDP datagrams.
+
+### Switch services while connected
+
+Start the socket with a service selection. On the connected sender, call
+the same setter to change the list or toggle CBR mode.
+
+```c
+const char next[] = "pid,service:102,mode:cbr";
+if (srt_setsockflag(sender, SRTO_PACKETFILTER, next,
+                    (int)(sizeof(next) - 1)) == SRT_ERROR) {
+    return SRT_ERROR;
+}
+```
+
+The change applies to subsequent sends. Already queued messages keep
+their original contents. Retained services keep their learned stream PIDs.
+Removed services stop immediately. New services wait for the next complete
+PAT and valid PMT. The next output PAT advances its version and continues
+the output continuity counter. Decoder startup can also depend on a video
+keyframe. Invalid updates leave the prior selection intact. Switching to
+or from an explicit PID list or FEC requires a new connection.
+
+### Measure service bandwidth
+
+Read the local sender counters with `SRTO_ROBOTWEAX_SERVICE_STATS`. The
+query requires a connected service-filter socket. It leaves the counters
+intact. They start at connection establishment and reset when a different
+service configuration takes effect. Reapplying the identical string preserves
+the counters.
+
+```c
+ROBOTWEAX_SRT_SERVICE_STATS stats = {0};
+int size = (int)sizeof(stats);
+if (srt_getsockflag(sender, SRTO_ROBOTWEAX_SERVICE_STATS,
+                    &stats, &size) == 0 && stats.elapsed_us > 0) {
+    for (uint32_t i = 0; i < stats.service_count; ++i) {
+        const ROBOTWEAX_SRT_SERVICE_COUNTERS *s = &stats.services[i];
+        double mbps = 8.0 * (s->media_bytes + s->pmt_bytes) / stats.elapsed_us;
+        printf("Service %u, %.3f Mbps\n", (unsigned)s->service_id, mbps);
+    }
+}
+```
+
+`input_bytes` and `output_bytes` count accepted TS data before and after
+selection. `null_bytes` counts generated stuffing. Per-service media includes
+PCR packets. Each service counts shared media independently, while output
+counts each packet once. PAT bytes only contribute to the aggregate. PMT
+PID zero indicates a service absent from the current PAT or still awaiting
+discovery. These counters exclude SRT headers, encryption and retransmissions.
+For interval rates, use differences between snapshots of the same selection.
+
+### Send behavior
+
+Each send must fit the configured payload limit and contain complete,
+188-byte TS packets, each starting with sync byte `0x47`. A 1,316-byte
+message holds seven packets. Invalid framing fails the whole send with
+`SRT_EINVALMSGAPI`. Retained media packets stay byte-for-byte intact and in
+order. A successful send returns the original
+input length. If nothing survives, no SRT message or sequence number is
+allocated and `srt_sendmsg2` sets `msgno` to `SRT_MSGNO_NONE`.
+
+Selection runs locally before queueing, encryption and retransmission.
+It requires no peer extension and reserves no header bytes. A listener
+passes its selection to accepted sockets for their outgoing messages.
+The option selects one local filter at a time. Setting a new valid
+configuration replaces the previous one. PID filtering requires an individual Live/Message socket. File, Stream,
+Sensor, Control and connection groups are unsupported.
+
+### Reproduce the impaired loopback test
+
+With FFmpeg and Python 3.10+ installed, build the shared library and pass
+its path to the test. On macOS use the equivalent `.dylib` path.
+
+```sh
+cmake -S . -B build-soak -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-soak --target robotweax_srt
+python3 interop/run_service_filter_soak.py build-soak/librobotweax-srt.so --seconds 60
+```
+
+Pass `--receiver-library /path/to/libsrt.so` to use an independent SRT
+receiver such as Haivision SRT 1.5.7. Only the sender needs the plugin.
+
+The test generates two programs at a combined 4 Mbps, sends service 101
+in CBR mode over encrypted loopback with 300 ms latency, and drops every
+hundredth original SRT data packet. It checks retransmissions, message
+sizes, TS packet positions, retained media and PCR bytes, and decoded
+audio and video frame hashes. Increase the duration for longer runs.
+The test writes temporary files and uses roughly 1 MB per second of input
+duration for the two TS files together.
+
+### Independent analysis and benchmarking
+
+See [MPEG-TS service filter qualification](service-filter-qualification.md)
+for TSDuck checks, timing limits and sender CPU measurements at 100 Mbps.
+
+## Packet-filter FEC
 
 Robotweax Transport provides a built-in, allocation-bounded Forward Error Correction
 (FEC) packet filter for Live/Message transport. The filter is negotiated during
 HSv5 establishment and remains separate from socket I/O, encryption, and ARQ
 reliability policy.
 
-## Configuration
+### FEC configuration
 
 Configure `SRTO_PACKETFILTER` before `srt_bind`, `srt_listen`, or
 `srt_connect`. The supported grammar is:

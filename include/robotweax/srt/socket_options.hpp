@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string_view>
 
@@ -271,8 +272,28 @@ public:
     }
     [[nodiscard]] std::string_view packet_filter() const noexcept
     {
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+        if (pid_filter_) {
+            return pid_filter_->view();
+        }
+#endif
         return packet_filter_configuration_.view();
     }
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    [[nodiscard]] std::uint64_t service_revision() const noexcept
+    {
+        return service_revision_;
+    }
+    [[nodiscard]] std::shared_ptr<const PidPacketFilter>
+    pid_filter_shared() const noexcept
+    {
+        return pid_filter_;
+    }
+    [[nodiscard]] const PidPacketFilter* pid_filter() const noexcept
+    {
+        return pid_filter_.get();
+    }
+#endif
     [[nodiscard]] const PacketFilterConfiguration&
     packet_filter_configuration() const noexcept
     {
@@ -538,6 +559,10 @@ private:
     FecPolicy fec_policy_ = FecPolicy::always;
     bool sender_tail_probe_ = false;
     bool rendezvous_ = false;
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    std::shared_ptr<const PidPacketFilter> pid_filter_;
+    std::uint64_t service_revision_ = 0;
+#endif
     bool message_api_ = true;
     TransmissionType transmission_type_ = TransmissionType::live;
     CongestionController congestion_controller_ =
