@@ -136,7 +136,22 @@ void finish_close(DeferredClose close) noexcept
         std::lock_guard lock(close.record->mutex);
         close.record->state = SRTS_CLOSED;
         if (close.record->callback_retire_deferred) {
-            retire_now = false;
+            const bool break_active = close.record->break_callback
+                && close.record->break_callback->pending_or_running();
+            const bool retiring_active = close.record->retiring_break_callback
+                && close.record->retiring_break_callback->running();
+            const bool handshake_active =
+                close.record->connect_handshake_operation
+                && close.record->connect_handshake_operation
+                       ->callback_running();
+            if (break_active || retiring_active || handshake_active) {
+                retire_now = false;
+            } else {
+                close.record->callback_retire_deferred = false;
+                close.record->break_callback.reset();
+                close.record->retiring_break_callback.reset();
+                close.record->connect_handshake_operation.reset();
+            }
         } else {
             close.record->break_callback.reset();
             close.record->retiring_break_callback.reset();
@@ -478,9 +493,9 @@ void retire_idle_channel(const std::shared_ptr<DatagramChannel>& channel,
         channel, deadline, generation);
 }
 
-void shutdown_record(
-    const std::shared_ptr<SocketRecord>& record,
-    bool honor_linger, bool broken_connection) noexcept
+void shutdown_record(const std::shared_ptr<SocketRecord>& record,
+    bool honor_linger, bool broken_connection,
+    bool wait_break_callbacks = true) noexcept
 {
     // Capture before moving ownership out of the record. Cleanup invalidates
     // this admission even if an in-flight close finishes after the next start.
@@ -589,6 +604,15 @@ void shutdown_record(
                 record->listener_cookie_secret);
             break_callback = record->break_callback;
             retiring_break_callback = record->retiring_break_callback;
+            if (!wait_break_callbacks) {
+                const bool break_active =
+                    break_callback && break_callback->cancel_if_unsubmitted();
+                const bool retiring_active = retiring_break_callback
+                    && retiring_break_callback->cancel();
+                if (break_active || retiring_active) {
+                    record->callback_retire_deferred = true;
+                }
+            }
             if ((break_callback && break_callback->running_on_current_thread())
                 || (retiring_break_callback
                     && retiring_break_callback->running_on_current_thread())
@@ -602,6 +626,9 @@ void shutdown_record(
         }
     }
     const auto wait_for_break_callbacks = [&] {
+        if (!wait_break_callbacks) {
+            return;
+        }
         if (break_callback)
             break_callback->wait_or_cancel();
         if (retiring_break_callback)
@@ -963,7 +990,10 @@ void SocketRegistry::close_failed(SRTSOCKET socket) noexcept
     if (record == nullptr) {
         return;
     }
-    shutdown_record(record, true, true);
+    // Internal closers (such as group send retiring failed members on the
+    // sending thread) cancel unsubmitted break callbacks and defer retirement
+    // for already-committed callbacks instead of blocking on application code.
+    shutdown_record(record, true, true, false);
 }
 
 void SocketRegistry::clear(bool drain_live_linger) noexcept
@@ -998,7 +1028,7 @@ void SocketRegistry::clear(bool drain_live_linger) noexcept
     }
     for (const auto& bucket : drained) {
         for (const auto& entry : bucket) {
-            shutdown_record(entry.second, false, false);
+            shutdown_record(entry.second, false, false, false);
         }
     }
     if (drain_live_linger) {
@@ -1030,7 +1060,8 @@ void SocketRegistry::complete_deferred_callback_retire(
             record->retiring_break_callback.reset();
         if (record->state == SRTS_CLOSED && record->callback_retire_deferred
             && !record->retiring_break_callback
-            && (!record->break_callback || !record->break_callback->running())
+            && (!record->break_callback
+                || !record->break_callback->pending_or_running())
             && (!record->connect_handshake_operation
                 || !record->connect_handshake_operation->callback_running())) {
             record->callback_retire_deferred = false;

@@ -854,4 +854,133 @@ TEST(acp1_rendezvous_rejects_wire_tampering_and_tolerates_bounded_forged_proofs)
         }
     }
 }
+
+TEST(
+    acp1_rendezvous_ignores_spoofed_unauthenticated_rejections_within_tolerance)
+{
+    constexpr std::string_view secret = "acp1-rendezvous-rejection-tolerance";
+    struct RejectionInjectState {
+        std::shared_ptr<compat::DatagramChannel> channel;
+        std::atomic_uint injected {0};
+        unsigned count_to_inject = 0;
+        bool drop_real_wave = false;
+    };
+    const auto hook = +[](std::span<const std::byte> bytes, IpEndpoint peer,
+                           void* opaque) noexcept -> UdpIoResult {
+        auto& st = *static_cast<RejectionInjectState*>(opaque);
+        const auto decoded = decode_handshake_datagram(bytes);
+        if (decoded && st.injected.load() < st.count_to_inject) {
+            const unsigned remaining = st.count_to_inject - st.injected.load();
+            for (unsigned i = 0; i < remaining; ++i) {
+                HandshakeAction rej {};
+                rej.kind = HandshakeActionKind::send;
+                rej.packet.version = 5;
+                rej.packet.request = static_cast<HandshakeRequest>(
+                    1'000 + static_cast<int>(SRT_REJ_PEER));
+                rej.packet.socket_id = decoded.message.packet.socket_id;
+                rej.packet.syn_cookie = 0U;
+                std::array<std::byte, 128> wire {};
+                const auto encoded = encode_handshake_datagram(
+                    rej, decoded.control.timestamp, 0U, wire);
+                if (encoded) {
+                    (void)st.channel->socket.send_to(
+                        std::span {wire}.first(encoded.bytes_written), peer);
+                    st.injected.fetch_add(1U);
+                }
+            }
+            if (st.drop_real_wave) {
+                return {.bytes_transferred = bytes.size()};
+            }
+        }
+        return st.channel->socket.send_to(bytes, peer);
+    };
+
+    // Part A: 3 unauthenticated wire rejections (<= 4 tolerance) are ignored
+    // and the legitimate ACP1 rendezvous completes.
+    {
+        Sockets sockets;
+        const std::array handles {sockets.create(), sockets.create()};
+        std::array<sockaddr_storage, 2> addresses {};
+        std::array<int, 2> sizes {};
+        RejectionInjectState inject {};
+        inject.count_to_inject = 3U;
+        for (unsigned i = 0; i < 2; ++i) {
+            set(handles[i], SRTO_CRYPTOMODE, 2);
+            set(handles[i], SRTO_ROBOTWEAX_ACP1_REQUIRED, 1);
+            set(handles[i], SRTO_ROBOTWEAX_SESSIONAUTH, 1);
+            set(handles[i], SRTO_RENDEZVOUS, 1);
+            set(handles[i], SRTO_CONNTIMEO, 1000);
+            REQUIRE_EQ(srt_setsockflag(handles[i], SRTO_PASSPHRASE,
+                           secret.data(), secret.size()),
+                0);
+            bind_loopback(handles[i], false, addresses[i], sizes[i]);
+        }
+        inject.channel =
+            compat::SocketRegistry::instance().find(handles[0])->channel;
+        inject.channel->set_send_hook_for_testing(hook, &inject);
+        int left = SRT_ERROR, right = SRT_ERROR;
+        std::thread t0([&] {
+            left = srt_connect(handles[0],
+                reinterpret_cast<sockaddr*>(&addresses[1]), sizes[1]);
+        });
+        std::thread t1([&] {
+            right = srt_connect(handles[1],
+                reinterpret_cast<sockaddr*>(&addresses[0]), sizes[0]);
+        });
+        t0.join();
+        t1.join();
+        inject.channel->set_send_hook_for_testing(nullptr, nullptr);
+        REQUIRE_EQ(inject.injected.load(), 3U);
+        REQUIRE_EQ(left, 0);
+        REQUIRE_EQ(right, 0);
+        for (auto handle : handles) {
+            REQUIRE_EQ(srt_getsockstate(handle), SRTS_CONNECTED);
+            REQUIRE(active(handle));
+        }
+    }
+
+    // Part B: 5 unauthenticated wire rejections (> 4 tolerance) fail closed
+    // with SRT_ESECFAIL instead of hanging or accepting on the first packet.
+    {
+        Sockets sockets;
+        const std::array handles {sockets.create(), sockets.create()};
+        std::array<sockaddr_storage, 2> addresses {};
+        std::array<int, 2> sizes {};
+        RejectionInjectState inject {};
+        inject.count_to_inject = 5U;
+        inject.drop_real_wave = true;
+        for (unsigned i = 0; i < 2; ++i) {
+            set(handles[i], SRTO_CRYPTOMODE, 2);
+            set(handles[i], SRTO_ROBOTWEAX_ACP1_REQUIRED, 1);
+            set(handles[i], SRTO_ROBOTWEAX_SESSIONAUTH, 1);
+            set(handles[i], SRTO_RENDEZVOUS, 1);
+            set(handles[i], SRTO_CONNTIMEO, 1000);
+            REQUIRE_EQ(srt_setsockflag(handles[i], SRTO_PASSPHRASE,
+                           secret.data(), secret.size()),
+                0);
+            bind_loopback(handles[i], false, addresses[i], sizes[i]);
+        }
+        inject.channel =
+            compat::SocketRegistry::instance().find(handles[0])->channel;
+        inject.channel->set_send_hook_for_testing(hook, &inject);
+        int right_result = 0;
+        int right_error = 0;
+        std::thread t0([&] {
+            (void)srt_connect(handles[0],
+                reinterpret_cast<sockaddr*>(&addresses[1]), sizes[1]);
+        });
+        std::thread t1([&] {
+            right_result = srt_connect(handles[1],
+                reinterpret_cast<sockaddr*>(&addresses[0]), sizes[0]);
+            right_error = srt_getlasterror(nullptr);
+        });
+        t1.join();
+        (void)srt_close(handles[0]);
+        t0.join();
+        inject.channel->set_send_hook_for_testing(nullptr, nullptr);
+        REQUIRE_EQ(inject.injected.load(), 5U);
+        REQUIRE_EQ(right_result, SRT_ERROR);
+        REQUIRE_EQ(right_error, static_cast<int>(SRT_ESECFAIL));
+    }
+}
 #endif

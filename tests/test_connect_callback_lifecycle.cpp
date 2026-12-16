@@ -873,3 +873,62 @@ TEST(connect_callback_lifecycle_saturated_worker_closes_queued_break)
     REQUIRE_EQ(state->calls_at_close.load(), 1U);
     REQUIRE_EQ(state->calls.load(), 1U);
 }
+
+TEST(
+    connect_callback_lifecycle_after_complete_before_close_and_close_failed_defers_wait)
+{
+    using namespace robotweax::srt;
+    using namespace robotweax::srt::compat;
+
+    // Part A (P2-L4): Internal close_failed() (used by group send retiring a
+    // failed member on the sending thread) does NOT block on a held committed
+    // break callback; it defers socket retirement until the callback finishes.
+    {
+        REQUIRE_EQ(srt_startup(), 0);
+        const auto socket = srt_create_socket();
+        const auto record = SocketRegistry::instance().find(socket);
+        REQUIRE(record != nullptr);
+        const auto channel = std::make_shared<DatagramChannel>();
+        const auto runtime = std::make_shared<ConnectionRuntime>(
+            ConnectionRuntime::Configuration {.channel = channel,
+                .peer = IpEndpoint::loopback(9'102),
+                .peer_socket_id = 43,
+                .initial_sequence = SequenceNumber {1},
+                .flow_window_packets = 64});
+        {
+            std::lock_guard lock(record->mutex);
+            record->state = SRTS_CONNECTED;
+            record->peer_endpoint = IpEndpoint::loopback(9'102);
+            record->runtime = runtime;
+        }
+        HeldConnectCallback gate {};
+        REQUIRE_EQ(
+            srt_connect_callback(socket, HeldConnectCallback::run, &gate), 0);
+        runtime->mark_broken(0);
+        REQUIRE(wait_finished(gate.entered));
+
+        // close_failed() must return promptly while the callback is still held.
+        auto internal_close = std::async(std::launch::async, [&] {
+            SocketRegistry::instance().close_failed(socket);
+        });
+        REQUIRE_EQ(internal_close.wait_for(500ms), std::future_status::ready);
+        internal_close.get();
+        // Record remains registered until the held callback completes.
+        REQUIRE(SocketRegistry::instance().find(socket) == record);
+        {
+            std::lock_guard lock(record->mutex);
+            REQUIRE_EQ(record->state, SRTS_CLOSED);
+            REQUIRE(record->callback_retire_deferred);
+        }
+
+        // Release the callback and verify explicit srt_close() returns only
+        // AFTER after_complete has already retired the socket record.
+        auto external_close = std::async(std::launch::async, [&] {
+            return srt_close(socket);
+        });
+        gate.unblock();
+        REQUIRE_EQ(external_close.get(), 0);
+        REQUIRE(SocketRegistry::instance().find(socket) == nullptr);
+        REQUIRE_EQ(srt_cleanup(), 0);
+    }
+}

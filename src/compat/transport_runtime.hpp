@@ -1030,6 +1030,10 @@ public:
     [[nodiscard]] RuntimeStatisticsSnapshot statistics(
         bool clear_interval, bool instantaneous) noexcept;
     [[nodiscard]] RuntimeResponseHealth response_health() const noexcept;
+    // Snapshot failover eligibility and the sequence cursor together without
+    // copying the full ACK interval history on each readiness query.
+    [[nodiscard]] std::optional<ValidatedPeerAck>
+    group_failover_ack() const noexcept;
     [[nodiscard]] GroupAckTrackingSnapshot group_ack_tracking() const noexcept;
     void prune_group_ack_tracking_before(std::uint64_t local_position) noexcept;
     [[nodiscard]] bool caller_committed() const noexcept;
