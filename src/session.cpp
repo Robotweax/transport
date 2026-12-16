@@ -459,12 +459,18 @@ void ReliabilitySession::record_sender_dropped_range(
     std::uint64_t start_position, std::uint64_t end_position) noexcept
 {
     start_position = (std::max)(start_position, group_ack_prune_floor_);
-    if (!group_ack_tracking_enabled_ || start_position >= end_position
-        || ack_interval_overflow_) {
+    if (!group_ack_tracking_enabled_ || start_position >= end_position) {
+        return;
+    }
+    if (ack_interval_overflow_) {
+        ack_interval_overflow_high_water_ =
+            (std::max)(ack_interval_overflow_high_water_, end_position);
         return;
     }
     if (!sender_dropped_ranges_.insert(start_position, end_position)) {
         ack_interval_overflow_ = true;
+        ack_interval_overflow_high_water_ =
+            (std::max)(ack_interval_overflow_high_water_, end_position);
         ++ack_interval_overflow_events_;
     }
 }
@@ -478,7 +484,12 @@ void ReliabilitySession::record_authenticated_peer_ack(
     }
     const std::uint64_t previous = authenticated_peer_ack_watermark_;
     authenticated_peer_ack_watermark_ = floor_position;
-    if (!group_ack_tracking_enabled_ || ack_interval_overflow_) {
+    if (!group_ack_tracking_enabled_) {
+        return;
+    }
+    if (ack_interval_overflow_) {
+        ack_interval_overflow_high_water_ =
+            (std::max)(ack_interval_overflow_high_water_, floor_position);
         return;
     }
     const std::uint64_t clean_start =
@@ -487,6 +498,8 @@ void ReliabilitySession::record_authenticated_peer_ack(
         && !clean_ack_ranges_.insert_difference(
             clean_start, floor_position, sender_dropped_ranges_)) {
         ack_interval_overflow_ = true;
+        ack_interval_overflow_high_water_ =
+            (std::max)(ack_interval_overflow_high_water_, floor_position);
         ++ack_interval_overflow_events_;
     }
 }
@@ -500,6 +513,11 @@ void ReliabilitySession::prune_group_ack_tracking_before(
     group_ack_prune_floor_ = (std::max)(group_ack_prune_floor_, local_position);
     clean_ack_ranges_.prune_before(local_position);
     sender_dropped_ranges_.prune_before(local_position);
+    if (ack_interval_overflow_
+        && group_ack_prune_floor_ >= ack_interval_overflow_high_water_) {
+        ack_interval_overflow_ = false;
+        ack_interval_overflow_high_water_ = 0;
+    }
 }
 
 GroupFloorAckResult ReliabilitySession::acknowledge_group_floor(

@@ -85,6 +85,8 @@ private:
     static constexpr std::size_t
         maximum_concurrent_peer_auth_setups_per_source = 2U;
     static constexpr std::chrono::seconds peer_auth_stale_eviction_age {1};
+    static constexpr std::chrono::seconds
+        peer_auth_single_slot_global_eviction_age {3};
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     void set_front_unauthenticated_bytes_sent_for_testing(
         std::size_t bytes) noexcept;

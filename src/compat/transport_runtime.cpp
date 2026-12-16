@@ -6933,6 +6933,14 @@ void ConnectionRuntime::process_packet(const PacketView& incoming_packet,
                 wakeup_max_clean = session_.clean_ack_ranges().max_end();
             }
         }
+        std::shared_ptr<GroupRecord> confirm_group;
+        SRTSOCKET confirm_member = SRT_INVALID_SOCK;
+        std::uint64_t confirm_member_generation = 0;
+        if (floor_result.committed_now) {
+            confirm_group = backup_group_.lock();
+            confirm_member = backup_member_id_;
+            confirm_member_generation = backup_member_generation_;
+        }
         if (!send_actions(floor_result.actions, now)) {
             return;
         }
@@ -6940,13 +6948,24 @@ void ConnectionRuntime::process_packet(const PacketView& incoming_packet,
             return;
         }
         notify_readiness();
-        if (wakeup_group != nullptr && wakeup_member != SRT_INVALID_SOCK) {
+        const bool need_confirm =
+            confirm_group != nullptr && confirm_member != SRT_INVALID_SOCK;
+        const bool need_wakeup =
+            wakeup_group != nullptr && wakeup_member != SRT_INVALID_SOCK;
+        if (need_confirm || need_wakeup) {
             active_channel_scope.reset();
             lock.unlock();
-            notify_backup_probe_authenticated_control(wakeup_group,
-                wakeup_member, wakeup_generation, wakeup_health,
-                wakeup_committed, wakeup_ack_known, wakeup_overflow,
-                wakeup_has_clean, wakeup_max_clean);
+            if (need_confirm) {
+                GroupRegistry::instance().confirm_peer_group(
+                    confirm_group->handle, confirm_group->generation,
+                    confirm_member, confirm_member_generation);
+            }
+            if (need_wakeup) {
+                notify_backup_probe_authenticated_control(wakeup_group,
+                    wakeup_member, wakeup_generation, wakeup_health,
+                    wakeup_committed, wakeup_ack_known, wakeup_overflow,
+                    wakeup_has_clean, wakeup_max_clean);
+            }
         }
         return;
     }

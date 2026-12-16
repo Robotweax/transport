@@ -120,6 +120,9 @@ void SessionAuthentication::erase_keys() noexcept
 {
     keys_erased_ = true;
     ready_ = false;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
+    acp1_controls_active_.store(false, std::memory_order_release);
+#endif
     clear_mac_contexts();
     provider_.secure_erase(key_);
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
@@ -169,6 +172,9 @@ Error SessionAuthentication::import_peer_key(bool caller,
     parameters_.version = session_authentication_version;
     started_ = ready_ = peer_authentication_ = true;
     peer_authentication_ag1_ = ag1;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
+    update_acp1_controls_active();
+#endif
     prepare_mac_contexts();
     return Error::none;
 }
@@ -321,6 +327,9 @@ Error SessionAuthentication::establish(std::span<const std::byte> passphrase,
     }
 #endif
     ready_ = true;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
+    update_acp1_controls_active();
+#endif
     prepare_mac_contexts();
     return Error::none;
 }
@@ -345,6 +354,9 @@ Error SessionAuthentication::retract_unverified() noexcept
     provider_.secure_erase(parameters_.listener_nonce);
     provider_.secure_erase(parameters_.proof);
     ready_ = false;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
+    acp1_controls_active_.store(false, std::memory_order_release);
+#endif
     return Error::none;
 }
 
@@ -483,6 +495,9 @@ Error SessionAuthentication::establish_and_verify(
     }
 #endif
     ready_ = true;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
+    update_acp1_controls_active();
+#endif
     prepare_mac_contexts();
     return Error::none;
 }
@@ -835,15 +850,22 @@ bool acp1_control(const PacketView& packet, std::uint8_t version,
     return packet.control.subtype == 0;
 }
 }
+void SessionAuthentication::update_acp1_controls_active() noexcept
+{
+    bool active = ready_ && !keys_erased_;
+    if (active) {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        active = peer_authentication_acp1_
+            || is_acp1_session_version(parameters_.version);
+#else
+        active = is_acp1_session_version(parameters_.version);
+#endif
+    }
+    acp1_controls_active_.store(active, std::memory_order_release);
+}
 bool SessionAuthentication::acp1_controls_active() const noexcept
 {
-    if (!ready_ || keys_erased_)
-        return false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    if (peer_authentication_acp1_)
-        return true;
-#endif
-    return is_acp1_session_version(parameters_.version);
+    return acp1_controls_active_.load(std::memory_order_acquire);
 }
 bool SessionAuthentication::control_ready() const noexcept
 {
@@ -1038,6 +1060,9 @@ void SessionAuthentication::revoke_hybrid_control() noexcept
     if (!hybrid_version(parameters_.version))
         return;
     ready_ = false;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
+    acp1_controls_active_.store(false, std::memory_order_release);
+#endif
     hybrid_revoked_ = true;
     hybrid_peer_confirmed_ = false;
     hybrid_claimed_ = true;

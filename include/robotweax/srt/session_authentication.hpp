@@ -5,6 +5,7 @@
 #include "robotweax/srt/packet.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <span>
 
@@ -190,6 +191,7 @@ private:
         std::uint64_t counter, std::span<const std::byte> input,
         std::span<std::byte, 32> output) noexcept;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
+    void update_acp1_controls_active() noexcept;
     [[nodiscard]] bool control_ready() const noexcept;
     [[nodiscard]] Error control_mac(bool caller,
         std::span<const std::byte> wire, std::span<std::byte, 32> tag) noexcept;
@@ -198,6 +200,7 @@ private:
     std::unique_ptr<MessageAuthenticator> listener_control_mac_context_;
     std::uint64_t control_sent_counter_ = 0, control_received_counter_ = 0,
                   control_received_bitmap_ = 0;
+    std::atomic<bool> acp1_controls_active_ {false};
 #endif
     CryptoProvider& provider_;
     SessionAuthenticationParameters parameters_ {};
