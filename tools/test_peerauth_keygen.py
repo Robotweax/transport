@@ -33,6 +33,12 @@ P256_ORDER_HEX = (
 )
 
 
+def check(condition: object, message: str = "") -> None:
+    """Explicit invariant check that cannot be disabled by python -O."""
+    if not condition:
+        raise AssertionError(message or "keygen test invariant failed")
+
+
 def run_cli(
     binary: Path,
     args: list[str],
@@ -65,7 +71,7 @@ def assert_no_temp_files(directory: Path) -> None:
     leftovers = [
         p.name for p in directory.iterdir() if p.name.startswith(".peerauth_keygen.")
     ]
-    assert not leftovers, f"leftover temporary files in {directory}: {leftovers}"
+    check(not leftovers, f"leftover temporary files in {directory}: {leftovers}")
 
 
 def assert_windows_owner_only_dacl(path: Path) -> None:
@@ -82,6 +88,7 @@ def assert_windows_owner_only_dacl(path: Path) -> None:
     AclSizeInformation = 2
     ACCESS_ALLOWED_ACE_TYPE = 0
     INHERITED_ACE = 0x10
+    FILE_ALL_ACCESS = 0x001F01FF
 
     class ACL_SIZE_INFORMATION(ctypes.Structure):
         _fields_ = [
@@ -155,21 +162,27 @@ def assert_windows_owner_only_dacl(path: Path) -> None:
     advapi32.EqualSid.restype = wintypes.BOOL
 
     token = ctypes.c_void_p()
-    assert advapi32.OpenProcessToken(
-        kernel32.GetCurrentProcess(), TOKEN_QUERY, ctypes.byref(token)
-    ), ctypes.get_last_error()
+    check(
+        advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), TOKEN_QUERY, ctypes.byref(token)
+        ),
+        f"OpenProcessToken failed: {ctypes.get_last_error()}",
+    )
     try:
         needed = wintypes.DWORD(0)
         advapi32.GetTokenInformation(
             token, TokenUser, None, 0, ctypes.byref(needed)
         )
-        assert needed.value > 0
+        check(needed.value > 0, "empty TokenUser buffer size")
         token_buf = ctypes.create_string_buffer(needed.value)
-        assert advapi32.GetTokenInformation(
-            token, TokenUser, token_buf, needed, ctypes.byref(needed)
-        ), ctypes.get_last_error()
+        check(
+            advapi32.GetTokenInformation(
+                token, TokenUser, token_buf, needed, ctypes.byref(needed)
+            ),
+            f"GetTokenInformation failed: {ctypes.get_last_error()}",
+        )
         current_user_sid = ctypes.c_void_p.from_buffer(token_buf).value
-        assert current_user_sid
+        check(bool(current_user_sid), "missing current user SID")
 
         owner_sid = ctypes.c_void_p()
         dacl = ctypes.c_void_p()
@@ -184,46 +197,66 @@ def assert_windows_owner_only_dacl(path: Path) -> None:
             None,
             ctypes.byref(sd),
         )
-        assert rc == 0, f"GetNamedSecurityInfoW({path}) failed: {rc}"
+        check(rc == 0, f"GetNamedSecurityInfoW({path}) failed: {rc}")
         try:
-            assert owner_sid.value and advapi32.EqualSid(
-                owner_sid, current_user_sid
-            ), f"owner SID mismatch for {path}"
+            check(
+                owner_sid.value and advapi32.EqualSid(owner_sid, current_user_sid),
+                f"owner SID mismatch for {path}",
+            )
 
             control = wintypes.WORD(0)
             revision = wintypes.DWORD(0)
-            assert advapi32.GetSecurityDescriptorControl(
-                sd, ctypes.byref(control), ctypes.byref(revision)
-            ), ctypes.get_last_error()
-            assert (control.value & SE_DACL_PROTECTED) != 0, (
-                f"expected SE_DACL_PROTECTED on {path}, control=0x{control.value:x}"
+            check(
+                advapi32.GetSecurityDescriptorControl(
+                    sd, ctypes.byref(control), ctypes.byref(revision)
+                ),
+                f"GetSecurityDescriptorControl failed: {ctypes.get_last_error()}",
+            )
+            check(
+                (control.value & SE_DACL_PROTECTED) != 0,
+                f"expected SE_DACL_PROTECTED on {path}, control=0x{control.value:x}",
             )
 
-            assert dacl.value, f"missing DACL on {path}"
+            check(bool(dacl.value), f"missing DACL on {path}")
             size_info = ACL_SIZE_INFORMATION()
-            assert advapi32.GetAclInformation(
-                dacl,
-                ctypes.byref(size_info),
-                ctypes.sizeof(size_info),
-                AclSizeInformation,
-            ), ctypes.get_last_error()
-            assert size_info.AceCount == 1, (
-                f"expected exactly 1 ACE on {path}, got {size_info.AceCount}"
+            check(
+                advapi32.GetAclInformation(
+                    dacl,
+                    ctypes.byref(size_info),
+                    ctypes.sizeof(size_info),
+                    AclSizeInformation,
+                ),
+                f"GetAclInformation failed: {ctypes.get_last_error()}",
+            )
+            check(
+                size_info.AceCount == 1,
+                f"expected exactly 1 ACE on {path}, got {size_info.AceCount}",
             )
 
             ace_ptr = ctypes.c_void_p()
-            assert advapi32.GetAce(dacl, 0, ctypes.byref(ace_ptr)), (
-                ctypes.get_last_error()
+            check(
+                advapi32.GetAce(dacl, 0, ctypes.byref(ace_ptr)),
+                f"GetAce failed: {ctypes.get_last_error()}",
             )
             header = ACE_HEADER.from_address(ace_ptr.value)
-            assert header.AceType == ACCESS_ALLOWED_ACE_TYPE, header.AceType
-            assert (header.AceFlags & INHERITED_ACE) == 0, (
-                f"unexpected inherited ACE on {path}: 0x{header.AceFlags:x}"
+            check(
+                header.AceType == ACCESS_ALLOWED_ACE_TYPE,
+                f"unexpected ACE type on {path}: {header.AceType}",
+            )
+            check(
+                (header.AceFlags & INHERITED_ACE) == 0,
+                f"unexpected inherited ACE on {path}: 0x{header.AceFlags:x}",
             )
             # ACCESS_ALLOWED_ACE layout: ACE_HEADER (4B) + ACCESS_MASK (4B) + SidStart
+            ace_mask = ctypes.c_uint32.from_address(ace_ptr.value + 4).value
+            check(
+                ace_mask == FILE_ALL_ACCESS,
+                f"unexpected ACE access mask on {path}: 0x{ace_mask:08x}",
+            )
             ace_sid = ctypes.c_void_p(ace_ptr.value + 8)
-            assert advapi32.EqualSid(ace_sid, current_user_sid), (
-                f"ACE SID does not match current user on {path}"
+            check(
+                advapi32.EqualSid(ace_sid, current_user_sid),
+                f"ACE SID does not match current user on {path}",
             )
         finally:
             kernel32.LocalFree(sd)
@@ -253,19 +286,46 @@ def main() -> None:
     # 1. --help succeeds and lists subcommands.
     help_res = run_cli(binary, ["--help"])
     for word in ("generate", "derive", "key-id"):
-        assert word in help_res.stdout, help_res.stdout
+        check(word in help_res.stdout, help_res.stdout)
 
     # 2. generate to stdout (JSON and text) includes private_key, public_key, key_id.
     gen_json = json.loads(run_cli(binary, ["generate", "--json"]).stdout)
-    assert len(gen_json["private_key"]) == 64
-    assert len(gen_json["public_key"]) == 128
-    assert len(gen_json["key_id"]) == 64
+    check(len(gen_json["private_key"]) == 64, "private_key hex length")
+    check(len(gen_json["public_key"]) == 128, "public_key hex length")
+    check(len(gen_json["key_id"]) == 64, "key_id hex length")
     expected_id = hashlib.sha256(bytes.fromhex(gen_json["public_key"])).hexdigest()
-    assert gen_json["key_id"] == expected_id
+    check(gen_json["key_id"] == expected_id, "key_id matches sha256(public_key)")
 
     gen_kv = parse_kv(run_cli(binary, ["generate"]).stdout)
-    assert set(gen_kv) == {"private_key", "public_key", "key_id"}
-    assert gen_kv["private_key"] != gen_json["private_key"]
+    check(set(gen_kv) == {"private_key", "public_key", "key_id"}, f"keys={gen_kv}")
+    check(
+        gen_kv["private_key"] != gen_json["private_key"],
+        "two generated keys must differ",
+    )
+
+    # 2b. P2-L6(a): failed stdout writes (broken pipe) must exit non-zero
+    #     instead of silently dropping the generated secret with exit 0.
+    if os.name == "posix":
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        try:
+            broken_pipe = subprocess.run(
+                [str(binary), "generate", "--json"],
+                stdout=write_fd,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=15,
+            )
+        finally:
+            os.close(write_fd)
+        check(
+            broken_pipe.returncode != 0,
+            f"expected non-zero exit on broken stdout pipe, got {broken_pipe.returncode}",
+        )
+        check(
+            "failed writing output to stdout" in broken_pipe.stderr,
+            f"unexpected stderr on broken stdout pipe: {broken_pipe.stderr!r}",
+        )
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -288,16 +348,19 @@ def main() -> None:
                 ],
             ).stdout
         )
-        assert "private_key" not in out, out
+        check("private_key" not in out, f"unexpected private_key in stdout: {out}")
         raw_key = key_path.read_bytes()
         raw_pub = pub_path.read_bytes()
-        assert len(raw_key) == 32
-        assert len(raw_pub) == 64
-        assert raw_pub.hex() == out["public_key"]
-        assert hashlib.sha256(raw_pub).hexdigest() == out["key_id"]
+        check(len(raw_key) == 32, f"raw key length: {len(raw_key)}")
+        check(len(raw_pub) == 64, f"raw pub length: {len(raw_pub)}")
+        check(raw_pub.hex() == out["public_key"], "pub file matches stdout")
+        check(
+            hashlib.sha256(raw_pub).hexdigest() == out["key_id"],
+            "key_id matches raw pub",
+        )
         if os.name == "posix":
             mode = stat.S_IMODE(key_path.stat().st_mode)
-            assert mode == 0o600, oct(mode)
+            check(mode == 0o600, f"expected mode 0600, got {oct(mode)}")
         assert_windows_owner_only_dacl(key_path)
         assert_no_temp_files(root)
 
@@ -308,15 +371,27 @@ def main() -> None:
             for target in (pub_path, new_pub):
                 result = run_cli(
                     args.failure_binary.resolve(),
-                    ["generate", "--force", "--key-out", str(key_path),
-                     "--pub-out", str(target)],
+                    [
+                        "generate",
+                        "--force",
+                        "--key-out",
+                        str(key_path),
+                        "--pub-out",
+                        str(target),
+                    ],
                     expect_ok=False,
                 )
-                assert "injected private output publish failure" in result.stderr
-                assert key_path.read_bytes() == raw_key
-                assert pub_path.read_bytes() == raw_pub
-                assert os.path.samestat(original, pub_path.stat())
-                assert not new_pub.exists()
+                check(
+                    "injected private output publish failure" in result.stderr,
+                    result.stderr,
+                )
+                check(key_path.read_bytes() == raw_key, "private key modified on rollback")
+                check(pub_path.read_bytes() == raw_pub, "public key modified on rollback")
+                check(
+                    os.path.samestat(original, pub_path.stat()),
+                    "original public key inode not restored",
+                )
+                check(not new_pub.exists(), "new public file not removed on rollback")
                 assert_no_temp_files(root)
 
         # A successful forced replacement must also retire the rollback link.
@@ -324,12 +399,17 @@ def main() -> None:
         pair_pub = root / "replace.pub"
         pair_key.write_bytes(b"old key")
         pair_pub.write_bytes(b"old public")
-        run_cli(binary, ["generate", "--force", "--key-out", str(pair_key),
-                         "--pub-out", str(pair_pub)])
-        derived = json.loads(run_cli(
-            binary, ["derive", "--key-file", str(pair_key), "--json"]
-        ).stdout)
-        assert pair_pub.read_bytes().hex() == derived["public_key"]
+        run_cli(
+            binary,
+            ["generate", "--force", "--key-out", str(pair_key), "--pub-out", str(pair_pub)],
+        )
+        derived = json.loads(
+            run_cli(binary, ["derive", "--key-file", str(pair_key), "--json"]).stdout
+        )
+        check(
+            pair_pub.read_bytes().hex() == derived["public_key"],
+            "replaced key pair mismatch",
+        )
         assert_no_temp_files(root)
 
         # Overwrite refused without --force; file unchanged.
@@ -338,7 +418,7 @@ def main() -> None:
             ["generate", "--key-out", str(key_path)],
             expect_ok=False,
         )
-        assert key_path.read_bytes() == raw_key
+        check(key_path.read_bytes() == raw_key, "overwrite occurred without --force")
 
         # Reject aliases before either output is written, even with --force.
         unused = root / "unused.key"
@@ -347,12 +427,18 @@ def main() -> None:
         for flags in ([], ["--force"]):
             result = run_cli(
                 binary,
-                ["generate", "--key-out", str(unused),
-                 "--pub-out", str(subdir / ".." / unused.name), *flags],
+                [
+                    "generate",
+                    "--key-out",
+                    str(unused),
+                    "--pub-out",
+                    str(subdir / ".." / unused.name),
+                    *flags,
+                ],
                 expect_ok=False,
             )
-            assert "distinct files" in result.stderr
-            assert not unused.exists()
+            check("distinct files" in result.stderr, result.stderr)
+            check(not unused.exists(), "aliased output created")
 
         hardlink = root / "alias.key"
         os.link(key_path, hardlink)
@@ -368,8 +454,8 @@ def main() -> None:
                     [command, option, str(key_path), "--pub-out", str(alias), "--force"],
                     expect_ok=False,
                 )
-                assert "distinct files" in result.stderr
-                assert key_path.read_bytes() == raw_key
+                check("distinct files" in result.stderr, result.stderr)
+                check(key_path.read_bytes() == raw_key, "aliased key overwritten")
         hardlink.unlink()
 
         # --force atomically replaces with a fresh file (new inode on POSIX,
@@ -389,11 +475,11 @@ def main() -> None:
                 ],
             ).stdout
         )
-        assert "private_key" not in out2
-        assert key_path.read_bytes() != raw_key
+        check("private_key" not in out2, f"unexpected private_key: {out2}")
+        check(key_path.read_bytes() != raw_key, "key was not replaced under --force")
         if os.name == "posix":
-            assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
-            assert key_path.stat().st_ino != prev_ino
+            check(stat.S_IMODE(key_path.stat().st_mode) == 0o600, "mode != 0600")
+            check(key_path.stat().st_ino != prev_ino, "inode was reused under --force")
         assert_windows_owner_only_dacl(key_path)
         assert_no_temp_files(root)
 
@@ -415,12 +501,18 @@ def main() -> None:
                         ["generate", "--key-out", str(pre_key), "--force", "--json"],
                     ).stdout
                 )
-                assert "private_key" not in out_pre
-                assert open_reader.read() == sentinel
-            assert pre_hardlink.read_bytes() == sentinel
-            assert pre_key.stat().st_ino != pre_ino
-            assert pre_key.stat().st_nlink == 1
-            assert stat.S_IMODE(pre_key.stat().st_mode) == 0o600
+                check("private_key" not in out_pre, f"unexpected private_key: {out_pre}")
+                check(
+                    open_reader.read() == sentinel,
+                    "open reader saw new secret instead of previous inode",
+                )
+            check(
+                pre_hardlink.read_bytes() == sentinel,
+                "pre-existing hard link saw new secret",
+            )
+            check(pre_key.stat().st_ino != pre_ino, "pre-existing inode reused")
+            check(pre_key.stat().st_nlink == 1, "expected nlink == 1")
+            check(stat.S_IMODE(pre_key.stat().st_mode) == 0o600, "mode != 0600")
             pre_hardlink.unlink()
         else:
             out_pre = json.loads(
@@ -429,75 +521,128 @@ def main() -> None:
                     ["generate", "--key-out", str(pre_key), "--force", "--json"],
                 ).stdout
             )
-            assert "private_key" not in out_pre
+            check("private_key" not in out_pre, f"unexpected private_key: {out_pre}")
             assert_windows_owner_only_dacl(pre_key)
-        assert pre_key.read_bytes() != sentinel
-        assert len(pre_key.read_bytes()) == 32
+        check(pre_key.read_bytes() != sentinel, "pre-existing key was not replaced")
+        check(len(pre_key.read_bytes()) == 32, "unexpected key length")
         assert_no_temp_files(root)
 
-        # 3c. L-6 / M-4: refuse symbolic links (both live and dangling) and
-        #     directories on --key-out / --pub-out, even with --force.
+        # 3c. L-6 / M-4 / P2-L7: refuse symbolic links (both live and dangling),
+        #     POSIX FIFOs, Windows NTFS directory junctions, and directories on
+        #     --key-out / --pub-out, even with --force. Do not silently skip
+        #     symlink coverage if symlink creation fails.
         victim = root / "victim.txt"
         victim.write_bytes(b"do-not-touch")
         sym_key = root / "sym_out.key"
         dangling_key = root / "dangling_out.key"
-        symlink_supported = False
+        sym_key.symlink_to(victim)
+        dangling_key.symlink_to(root / "never_created.target")
+
+        run_cli(
+            binary,
+            ["generate", "--key-out", str(sym_key), "--force"],
+            expect_ok=False,
+        )
+        check(victim.read_bytes() == b"do-not-touch", "symlink target modified")
+        check(sym_key.is_symlink(), "symlink was replaced")
+
+        run_cli(
+            binary,
+            ["generate", "--key-out", str(dangling_key), "--force"],
+            expect_ok=False,
+        )
+        check(
+            not (root / "never_created.target").exists(),
+            "dangling symlink target created",
+        )
+
+        never_key = root / "never_written_due_to_sym_pub.key"
+        run_cli(
+            binary,
+            [
+                "generate",
+                "--key-out",
+                str(never_key),
+                "--pub-out",
+                str(sym_key),
+                "--force",
+            ],
+            expect_ok=False,
+        )
+        check(victim.read_bytes() == b"do-not-touch", "pub symlink target modified")
+        check(not never_key.exists(), "private key created despite symlink pub-out")
+
+        # Reading through a symlink remains allowed for derive --key-file.
+        mounted_key = root / "mounted_read.key"
+        mounted_key.symlink_to(key_path)
+        derived_sym = json.loads(
+            run_cli(
+                binary, ["derive", "--key-file", str(mounted_key), "--json"]
+            ).stdout
+        )
+        check(derived_sym["public_key"] == out2["public_key"], "symlink derive pub")
+        check(derived_sym["key_id"] == out2["key_id"], "symlink derive key_id")
+        mounted_key.unlink()
+        sym_key.unlink()
+        dangling_key.unlink()
+
         if os.name == "posix":
-            sym_key.symlink_to(victim)
-            dangling_key.symlink_to(root / "never_created.target")
-            symlink_supported = True
+            fifo_path = root / "output.fifo"
+            os.mkfifo(fifo_path)
+            run_cli(
+                binary,
+                ["generate", "--key-out", str(fifo_path), "--force"],
+                expect_ok=False,
+            )
+            check(stat.S_ISFIFO(fifo_path.lstat().st_mode), "FIFO replaced")
+            fifo_path.unlink()
         else:
+            # Windows NTFS directory junction (reparse point) works without
+            # SeCreateSymbolicLinkPrivilege and must be refused even with --force.
+            junction_target = root / "junction_target"
+            junction_target.mkdir()
+            junction_sentinel = junction_target / "keep.txt"
+            junction_sentinel.write_bytes(b"keep-junction-target")
+            junction_path = root / "junction_out"
+            mklink = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(junction_path), str(junction_target)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            check(
+                mklink.returncode == 0,
+                f"mklink /J failed ({mklink.returncode}): {mklink.stdout}\n{mklink.stderr}",
+            )
             try:
-                sym_key.symlink_to(victim)
-                dangling_key.symlink_to(root / "never_created.target")
-                symlink_supported = True
-            except OSError:
-                symlink_supported = False
-        if symlink_supported:
-            run_cli(
-                binary,
-                ["generate", "--key-out", str(sym_key), "--force"],
-                expect_ok=False,
-            )
-            assert victim.read_bytes() == b"do-not-touch"
-            assert sym_key.is_symlink()
-
-            run_cli(
-                binary,
-                ["generate", "--key-out", str(dangling_key), "--force"],
-                expect_ok=False,
-            )
-            assert not (root / "never_created.target").exists()
-
-            never_key = root / "never_written_due_to_sym_pub.key"
-            run_cli(
-                binary,
-                [
-                    "generate",
-                    "--key-out",
-                    str(never_key),
-                    "--pub-out",
-                    str(sym_key),
-                    "--force",
-                ],
-                expect_ok=False,
-            )
-            assert victim.read_bytes() == b"do-not-touch"
-            assert not never_key.exists()
-
-            # Reading through a symlink remains allowed for derive --key-file.
-            mounted_key = root / "mounted_read.key"
-            mounted_key.symlink_to(key_path)
-            derived_sym = json.loads(
                 run_cli(
-                    binary, ["derive", "--key-file", str(mounted_key), "--json"]
-                ).stdout
-            )
-            assert derived_sym["public_key"] == out2["public_key"]
-            assert derived_sym["key_id"] == out2["key_id"]
-            mounted_key.unlink()
-            sym_key.unlink()
-            dangling_key.unlink()
+                    binary,
+                    ["generate", "--key-out", str(junction_path), "--force"],
+                    expect_ok=False,
+                )
+                never_junction_key = root / "never_written_due_to_junction.key"
+                run_cli(
+                    binary,
+                    [
+                        "generate",
+                        "--key-out",
+                        str(never_junction_key),
+                        "--pub-out",
+                        str(junction_path),
+                        "--force",
+                    ],
+                    expect_ok=False,
+                )
+                check(
+                    not never_junction_key.exists(),
+                    "private key written despite junction --pub-out",
+                )
+                check(
+                    junction_sentinel.read_bytes() == b"keep-junction-target",
+                    "junction target contents modified",
+                )
+            finally:
+                os.rmdir(junction_path)
         assert_no_temp_files(root)
 
         run_cli(
@@ -521,7 +666,7 @@ def main() -> None:
             ],
             expect_ok=False,
         )
-        assert not orphan_key.exists()
+        check(not orphan_key.exists(), "orphaned private key left behind")
         assert_no_temp_files(root)
 
         existing_pub = root / "existing_pub.pub"
@@ -538,8 +683,8 @@ def main() -> None:
             ],
             expect_ok=False,
         )
-        assert not orphan_key2.exists()
-        assert existing_pub.read_bytes() == b"keep-pub"
+        check(not orphan_key2.exists(), "orphaned key written when pub exists")
+        check(existing_pub.read_bytes() == b"keep-pub", "existing pub overwritten")
         assert_no_temp_files(root)
 
         saved_key2 = key_path.read_bytes()
@@ -556,9 +701,9 @@ def main() -> None:
             ],
             expect_ok=False,
         )
-        assert key_path.read_bytes() == saved_key2
+        check(key_path.read_bytes() == saved_key2, "existing key altered")
         if os.name == "posix":
-            assert key_path.stat().st_ino == saved_ino2
+            check(key_path.stat().st_ino == saved_ino2, "existing key inode altered")
         assert_no_temp_files(root)
 
         # Case-insensitive volume collision guard when neither path exists yet.
@@ -581,9 +726,9 @@ def main() -> None:
                 ],
                 expect_ok=False,
             )
-            assert "distinct files" in res_case.stderr
-            assert not case_a.exists()
-            assert not case_b.exists()
+            check("distinct files" in res_case.stderr, res_case.stderr)
+            check(not case_a.exists(), "case alias A left on disk")
+            check(not case_b.exists(), "case alias B left on disk")
             assert_no_temp_files(root)
 
         # Bare filenames (empty parent_path -> ".") publish cleanly.
@@ -603,22 +748,63 @@ def main() -> None:
                 cwd=bare_dir,
             ).stdout
         )
-        assert "private_key" not in bare_out
-        assert len((bare_dir / "bare.key").read_bytes()) == 32
-        assert (bare_dir / "bare.pub").read_bytes().hex() == bare_out["public_key"]
+        check("private_key" not in bare_out, f"unexpected private_key: {bare_out}")
+        check(len((bare_dir / "bare.key").read_bytes()) == 32, "bare key length")
+        check(
+            (bare_dir / "bare.pub").read_bytes().hex() == bare_out["public_key"],
+            "bare pub mismatch",
+        )
         if os.name == "posix":
-            assert stat.S_IMODE((bare_dir / "bare.key").stat().st_mode) == 0o600
+            check(
+                stat.S_IMODE((bare_dir / "bare.key").stat().st_mode) == 0o600,
+                "bare key mode != 0600",
+            )
         assert_windows_owner_only_dacl(bare_dir / "bare.key")
         assert_no_temp_files(bare_dir)
+
+        # 3e. P2-I5: Non-ASCII Unicode paths work on both POSIX and Windows wide argv.
+        unicode_dir = root / "schluessel_\u00e4\u00f6\u00fc_\u03b1"
+        unicode_dir.mkdir()
+        unicode_key = unicode_dir / "identit\u00e4t.key"
+        unicode_pub = unicode_dir / "identit\u00e4t.pub"
+        unicode_out = json.loads(
+            run_cli(
+                binary,
+                [
+                    "generate",
+                    "--key-out",
+                    str(unicode_key),
+                    "--pub-out",
+                    str(unicode_pub),
+                    "--json",
+                ],
+            ).stdout
+        )
+        check("private_key" not in unicode_out, "unicode private_key leaked")
+        check(len(unicode_key.read_bytes()) == 32, "unicode raw key length")
+        check(
+            unicode_pub.read_bytes().hex() == unicode_out["public_key"],
+            "unicode pub mismatch",
+        )
+        assert_windows_owner_only_dacl(unicode_key)
+        unicode_derived = json.loads(
+            run_cli(binary, ["derive", "--key-file", str(unicode_key), "--json"]).stdout
+        )
+        check(unicode_derived == unicode_out, "unicode derive round-trip")
+        unicode_kid = json.loads(
+            run_cli(binary, ["key-id", "--pub-file", str(unicode_pub), "--json"]).stdout
+        )
+        check(unicode_kid == unicode_out, "unicode key-id round-trip")
+        assert_no_temp_files(unicode_dir)
 
         # 4. derive from raw file reproduces exact public_key and key_id,
         #    never printing private_key.
         derived_raw = json.loads(
             run_cli(binary, ["derive", "--key-file", str(key_path), "--json"]).stdout
         )
-        assert "private_key" not in derived_raw
-        assert derived_raw["public_key"] == out2["public_key"]
-        assert derived_raw["key_id"] == out2["key_id"]
+        check("private_key" not in derived_raw, "derive leaked private_key")
+        check(derived_raw["public_key"] == out2["public_key"], "derive pub mismatch")
+        check(derived_raw["key_id"] == out2["key_id"], "derive key_id mismatch")
 
         # 5. hex format round-trip (generate --format hex -> derive -> key-id).
         hex_key_path = root / "peer_hex.key"
@@ -638,12 +824,21 @@ def main() -> None:
                 ],
             ).stdout
         )
-        assert "private_key" not in out_hex
-        assert len(hex_key_path.read_text(encoding="ascii").strip()) == 64
-        assert hex_key_path.read_bytes().endswith(b"\n")
-        assert hex_pub_path.read_text(encoding="ascii").strip() == out_hex["public_key"]
+        check("private_key" not in out_hex, "hex generate leaked private_key")
+        check(
+            len(hex_key_path.read_text(encoding="ascii").strip()) == 64,
+            "hex key file length",
+        )
+        check(hex_key_path.read_bytes().endswith(b"\n"), "hex key trailing newline")
+        check(
+            hex_pub_path.read_text(encoding="ascii").strip() == out_hex["public_key"],
+            "hex pub content mismatch",
+        )
         if os.name == "posix":
-            assert stat.S_IMODE(hex_key_path.stat().st_mode) == 0o600
+            check(
+                stat.S_IMODE(hex_key_path.stat().st_mode) == 0o600,
+                "hex key mode != 0600",
+            )
         assert_windows_owner_only_dacl(hex_key_path)
         assert_no_temp_files(root)
         derived_hex = json.loads(
@@ -652,21 +847,21 @@ def main() -> None:
                 ["derive", "--key-file", str(hex_key_path), "--json"],
             ).stdout
         )
-        assert derived_hex == out_hex
+        check(derived_hex == out_hex, "hex derive round-trip")
         kid_hex_file = json.loads(
             run_cli(
                 binary,
                 ["key-id", "--pub-file", str(hex_pub_path), "--json"],
             ).stdout
         )
-        assert kid_hex_file == out_hex
+        check(kid_hex_file == out_hex, "hex key-id round-trip")
         kid_raw_file = json.loads(
             run_cli(
                 binary,
                 ["key-id", "--pub-file", str(pub_path), "--json"],
             ).stdout
         )
-        assert kid_raw_file == out2
+        check(kid_raw_file == out2, "raw key-id round-trip")
 
         # 6. RFC 5903 section 8.1 known-answer vectors via --key-env and --pub-hex.
         for priv_hex, pub_hex in (
@@ -682,16 +877,17 @@ def main() -> None:
                     env=env,
                 ).stdout
             )
-            assert "private_key" not in kat_derived
-            assert kat_derived["public_key"] == pub_hex
-            assert (
+            check("private_key" not in kat_derived, "KAT derive leaked private_key")
+            check(kat_derived["public_key"] == pub_hex, "RFC 5903 public key KAT")
+            check(
                 kat_derived["key_id"]
-                == hashlib.sha256(bytes.fromhex(pub_hex)).hexdigest()
+                == hashlib.sha256(bytes.fromhex(pub_hex)).hexdigest(),
+                "RFC 5903 key_id KAT",
             )
             kat_kid = json.loads(
                 run_cli(binary, ["key-id", "--pub-hex", pub_hex, "--json"]).stdout
             )
-            assert kat_kid == kat_derived
+            check(kat_kid == kat_derived, "RFC 5903 key-id matches derive")
 
         # 7. Negative rejections: zero scalar, scalar == n, off-curve pubkey,
         #    malformed inputs, missing env var, mutually exclusive options.
@@ -769,11 +965,12 @@ def main() -> None:
             ["key-id", "--pub-hex", ""],
         ):
             res_empty = run_cli(binary, empty_args, expect_ok=False)
-            assert res_empty.stdout == "", (
+            check(
+                res_empty.stdout == "",
                 f"empty option must not emit stdout (leaks private key): "
-                f"{empty_args} -> {res_empty.stdout!r}"
+                f"{empty_args} -> {res_empty.stdout!r}",
             )
-            assert "non-empty" in res_empty.stderr, res_empty.stderr
+            check("non-empty" in res_empty.stderr, res_empty.stderr)
 
         dup_a = root / "dup_a.key"
         dup_b = root / "dup_b.key"
@@ -816,15 +1013,18 @@ def main() -> None:
             ["key-id", "--pub-file", str(pub_path), "--json", "--json"],
         ):
             res_dup = run_cli(binary, dup_args, expect_ok=False)
-            assert res_dup.stdout == "", (
-                f"duplicate option must not emit stdout: {dup_args} -> {res_dup.stdout!r}"
+            check(
+                res_dup.stdout == "",
+                f"duplicate option must not emit stdout: {dup_args} -> {res_dup.stdout!r}",
             )
-            assert "duplicate option" in res_dup.stderr, res_dup.stderr
-        assert not dup_a.exists()
-        assert not dup_b.exists()
+            check("duplicate option" in res_dup.stderr, res_dup.stderr)
+        check(not dup_a.exists(), "duplicate option wrote dup_a")
+        check(not dup_b.exists(), "duplicate option wrote dup_b")
         assert_no_temp_files(root)
 
-    print("PASS peer_auth_keygen: generate, derive, key-id, RFC 5903 KATs, permissions, negative rejections")
+    print(
+        "PASS peer_auth_keygen: generate, derive, key-id, RFC 5903 KATs, permissions, negative rejections"
+    )
 
 
 if __name__ == "__main__":

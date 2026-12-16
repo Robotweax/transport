@@ -223,7 +223,7 @@ std::uint32_t read_u32(
 
 SequenceNumber choose_floor_candidate(std::uint8_t mode, std::uint32_t raw,
     SequenceNumber isn, SequenceNumber first_seq, SequenceNumber next_seq,
-    SequenceNumber group_next, std::uint64_t pre_ack_ceiling) noexcept
+    SequenceNumber group_next, std::uint64_t ceiling_target_offset) noexcept
 {
     switch (mode & 0x0fU) {
     case 0:
@@ -245,17 +245,19 @@ SequenceNumber choose_floor_candidate(std::uint8_t mode, std::uint32_t raw,
     case 8:
         return SequenceNumber {isn.value() - 1U - (raw % 8U)};
     case 9:
-        return SequenceNumber {
-            isn.value() + static_cast<std::uint32_t>(pre_ack_ceiling - 2U)};
+        return SequenceNumber {isn.value()
+            + static_cast<std::uint32_t>(
+                ceiling_target_offset >= 2U ? ceiling_target_offset - 2U : 0U)};
     case 10:
-        return SequenceNumber {
-            isn.value() + static_cast<std::uint32_t>(pre_ack_ceiling - 1U)};
+        return SequenceNumber {isn.value()
+            + static_cast<std::uint32_t>(
+                ceiling_target_offset >= 1U ? ceiling_target_offset - 1U : 0U)};
     case 11:
         return SequenceNumber {
-            isn.value() + static_cast<std::uint32_t>(pre_ack_ceiling)};
+            isn.value() + static_cast<std::uint32_t>(ceiling_target_offset)};
     case 12:
-        return SequenceNumber {
-            isn.value() + static_cast<std::uint32_t>(pre_ack_ceiling + 1U)};
+        return SequenceNumber {isn.value()
+            + static_cast<std::uint32_t>(ceiling_target_offset + 1U)};
     case 13:
         return SequenceNumber {first_seq.value()
             + static_cast<std::uint32_t>(max_drop_distance) + 1U};
@@ -320,15 +322,16 @@ extern "C" int LLVMFuzzerTestOneInput(
         listener.receive_acknowledgement_sequence();
 
     constexpr std::array<std::byte, 32> payload {};
+    std::array<std::byte, 64> ciphertext {};
     std::size_t steps = 0U;
-    while (offset + 6U <= input.size() && steps < 48U) {
+    while (offset + 6U <= input.size() && steps < 64U) {
         ++steps;
         now_us += 1'000U;
         const auto op = std::to_integer<std::uint8_t>(input[offset++]);
         const auto arg = std::to_integer<std::uint8_t>(input[offset++]);
         const std::uint32_t raw = read_u32(input, offset);
 
-        switch (op % 5U) {
+        switch (op % 6U) {
         case 0: {
             // Queue a group message on this member and advance group_next.
             const Error err = sender.queue_group_message(
@@ -368,12 +371,21 @@ extern "C" int LLVMFuzzerTestOneInput(
         }
         case 2:
         case 3: {
-            // Exercise acknowledge_group_floor and verify all invariants.
+            // Exercise acknowledge_group_floor and verify all invariants,
+            // including exact pre-ACK crypto ceiling rejection and C-1 acceptance.
             const std::uint64_t ceiling = crypto ? crypto->pre_ack_ceiling()
                                                  : (2ULL * group_refresh_rate);
+            const std::uint64_t consumed =
+                crypto ? crypto->consumed_sequence_end() : 0U;
+            const std::uint64_t packets =
+                crypto ? crypto->packets_on_active_key() : 0U;
+            const std::uint64_t ceiling_target_offset = (packets < ceiling)
+                ? (consumed + (ceiling - packets))
+                : consumed;
             const SequenceNumber floor = choose_floor_candidate(arg, raw, isn,
                 sender.send_buffer().first_sequence(),
-                sender.send_buffer().next_sequence(), group_next, ceiling);
+                sender.send_buffer().next_sequence(), group_next,
+                ceiling_target_offset);
 
             GroupFloorAckRequest req {};
             const std::uint8_t kind_sel = (arg >> 4U) & 0x03U;
@@ -395,7 +407,8 @@ extern "C" int LLVMFuzzerTestOneInput(
             req.now_microseconds = now_us;
             req.crypto = crypto.get();
 
-            // Pre-call snapshot for no-mutation-on-reject & monotonicity.
+            // Pre-call snapshot for no-mutation-on-reject, monotonicity, and
+            // exact pre-commit ceiling oracle.
             const SequenceNumber before_first =
                 sender.send_buffer().first_sequence();
             const SequenceNumber before_next =
@@ -403,6 +416,8 @@ extern "C" int LLVMFuzzerTestOneInput(
             const std::size_t before_size = sender.send_buffer().size();
             const std::uint64_t before_next_pos =
                 sender.send_buffer().next_sequence_position();
+            const std::uint64_t before_first_pos =
+                before_next_pos - sender.send_buffer().sequence_span();
             const std::uint64_t before_validated_ack =
                 sender.validated_peer_ack_position();
             const bool before_ack_known = sender.authenticated_peer_ack_known();
@@ -413,8 +428,59 @@ extern "C" int LLVMFuzzerTestOneInput(
                     sender.clean_ack_ranges().entries().end());
             const bool before_pre_ack =
                 crypto ? crypto->pre_ack_deferral_active() : false;
+            const std::uint64_t before_packets =
+                crypto ? crypto->packets_on_active_key() : 0U;
+            const std::uint64_t before_consumed =
+                crypto ? crypto->consumed_sequence_end() : 0U;
+            const bool before_pos_known =
+                crypto ? crypto->prepared_sequence_position_known() : false;
+
+            const std::int32_t advance_from_first =
+                floor.distance_from(before_first);
+            bool floor_abs_valid = false;
+            std::uint64_t floor_abs_pos = 0U;
+            if (advance_from_first >= 0) {
+                floor_abs_pos = before_first_pos
+                    + static_cast<std::uint64_t>(advance_from_first);
+                floor_abs_valid = true;
+            } else {
+                const auto lag =
+                    static_cast<std::uint64_t>(-advance_from_first);
+                if (lag <= before_first_pos) {
+                    floor_abs_pos = before_first_pos - lag;
+                    floor_abs_valid = true;
+                }
+            }
+            const bool valid_pre_commit_shape = !caller_committed
+                && floor.distance_from(group_next) <= 0
+                && advance_from_first >= -max_drop_distance
+                && advance_from_first <= max_drop_distance
+                && req.acknowledgement.kind != AcknowledgementKind::lite
+                && floor.distance_from(isn) >= 0 && floor_abs_valid;
 
             const GroupFloorAckResult res = sender.acknowledge_group_floor(req);
+
+            if (valid_pre_commit_shape && crypto && before_pre_ack) {
+                const std::uint64_t skipped =
+                    (advance_from_first >= 0 && before_pos_known
+                        && floor_abs_pos > before_consumed)
+                    ? (floor_abs_pos - before_consumed)
+                    : 0U;
+                const bool exceeds_ceiling = (before_packets >= ceiling)
+                    || (skipped >= ceiling)
+                    || (before_packets >= ceiling - skipped);
+                if (exceeds_ceiling) {
+                    if (res.error != Error::cryptographic_failure
+                        || !res.crypto_ceiling_failed) {
+                        std::abort();
+                    }
+                } else {
+                    if (res.error != Error::none || !res.committed_now
+                        || res.crypto_ceiling_failed) {
+                        std::abort();
+                    }
+                }
+            }
 
             if (res.error != Error::none) {
                 // Invariant 1: No mutation on reject and no ACKACK emitted.
@@ -497,7 +563,7 @@ extern "C" int LLVMFuzzerTestOneInput(
             }
             break;
         }
-        default: {
+        case 4: {
             // Exercise listener make_group_commit_acknowledgement monotonicity.
             const SequenceNumber target {
                 last_listener_ack.value() + (raw % 64U)};
@@ -512,6 +578,59 @@ extern "C" int LLVMFuzzerTestOneInput(
                 std::abort();
             }
             last_listener_ack = listener.receive_acknowledgement_sequence();
+            break;
+        }
+        default: {
+            // Seal DATA through CryptoSession (pre-commit and post-commit) so
+            // packets_on_active_key_ is non-zero before the first ACK and
+            // pre-ACK DATA sealing enforces the strict < pre_ack_ceiling bound.
+            if (!crypto) {
+                break;
+            }
+            const SequenceNumber seq = group_next;
+            const Error q_err = sender.queue_group_message(
+                payload, seq, msg_number, PacketTimestamp {100U});
+            if (q_err != Error::none) {
+                break;
+            }
+            group_next = SequenceNumber {group_next.value() + 1U};
+            ++msg_number;
+            const std::uint64_t pkt_pos =
+                sender.send_buffer().next_sequence_position() - 1U;
+            const bool pre_ack = crypto->pre_ack_deferral_active();
+            const std::uint64_t ceiling = crypto->pre_ack_ceiling();
+            const std::uint64_t before_pkts = crypto->packets_on_active_key();
+            const std::uint64_t consumed = crypto->consumed_sequence_end();
+            const Error prep = crypto->prepare_data_packet(pkt_pos);
+            if (pre_ack && pkt_pos >= consumed) {
+                const std::uint64_t skipped = pkt_pos - consumed;
+                const bool should_fail = (skipped >= ceiling)
+                    || (before_pkts >= ceiling - skipped)
+                    || (before_pkts + skipped + 1U >= ceiling);
+                if (should_fail != (prep != Error::none)) {
+                    std::abort();
+                }
+            }
+            if (prep != Error::none) {
+                break;
+            }
+            DataHeader header {};
+            header.sequence = seq;
+            header.boundary = MessageBoundary::solo;
+            header.message_number = msg_number - 1U;
+            header.encryption_key = crypto->active_sender_key();
+            header.timestamp = PacketTimestamp {100U};
+            header.destination_socket_id = 77U;
+            std::array<std::byte, 16> auth_tag {};
+            EncryptionKey sealed_key = EncryptionKey::none;
+            const Error seal_err = crypto->seal(header, payload,
+                std::span {ciphertext}.first(payload.size()), auth_tag,
+                sealed_key);
+            if (seal_err == Error::none) {
+                if (crypto->note_data_packet_sent() != Error::none) {
+                    std::abort();
+                }
+            }
             break;
         }
         }

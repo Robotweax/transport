@@ -138,7 +138,7 @@ class CiBuildScopeTests(unittest.TestCase):
     def test_fuzz_smoke_builds_every_fuzzer(self) -> None:
         cmake = (ROOT / "CMakeLists.txt").read_text()
         fuzz_targets = set(re.findall(r"add_executable\((fuzz_\w+)\b", cmake))
-        self.assertEqual(len(fuzz_targets), 15)
+        self.assertEqual(len(fuzz_targets), 16)
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         body = workflow.split("  fuzz_smoke:\n", 1)[1]
         body = re.split(r"\n  [a-z_]+:\n", body, maxsplit=1)[0]
@@ -227,6 +227,14 @@ class CiBuildScopeTests(unittest.TestCase):
         self.assertIn("'-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=OFF'", step)
         self.assertIn("'-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=OFF'", step)
         self.assertIn("installed-bcrypt-peerauth-off", step)
+
+    def test_keygen_cli_suite_is_explicitly_selected_on_unix_and_windows_bcrypt(self) -> None:
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        for job in ("experimental_qualification", "windows_bcrypt"):
+            with self.subTest(job=job):
+                body = workflow.split(f"  {job}:\n", 1)[1]
+                body = re.split(r"\n  [a-z_]+:\n", body, maxsplit=1)[0]
+                self.assertIn('-R "^robotweax_srt_peer_auth_keygen_tests$"', body)
 
     def test_default_off_extensions_are_exercised_by_required_ci_jobs(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
