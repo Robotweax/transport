@@ -952,11 +952,18 @@ endpoints may override it through `srt_config_add` before connection.
 | `SRTO_CRYPTOMODE (opt-in)` | `int32_t` | 0 | 0, 1, 2 | PRE | R/W | See group derivation above |
 | `SRTO_MAXREXMITBW (opt-in)` | `int64_t` | -1 | -1 … type maximum | POST | R/W | See group derivation above |
 
-PAYLOADSIZE 0 selects `min(1316, effective payload limit)`; MSS, address family,
-GCM and FEC/session-auth overhead can lower the effective limit. The API FC
-minimum is 32, distinct from the wire handshake's minimum of 2. KMREFRESHRATE
-and KMPREANNOUNCE use 0 as the default sentinel (effective 16,777,216 and
-4,096 packets); initialization and half-refresh constraints still apply.
+On an individual Live socket, setting `SRTO_PAYLOADSIZE=0` selects automatic
+sizing. Readback is `0` before connection and the effective payload limit once
+connected. For example, with IPv4, `MSS=1500`, no encryption and no FEC, the
+connected value is `1456` bytes. On a bonding group, setting `0` resets the
+common payload size to `min(1316, effective payload limit)`. MSS, address
+family, AES-GCM and FEC/session-auth overhead can lower the limit. For
+[RTP over SRT](rtp-over-srt.md), set an explicit size on both peers.
+
+The API FC minimum is 32, distinct from the wire handshake's minimum of 2.
+KMREFRESHRATE and KMPREANNOUNCE use 0 as the default sentinel (effective
+16,777,216 and 4,096 packets). Initialization and half-refresh constraints
+still apply.
 PASSPHRASE accepts empty or 10–80 bytes, never a truncated secret. The
 TRANSTYPE callback exception is described above. Optional CRYPTOMODE and
 MAXREXMITBW require their respective build flags; they remain excluded from
