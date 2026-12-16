@@ -5551,7 +5551,7 @@ TEST(m2_gate1_ack_interval_overflow_recovers_after_prune_passes_high_water)
     REQUIRE(session.clean_ack_ranges().contains(665U));
 }
 
-TEST(m2_gate1_acp1_controls_active_concurrent_with_key_erasure)
+TEST(m2_gate1_control_auth_active_concurrent_with_key_erasure)
 {
     for (int round = 0; round < 32; ++round) {
         auto pair = make_acp1_crypto_pair(501U, 502U);
