@@ -26,12 +26,14 @@ Both tags shipped the same smoke helper SHA-256, `3933e0393876826bee23177a84fac9
 
 ## Reproduction
 
-Archive each published tag into its own scratch `source/` directory and record its annotated object and peeled commit with `git rev-parse "v$version" "v$version^{}"`. Use the recorded Linux image with `--network none`. See the [toolchain rebuild instructions](validation-linux-0.4.0.md#reproduce-the-candidate-checks) for package drift when rebuilding the image.
+Archive each published tag into its own scratch `source/` directory and record its annotated object and peeled commit with `git rev-parse "v$version" "v$version^{}"`. Set `smoke_image` to the recorded image ID or to the ID of the image you rebuilt. The [toolchain rebuild recipe](validation-linux-0.4.0.md#reproduce-the-candidate-checks) installs from live Ubuntu mirrors. A rebuild can change the packages and binaries. Record the image ID, installed package versions, artifact hashes, and smoke results together for each run.
 
-From the scratch directory in the container, set `version` to `0.4.0` or `0.5.0` and `commit` to that tag's peeled commit.
+Start the container with `docker run --rm -it --platform linux/arm64 --network none -v "$scratch:/work" -w /work -e "SMOKE_IMAGE_ID=$smoke_image" --entrypoint /bin/bash "$smoke_image"`, where `scratch` is the absolute scratch path. Inside the container, set `version` to `0.4.0` or `0.5.0` and `commit` to that tag's peeled commit. The commands derive the smoke build labels from the installed packages and the peer source checkouts.
 
 ```bash
+set -euo pipefail
 export LC_ALL=C
+: "${SMOKE_IMAGE_ID:?pass the actual Docker image ID}"
 abi=${version%.*}
 cmake -S source -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="$PWD/install" -DBUILD_SHARED_LIBS=ON \
@@ -42,29 +44,62 @@ cmake --build build --parallel 7 --target robotweax_srt_udp_bridge
 cmake --install build
 lib="$PWD/build/librobotweax-srt.so.$abi"
 readelf -d "$lib" | grep -F "Library soname: [librobotweax-srt.so.$abi]"
+mkdir -p evidence
+hv=/lab/hv-install/lib/libsrt.so.1.5
+gst=/usr/lib/aarch64-linux-gnu/libsrt-gnutls.so.1.5
+openssl_version=$(pkg-config --modversion openssl)
+openssl_package=$(dpkg-query -W -f='${Version}' libssl-dev)
+gst_version=$(dpkg-query -W -f='${Version}' gstreamer1.0-tools)
+gst_provider=$(dpkg-query -W -f='${Version}' libsrt1.5-gnutls)
+hv_commit=$(git -C /lab/haivision rev-parse HEAD)
+ffmpeg_commit=$(git -C /lab/ffmpeg-src rev-parse HEAD)
+{
+  printf 'Image ID %s\n' "$SMOKE_IMAGE_ID"
+  uname -smr
+  getconf GNU_LIBC_VERSION
+  dpkg-query -W libc6 gcc cmake ninja-build python3.14 libssl-dev ffmpeg \
+    gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+    gstreamer1.0-plugins-bad libsrt1.5-gnutls libgnutls30t64
+  sha256sum "$lib" build/robotweax_srt_udp_bridge source/skills/robotweax-srt/scripts/smoke_live.py \
+    /lab/hv-build/srt-live-transmit "$hv" /usr/bin/gst-launch-1.0 "$gst" \
+    /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstsrt.so /lab/ffmpeg-stock/ffmpeg /usr/bin/ffmpeg
+} | tee evidence/toolchain.txt
 smoke() {
   local lane=$1 program=$2 peer_library=$3 peer_build=$4
   python3 source/skills/robotweax-srt/scripts/smoke_live.py \
     --bridge "$PWD/build/robotweax_srt_udp_bridge" --robotweax-library "$lib" \
-    --robotweax-build "v$version:$commit:OpenSSL-3.5.5:shared" \
+    --robotweax-build "v$version:$commit:OpenSSL-$openssl_version ($openssl_package):shared" \
     --peer "$lane" --peer-bin "$program" --peer-library "$peer_library" \
     --peer-build "$peer_build" --decoder /usr/bin/ffmpeg --output "evidence/$lane"
 }
-hv=/lab/hv-install/lib/libsrt.so.1.5
-smoke haivision /lab/hv-build/srt-live-transmit "$hv" 'Haivision v1.5.7 899348d8318eb9a3c5a5b6ec43c4a1114288773a OpenSSL'
-smoke gstreamer /usr/bin/gst-launch-1.0 /usr/lib/aarch64-linux-gnu/libsrt-gnutls.so.1.5 'Ubuntu GStreamer 1.28.2; libsrt1.5-gnutls 1.5.4-3'
-smoke ffmpeg /lab/ffmpeg-stock/ffmpeg "$hv" 'FFmpeg 3acec0a1af2dda0a0838689b8b8649e7deb080a0 raw data; Haivision v1.5.7 OpenSSL'
+smoke haivision /lab/hv-build/srt-live-transmit "$hv" "Haivision $hv_commit OpenSSL $openssl_package"
+smoke gstreamer /usr/bin/gst-launch-1.0 "$gst" "Ubuntu GStreamer $gst_version; libsrt1.5-gnutls $gst_provider"
+smoke ffmpeg /lab/ffmpeg-stock/ffmpeg "$hv" "FFmpeg $ffmpeg_commit raw data; Haivision $hv_commit OpenSSL $openssl_package"
 python3 source/examples/test_udp_bridge.py --demo build/robotweax_srt_udp_bridge --rtp-only
 ```
 
 For the source-installed CMake check, use the release profile's exact `find_package` and imported target in a C project. From `<srt/srt.h>`, check `srt_getversion() == 0x010507`, then require success from `srt_startup()` and `srt_cleanup()`. Configure the consumer with `cmake -S consumer -B consumer-build -G Ninja -DCMAKE_PREFIX_PATH="$PWD/install"`. Build and run it, then use `ldd consumer-build/consumer` to verify the installed library path.
 
-For the published-package check, download only the two matching Ubuntu 26.04 arm64 DEBs, `SHA256SUMS-packages`, and `tag-provenance.json` from the selected release. Compare the manifest tag object and commit with Git. In a separate fresh Ubuntu 26.04 arm64 container containing the build tools, run the following from the directory containing the verified release files, then build the same consumer with the system package.
+For the published-package check, download only the two matching Ubuntu 26.04 arm64 DEBs, `SHA256SUMS-packages`, and `tag-provenance.json` from the selected release. Compare the manifest tag object and commit with Git. In a separate fresh Ubuntu 26.04 arm64 container containing the build tools, set `version` to the selected release and run the following from the download directory. Then build the same consumer with the system package.
 
 ```bash
-grep 'ubuntu26\.04_arm64\.deb' SHA256SUMS-packages | sha256sum -c
-dpkg -i ./*ubuntu26.04_arm64.deb
-pkg-config --modversion robotweax-srt
+(
+  set -euo pipefail
+  case "${version:?set version to 0.4.0 or 0.5.0}" in
+    0.4.0|0.5.0) ;;
+    *) printf 'Unsupported release: %s\n' "$version" >&2; exit 1 ;;
+  esac
+  abi=${version%.*}
+  runtime_deb="librobotweax-srt${abi}_${version}-1.ubuntu26.04_arm64.deb"
+  development_deb="librobotweax-srt-dev_${version}-1.ubuntu26.04_arm64.deb"
+  awk -v runtime="$runtime_deb" -v development="$development_deb" '
+    $2 == runtime { print; runtime_count++ }
+    $2 == development { print; development_count++ }
+    END { if (runtime_count != 1 || development_count != 1) exit 1 }
+  ' SHA256SUMS-packages | sha256sum --strict -c -
+  dpkg -i -- "$runtime_deb" "$development_deb"
+  pkg-config --modversion robotweax-srt
+)
 ```
 
 Configure the external consumer with `cmake -S consumer -B deb-consumer -G Ninja`, build and run it, and verify that `ldd deb-consumer/consumer` resolves the expected SONAME under `/usr/lib/aarch64-linux-gnu/`.
