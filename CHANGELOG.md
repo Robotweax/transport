@@ -6,6 +6,13 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Added `tools/sign_release_manifest.py` for offline post-quantum release
+  manifest signing and verification (`OpenSSL >= 3.5`, `FIPS 204 ML-DSA-87`
+  primary signature and optional `FIPS 205 SLH-DSA-SHA2-256f` backup signature
+  over domain-separated `SHA384SUMS`, with Python stdlib-only contract tests in
+  `interop/tests/test_sign_release_manifest.py`; private signing keys remain
+  offline and never enter CI).
+
 ## 0.5.0 — Peer authentication, authenticated groups, and transport fixes
 
 - The shared-library ABI moves to 0.5 and exports 97 C symbols (0.4.0's 86

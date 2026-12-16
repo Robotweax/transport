@@ -164,3 +164,34 @@ script isolates installed packages below its work directory. Relocation covers
 the complete vcpkg installation including dependencies; it does not claim that
 an individual library can be copied without its dependencies, or that Homebrew
 bottles are relocatable.
+
+## Offline post-quantum release manifest signing
+
+Release artifact directories can be signed offline with
+`tools/sign_release_manifest.py`, which wraps OpenSSL `>= 3.5` to produce
+canonical `SHA256SUMS` and `SHA384SUMS` manifests, a primary FIPS 204
+`ML-DSA-87` detached signature (`SHA384SUMS.mldsa87.sig`), an optional backup
+FIPS 205 `SLH-DSA-SHA2-256f` detached signature (`SHA384SUMS.slhdsa256f.sig`),
+and `RELEASE_SIGNATURE_MANIFEST.json`. Signatures bind the explicit domain
+header `Robotweax Release Manifest Signature v1\n` ahead of `SHA384SUMS`.
+
+Private signing keys must remain strictly offline and must never be stored in
+GitHub Actions secrets or uploaded to CI runners. CI runs only ephemeral-key
+contract tests (`interop/tests/test_sign_release_manifest.py`).
+
+```sh
+# 1. Generate offline signing keys (keep *.key.pem offline; publish *.pub.pem)
+python3 tools/sign_release_manifest.py keygen --out-dir /offline/release-keys --enable-slh-dsa
+
+# 2. Sign a downloaded release artifact directory offline
+python3 tools/sign_release_manifest.py sign \
+  --release-dir /path/to/release-artifacts \
+  --mldsa-key /offline/release-keys/release-mldsa87.key.pem \
+  --slhdsa-key /offline/release-keys/release-slhdsa256f.key.pem
+
+# 3. Verify downloaded release artifacts with the published public key(s)
+python3 tools/sign_release_manifest.py verify \
+  --release-dir /path/to/release-artifacts \
+  --mldsa-pub release-mldsa87.pub.pem \
+  --slhdsa-pub release-slhdsa256f.pub.pem
+```

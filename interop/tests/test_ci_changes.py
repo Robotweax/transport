@@ -383,7 +383,12 @@ class CiChangeClassifierTests(unittest.TestCase):
                                      expected.reference_profiles())
 
     def test_dco_tooling_selects_only_python_contract_tests(self) -> None:
-        for path in ("tools/check_dco.py", "interop/tests/test_dco.py"):
+        for path in (
+            "tools/check_dco.py",
+            "interop/tests/test_dco.py",
+            "tools/sign_release_manifest.py",
+            "interop/tests/test_sign_release_manifest.py",
+        ):
             with self.subTest(path=path):
                 result = ci_changes.classify([path])
 

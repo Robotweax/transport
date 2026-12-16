@@ -41,11 +41,13 @@ PYTHON_TOOLING_FILES = {
     "tools/build_proverif.py",
     "tools/run_proverif.py",
     "tools/verify_release_tag.py",
+    "tools/sign_release_manifest.py",
     "interop/tests/test_build_proverif.py",
     "interop/tests/test_run_proverif.py",
     "interop/tests/test_rendezvous_mutant.py",
     "interop/tests/test_macos_ci_batches.py",
     "interop/tests/test_release_tag.py",
+    "interop/tests/test_sign_release_manifest.py",
     "tools/tests/test_action_pins.py",
 }
 # The macOS batch driver is only executed by the macOS Release and Debug test
