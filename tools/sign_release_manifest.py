@@ -103,7 +103,7 @@ def compute_manifests(release_dir: pathlib.Path) -> tuple[str, str, list[str]]:
         raise RuntimeError(f"release directory must be a real directory: {release_dir}")
 
     files: list[pathlib.Path] = []
-    for entry in sorted(release_dir.rglob("*")):
+    for entry in release_dir.rglob("*"):
         if entry.is_symlink():
             raise RuntimeError(f"symlinks are forbidden in release directory: {entry.name}")
         if not entry.is_file():
@@ -121,7 +121,8 @@ def compute_manifests(release_dir: pathlib.Path) -> tuple[str, str, list[str]]:
     s256_lines: list[str] = []
     s384_lines: list[str] = []
     rel_names: list[str] = []
-    for path in files:
+    # Native paths compare components and fold case on Windows.
+    for path in sorted(files, key=lambda p: p.relative_to(release_dir).as_posix()):
         rel = path.relative_to(release_dir).as_posix()
         digest256, digest384 = _hash_file(path)
         s256_lines.append(f"{digest256}  {rel}")
@@ -259,34 +260,53 @@ def cmd_sign(
 ) -> None:
     """Generate SHA256SUMS, SHA384SUMS, detached PQC signatures, and manifest JSON."""
     s256, s384, rel_names = compute_manifests(release_dir)
-    _atomic_write_bytes(release_dir / "SHA256SUMS", s256.encode("utf-8"))
-    _atomic_write_bytes(release_dir / "SHA384SUMS", s384.encode("utf-8"))
+    # Stage on the destination filesystem after enumerating the artifacts.
+    # A failed signing operation must leave the previous release untouched.
+    with tempfile.TemporaryDirectory(dir=release_dir, prefix=".sign-") as tmpdir:
+        stage = pathlib.Path(tmpdir)
+        _atomic_write_bytes(stage / "SHA256SUMS", s256.encode("utf-8"))
+        _atomic_write_bytes(stage / "SHA384SUMS", s384.encode("utf-8"))
 
-    payload = DOMAIN_HEADER + s384.encode("utf-8")
-    _pkeyutl_sign(openssl_bin, mldsa_key, payload, release_dir / "SHA384SUMS.mldsa87.sig")
+        payload = DOMAIN_HEADER + s384.encode("utf-8")
+        _pkeyutl_sign(openssl_bin, mldsa_key, payload, stage / "SHA384SUMS.mldsa87.sig")
 
-    algorithms = ["ML-DSA-87"]
-    if slhdsa_key is not None:
-        _pkeyutl_sign(
-            openssl_bin,
-            slhdsa_key,
-            payload,
-            release_dir / "SHA384SUMS.slhdsa256f.sig",
+        algorithms = ["ML-DSA-87"]
+        if slhdsa_key is not None:
+            _pkeyutl_sign(
+                openssl_bin,
+                slhdsa_key,
+                payload,
+                stage / "SHA384SUMS.slhdsa256f.sig",
+            )
+            algorithms.append("SLH-DSA-SHA2-256f")
+
+        meta = {
+            "schema": MANIFEST_SCHEMA,
+            "domain_header": DOMAIN_HEADER.decode("ascii").strip(),
+            "artifact_count": len(rel_names),
+            "sha256sums_sha384": hashlib.sha384(s256.encode("utf-8")).hexdigest(),
+            "sha384sums_sha384": hashlib.sha384(s384.encode("utf-8")).hexdigest(),
+            "algorithms": algorithms,
+        }
+        _atomic_write_bytes(
+            stage / "RELEASE_SIGNATURE_MANIFEST.json",
+            (json.dumps(meta, indent=2) + "\n").encode("utf-8"),
         )
-        algorithms.append("SLH-DSA-SHA2-256f")
 
-    meta = {
-        "schema": MANIFEST_SCHEMA,
-        "domain_header": DOMAIN_HEADER.decode("ascii").strip(),
-        "artifact_count": len(rel_names),
-        "sha256sums_sha384": hashlib.sha384(s256.encode("utf-8")).hexdigest(),
-        "sha384sums_sha384": hashlib.sha384(s384.encode("utf-8")).hexdigest(),
-        "algorithms": algorithms,
-    }
-    _atomic_write_bytes(
-        release_dir / "RELEASE_SIGNATURE_MANIFEST.json",
-        (json.dumps(meta, indent=2) + "\n").encode("utf-8"),
-    )
+        for name in META_FILES:
+            target = release_dir / name
+            if target.exists() and not target.is_file():
+                raise RuntimeError(f"expected a regular file: {target}")
+
+        for name in ("SHA256SUMS", "SHA384SUMS", "SHA384SUMS.mldsa87.sig"):
+            os.replace(stage / name, release_dir / name)
+        backup = "SHA384SUMS.slhdsa256f.sig"
+        if slhdsa_key is None:
+            (release_dir / backup).unlink(missing_ok=True)
+        else:
+            os.replace(stage / backup, release_dir / backup)
+        metadata = "RELEASE_SIGNATURE_MANIFEST.json"
+        os.replace(stage / metadata, release_dir / metadata)
 
 
 def cmd_verify(

@@ -78,6 +78,33 @@ class OpenSslVersionAndManifestTests(unittest.TestCase):
             self.assertNotIn("SHA256SUMS", s256)
             self.assertNotIn("RELEASE_SIGNATURE_MANIFEST.json", s384)
 
+    def test_manifest_order_uses_relative_posix_strings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "pkg").mkdir()
+            names = ["README.md", "lib.tar.gz", "pkg.zip", "pkg/a.bin"]
+            for name in reversed(names):
+                (root / name).write_bytes(b"artifact")
+            self.assertEqual(signer.compute_manifests(root)[2], names)
+
+    def test_failed_backup_signing_preserves_previous_release(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "app.zip").write_bytes(b"updated")
+            for name in signer.META_FILES:
+                (root / name).write_bytes(b"previous")
+            before = {p.name: p.read_bytes() for p in root.iterdir()}
+
+            def sign(binary: str, key: Path, payload: bytes, output: Path) -> None:
+                if key == Path("backup"):
+                    raise RuntimeError("backup signing failed")
+                output.write_bytes(b"new primary signature")
+
+            with patch.object(signer, "_pkeyutl_sign", side_effect=sign):
+                with self.assertRaisesRegex(RuntimeError, "backup signing failed"):
+                    signer.cmd_sign("openssl", root, Path("primary"), Path("backup"))
+            self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
+
     def test_compute_manifests_rejects_empty_dir_and_symlinks(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -197,6 +224,19 @@ class PqcReleaseSigningCryptoTests(unittest.TestCase):
                 slh_pk,
             )
         )
+
+    def test_primary_only_resign_removes_old_backup(self) -> None:
+        signer.cmd_keygen(self.openssl, self.keys, enable_slh=True)
+        primary = self.keys / "release-mldsa87.key.pem"
+        backup = self.keys / "release-slhdsa256f.key.pem"
+        signature = self.dist / "SHA384SUMS.slhdsa256f.sig"
+        signer.cmd_sign(self.openssl, self.dist, primary, backup)
+        self.assertTrue(signature.is_file())
+        (self.dist / "README.md").write_bytes(b"updated release")
+        signer.cmd_sign(self.openssl, self.dist, primary, None)
+        self.assertFalse(signature.exists())
+        public = self.keys / "release-mldsa87.pub.pem"
+        self.assertTrue(signer.cmd_verify(self.openssl, self.dist, public, None))
 
     def test_primary_only_signature_rejects_required_slh_pubkey(self) -> None:
         signer.cmd_keygen(self.openssl, self.keys, enable_slh=True)
