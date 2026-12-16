@@ -12,6 +12,15 @@ version returned by `srt_getversion()`.
   the filter with per-socket activation through `SRTO_PACKETFILTER`.
   Configure `ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=OFF` to omit it.
 
+- Deprecated `ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` (`Mbed TLS 3.6.x`) with a
+  CMake configure-time deprecation notice and planned removal in `0.6.0`, ahead
+  of upstream Mbed TLS 3.6 LTS end-of-life in March 2027. An empirical
+  TF-PSA-Crypto 1.3.0 evaluation confirmed per-packet heap allocations, in-place
+  1,316-byte CTR incompatibility under `MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS`,
+  and multi-thread global PSA key-slot lock contention; migrate to the default
+  `openssl` backend or Windows x64 `bcrypt` (see
+  [Cryptographic backends](docs/crypto-backends.md)).
+
 ## 0.5.0 — Peer authentication, authenticated groups, and transport fixes
 
 - The shared-library ABI moves to 0.5 and exports 97 C symbols (0.4.0's 86

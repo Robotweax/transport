@@ -57,7 +57,7 @@ option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_UDP_BATCHING
     "Linux only: move datagrams with recvmmsg and sendmmsg (experimental)" OFF)
 option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_UDP_SEGMENTATION
     "Linux only: send equal-length DATA runs with UDP_SEGMENT (experimental)" OFF)
-set(ROBOTWEAX_SRT_CRYPTO_BACKEND "openssl" CACHE STRING "Crypto backend: openssl, mbedtls (3.6.x), or bcrypt (Windows, supported opt-in on x64)")
+set(ROBOTWEAX_SRT_CRYPTO_BACKEND "openssl" CACHE STRING "Crypto backend: openssl, mbedtls (3.6.x, deprecated; planned removal in 0.6.0), or bcrypt (Windows, supported opt-in on x64)")
 set_property(CACHE ROBOTWEAX_SRT_CRYPTO_BACKEND PROPERTY STRINGS openssl bcrypt mbedtls)
 option(ENABLE_AEAD_API_PREVIEW
     "Enable the version-pinned AES-GCM extension API (runtime opt-in via SRTO_CRYPTOMODE)" ON)
@@ -218,6 +218,12 @@ elseif(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
     if(NOT ROBOTWEAX_SRT_MBEDTLS_CONFIGURATION_SUPPORTED)
         message(FATAL_ERROR "Unsupported Mbed TLS configuration; see docs/crypto-backends.md for required modules")
     endif()
+    message(DEPRECATION
+        "ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls is deprecated and planned for removal in 0.6.0 "
+        "(ahead of Mbed TLS 3.6 LTS upstream end-of-life in March 2027). "
+        "TF-PSA-Crypto 1.x does not preserve the allocation-free prepared-key packet path. "
+        "Migrate to the default openssl backend or Windows x64 bcrypt. "
+        "See docs/crypto-backends.md.")
     install(FILES cmake/FindMbedTLS.cmake DESTINATION "${ROBOTWEAX_SRT_INSTALL_CMAKEDIR}")
 elseif(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "bcrypt" AND WIN32)
     set(ROBOTWEAX_SRT_CRYPTO_BACKEND_ID 2)
