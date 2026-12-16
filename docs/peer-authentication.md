@@ -1380,5 +1380,23 @@ a newly created one. If restoration fails, the error reports the recovery
 path. Each replacement is atomic individually. A crash between replacements
 can still leave a mismatched pair.
 
+Operational notes for output files:
+
+- `--force` publishes a fresh file rather than editing in place, so the target
+  receives a new inode on POSIX; the previous file's owner, mode, ACLs, and
+  security labels are not preserved.
+- Output targets must be regular files (or not yet exist). FIFOs, device nodes
+  such as `/dev/stdout`, symbolic links, and Windows reparse points (including
+  NTFS directory junctions) are refused.
+- On Windows, command-line paths are read in UTF-16 (`CommandLineToArgvW`) and
+  `--key-out` applies a protected DACL granting `FILE_ALL_ACCESS` only to the
+  invoking user account. When provisioning a key for a separate service
+  account, re-ACL the published key file for that service account before
+  starting the service.
+- On POSIX filesystems with inherited non-POSIX ACLs (such as macOS or NFSv4
+  ACLs), the `0600` mode verification does not detect inherited extended ACL
+  entries; write private keys into a directory whose inherited ACLs are
+  already restricted to the key owner.
+
 These files work directly with `robotweax_srt_udp_bridge --peer-auth`; see
 [UDP/SRT bridge](udp-srt-bridge.md#optional-experimental-p-256-peer-authentication).

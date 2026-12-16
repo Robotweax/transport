@@ -42,6 +42,10 @@ class CiChangeClassifierTests(unittest.TestCase):
             "src/compat/group_prepared_admission.cpp",
             "src/compat/connection.cpp",
             "src/compat/message_io.cpp",
+            "src/send_buffer.cpp",
+            "include/robotweax/srt/send_buffer.hpp",
+            "src/receive_buffer.cpp",
+            "include/robotweax/srt/receive_buffer.hpp",
             "tools/peerauth_keygen.cpp",
             "tools/peerauth_keygen_codec.hpp",
         ):
@@ -54,6 +58,21 @@ class CiChangeClassifierTests(unittest.TestCase):
         for path in sorted(ci_changes.FORMAL_MODELLED_SOURCES):
             with self.subTest(path=path):
                 self.assertTrue((INTEROP_DIRECTORY.parent / path).is_file())
+                result = ci_changes.classify([path])
+                self.assertTrue(result.formal)
+                self.assertTrue(result.cpp)
+        for path in (
+            "src/compat/message_io.cpp",
+            "src/rendezvous.cpp",
+            "src/handshake_extensions.cpp",
+            "include/robotweax/srt/rendezvous.hpp",
+            "include/robotweax/srt/handshake_extensions.hpp",
+            "src/rendezvous_acp1_helper.cpp",
+            "src/handshake_peerauth_helper.cpp",
+            "src/compat/peer_authentication_keys.cpp",
+            "include/robotweax/srt/session_group.hpp",
+        ):
+            with self.subTest(prefix_path=path):
                 result = ci_changes.classify([path])
                 self.assertTrue(result.formal)
                 self.assertTrue(result.cpp)
