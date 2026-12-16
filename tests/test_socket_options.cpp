@@ -945,8 +945,21 @@ TEST(socket_options_advertises_distinct_encryption_keys_only_when_compatible)
     REQUIRE_EQ(
         options.set(SocketOption::session_authentication, 0), Error::none);
     REQUIRE((options.handshake_parameters().flags & secdist) != 0U);
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     REQUIRE_EQ(options.set(SocketOption::experimental_acp1, 1), Error::none);
     REQUIRE_EQ(options.handshake_parameters().flags & secdist, 0U);
+    REQUIRE_EQ(options.set(SocketOption::experimental_acp1, 0), Error::none);
+    REQUIRE((options.handshake_parameters().flags & secdist) != 0U);
+#endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    REQUIRE_EQ(options.set(SocketOption::crypto_mode,
+                   static_cast<std::int64_t>(CryptoMode::aes_gcm)),
+        Error::none);
+    REQUIRE((options.handshake_parameters().flags & secdist) != 0U);
+    REQUIRE_EQ(
+        options.set(SocketOption::peer_authentication_policy, 1), Error::none);
+    REQUIRE_EQ(options.handshake_parameters().flags & secdist, 0U);
+#endif
 }
 
 #ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
