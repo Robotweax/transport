@@ -8,3 +8,7 @@ Post-v0.3.7 changes to ACP1, session setup, and pinned-key peer authentication h
 [groups]: https://github.com/Robotweax/transport/blob/0a68d0bfe94983b0403fd822d22c756206c738bf/docs/connection-groups.md#experimental-authenticated-backup-members
 [acp1]: https://github.com/Robotweax/transport/blob/0a68d0bfe94983b0403fd822d22c756206c738bf/docs/experimental-acp1.md
 [peer-auth]: https://github.com/Robotweax/transport/blob/0a68d0bfe94983b0403fd822d22c756206c738bf/docs/peer-authentication.md
+
+## Post-v0.5.0 main snapshot
+
+At `bf591f7b9ddd00b4186b893c2e7fb81498907ff7`, main includes the `SRT_OPT_SECDIST` and related flow/reliability changes from PR #654, and the follow-up hardening in PR #660. The [v0.5.0 release notes](https://github.com/Robotweax/transport/blob/v0.5.0/docs/release-notes-0.5.0.md#security-audit-and-release-scope-disclosures) defer #654 to v0.5.1 pending review. Use the [v0.5.0 integration profile](release-0.5.0.md) for deployed v0.5.0. Track tests of the development behavior by commit. [PR #654](https://github.com/Robotweax/transport/pull/654) · [PR #660](https://github.com/Robotweax/transport/pull/660)
