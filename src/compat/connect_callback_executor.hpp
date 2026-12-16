@@ -63,6 +63,9 @@ public:
     // connection breaks, or at publication if it already broke.
     void notify() noexcept;
     void notify_with_error(int error_code) noexcept;
+    // Cancel an unsubmitted callback without waiting. Reports whether a
+    // committed invocation is still queued or running.
+    [[nodiscard]] bool cancel_if_unsubmitted() noexcept;
     // Cancel a queued invocation and report whether user code is still running.
     [[nodiscard]] bool cancel() noexcept;
     // External callback replacement joins running user code without holding
@@ -72,6 +75,7 @@ public:
     // already-committed terminal failure/break callback to finish running.
     void wait_or_cancel() noexcept;
     [[nodiscard]] bool running() const noexcept;
+    [[nodiscard]] bool pending_or_running() const noexcept;
     [[nodiscard]] bool running_on_current_thread() const noexcept;
 
 private:

@@ -9096,6 +9096,16 @@ RuntimeResponseHealth ConnectionRuntime::response_health() const noexcept
     return response_health_locked();
 }
 
+std::optional<ValidatedPeerAck>
+ConnectionRuntime::group_failover_ack() const noexcept
+{
+    std::lock_guard lock(mutex_);
+    if (!caller_committed_ || session_.ack_interval_overflow()) {
+        return std::nullopt;
+    }
+    return response_health_locked().peer_ack;
+}
+
 GroupAckTrackingSnapshot ConnectionRuntime::group_ack_tracking() const noexcept
 {
     std::lock_guard lock(mutex_);

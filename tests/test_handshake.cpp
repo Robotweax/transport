@@ -1751,3 +1751,39 @@ TEST(listener_child_ignores_setup_packets_that_would_undo_its_state)
         REQUIRE_EQ(listener.rejection_reason(), 4);
     }
 }
+
+TEST(handshake_fec_geometry_uses_flow_window_when_receive_capacity_omitted)
+{
+    // P2-I4: when receive_capacity_packets is 0 (omitted), handshake FEC
+    // validation falls back to flow_window instead of skipping the check.
+    const auto oversized =
+        parse_packet_filter_configuration("fec,cols:10,rows:10,layout:even");
+    REQUIRE(oversized);
+
+    std::uint32_t salt = 0x55aa'1001U;
+    HandshakeMachine caller {{
+        .role = ConnectionRole::caller,
+        .local_socket_id = 100,
+        .flow_window = 25'600U,
+        .packet_filter_configuration = oversized.configuration,
+    }};
+    HandshakeMachine listener {{
+        .role = ConnectionRole::listener,
+        .local_socket_id = 200,
+        .flow_window = 16U, // Too small for 10x10 FEC geometry.
+        .packet_filter_configuration = oversized.configuration,
+        .receive_capacity_packets = 0U,
+        .cookie_generator = test_cookie,
+        .cookie_context = &salt,
+    }};
+    const auto induction = caller.start();
+    const auto induction_response =
+        listener.receive(message_from(induction.values[0]));
+    const auto conclusion =
+        caller.receive(message_from(induction_response.values[0]));
+    const auto rejected = listener.receive(message_from(conclusion.values[0]));
+    REQUIRE_EQ(listener.state(), HandshakeState::rejected);
+    REQUIRE_EQ(listener.rejection_reason(), 14);
+    REQUIRE(rejected.size >= 2U);
+    REQUIRE_EQ(rejected.values[1].kind, HandshakeActionKind::rejected);
+}

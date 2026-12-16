@@ -786,10 +786,13 @@ HandshakeActions RendezvousHandshakeMachine::receive(
                         .packet_filter_configuration,
                     message.packet_filter_configuration,
                     true);
+            const std::size_t effective_receive_capacity =
+                configuration_.receive_capacity_packets != 0U
+                ? configuration_.receive_capacity_packets
+                : static_cast<std::size_t>(configuration_.flow_window);
             if (!filter
-                || (configuration_.receive_capacity_packets != 0U
-                    && !fec_geometry_fits_receive_capacity(filter.configuration,
-                        configuration_.receive_capacity_packets))) {
+                || !fec_geometry_fits_receive_capacity(
+                    filter.configuration, effective_receive_capacity)) {
                 return reject_packet_filter();
             }
             negotiated_packet_filter_ =
@@ -805,10 +808,13 @@ HandshakeActions RendezvousHandshakeMachine::receive(
                         .packet_filter_configuration,
                     message.packet_filter_configuration,
                     true);
+            const std::size_t effective_receive_capacity =
+                configuration_.receive_capacity_packets != 0U
+                ? configuration_.receive_capacity_packets
+                : static_cast<std::size_t>(configuration_.flow_window);
             if (!filter
-                || (configuration_.receive_capacity_packets != 0U
-                    && !fec_geometry_fits_receive_capacity(filter.configuration,
-                        configuration_.receive_capacity_packets))) {
+                || !fec_geometry_fits_receive_capacity(
+                    filter.configuration, effective_receive_capacity)) {
                 return reject_packet_filter();
             }
             negotiated_packet_filter_ =
