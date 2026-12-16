@@ -64,6 +64,9 @@ elementary streams and the PCR PID, including a separate clock stream.
 Shared PIDs are forwarded once. Media packets retain their original
 timestamps and continuity counters. Sections can span sends. A long PMT
 uses spare output capacity or continues in later available packet slots.
+When programs share a PMT PID, the filter packs complete sections together
+when they fit. It preserves the PID's continuity counter and section assembly
+while any retained service still uses that PID.
 
 Use clear MPEG-TS programs with standard PAT/PMT sections up to 1024 bytes.
 SRT transport encryption remains available. The filter does not regenerate
@@ -145,10 +148,11 @@ if (srt_getsockflag(sender, SRTO_ROBOTWEAX_SERVICE_STATS,
 
 `input_bytes` and `output_bytes` count accepted TS data before and after
 selection. `null_bytes` counts generated stuffing. Per-service media includes
-PCR packets. Each service counts shared media independently, while output
-counts each packet once. PAT bytes only contribute to the aggregate. PMT
-PID zero indicates a service absent from the current PAT or still awaiting
-discovery. These counters exclude SRT headers, encryption and retransmissions.
+PCR packets. Each service counts shared media and shared PMT packets
+independently. `output_bytes` counts each packet once. PAT bytes contribute
+only to the aggregate. PMT PID zero indicates a service absent from the
+current PAT or still awaiting discovery. These counters exclude SRT headers,
+encryption and retransmissions.
 For interval rates, use differences between snapshots of the same selection.
 
 ### Send behavior

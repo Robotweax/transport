@@ -29,14 +29,20 @@ private:
         int continuity = -1;
     };
 
-    struct Program {
+    // Input assembly and output continuity belong to the transport PID,
+    // even when several selected programs share it.
+    struct PmtPid {
         std::uint16_t pid = 0;
         Section section;
+        std::uint8_t counter = 0;
+    };
+
+    struct Program {
+        std::uint16_t pid = 0;
         Pids streams;
         std::array<std::uint8_t, 1024> pending {};
         std::size_t length = 0;
         std::size_t offset = 0;
-        std::uint8_t counter = 0;
     };
 
     struct State {
@@ -49,6 +55,8 @@ private:
         std::bitset<256> seen;
         std::array<std::uint16_t, capacity> mappings {};
         std::array<Program, capacity> programs {};
+        std::array<PmtPid, capacity> pmt_pids {};
+        std::size_t next_program = 0;
         Pids streams;
         std::bitset<capacity> pending;
         std::uint16_t transport_id = 0;
@@ -62,6 +70,7 @@ private:
     ROBOTWEAX_SRT_SERVICE_STATS totals_ {};
     ROBOTWEAX_SRT_SERVICE_STATS next_ {};
 
+    void update_pmt_pids(State& state) const noexcept;
     void update_streams(State& state) const noexcept;
     bool read_pat(State& state, Bytes section, Buffer output) const noexcept;
     void read_pmt(

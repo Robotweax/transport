@@ -38,6 +38,12 @@ const auto video = packet("47410010000001e0");
 const auto audio = packet("47410110000001c0");
 const auto clock_packet = packet("47015020b710000000007e00");
 
+// Both programs use PID 0x1000 for their PMTs.
+const auto shared_pat =
+    packet("474000100000b0110001c100000065f0000066f0000b2fd2f3");
+const auto shared_pmt102 =
+    packet("475000110002b0170066c10000e102f00002e102f00003e103f000bd786990");
+
 struct Fixture {
     ServiceFilter filter;
     TsPacket output {};
@@ -156,6 +162,93 @@ TEST(service_filter_reassembles_long_sections_and_ignores_broken_continuity)
     REQUIRE(!f.send(first));
     REQUIRE(f.send(last));
     REQUIRE_EQ(f.output, first);
+    REQUIRE(f.send(packet("471fff10")));
+    REQUIRE_EQ(f.output, last);
+    REQUIRE(f.send(video));
+}
+
+TEST(service_filter_packs_shared_pmts_in_full_cbr_messages)
+{
+    Fixture f("pid,service:101,102,mode:cbr");
+    auto both = pmt;
+    std::copy_n(shared_pmt102.begin() + 5, 26, both.begin() + 31);
+    std::array input {shared_pat, both, video, audio, clock_packet,
+        packet("47410210"), packet("47410310")};
+    decltype(input) output {};
+    for (unsigned i = 0; i < 8; ++i) {
+        // No stuffing slots are available to drain the second section.
+        for (auto& ts : input) {
+            if (ts[3] & 0x10) {
+                ts[3] = static_cast<std::uint8_t>(0x10 + i);
+            }
+        }
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            REQUIRE_EQ(f.filter.prepare(std::as_bytes(std::span {input}),
+                           std::as_writable_bytes(std::span {output})),
+                sizeof(input));
+            REQUIRE_EQ(output, input);
+        }
+        f.filter.commit();
+    }
+    const auto stats = f.filter.statistics();
+    REQUIRE_EQ(stats.output_bytes, 8U * sizeof(input));
+    REQUIRE_EQ(stats.services[0].pmt_bytes, 8U * 188U);
+    REQUIRE_EQ(stats.services[1].pmt_bytes, 8U * 188U);
+}
+
+TEST(service_filter_rotates_shared_pmts_after_a_long_section)
+{
+    Fixture f("pid,service:101,102");
+    REQUIRE(f.send(shared_pat));
+    auto first = packet("475000100002b0bc0065c10000e100f0aa52a8"
+        + std::string(336, '0') + "02");
+    // The pointer field finishes 101 and starts 102 in the same packet.
+    auto both = packet("4750001108e100f000e5dd51e4");
+    std::copy_n(shared_pmt102.begin() + 5, 26, both.begin() + 13);
+    REQUIRE(!f.send(first));
+    REQUIRE(f.send(both));
+    REQUIRE_EQ(f.output, first);
+
+    // Repeating 101 must neither interrupt its tail nor starve 102.
+    first[3] += 2;
+    both[3] += 2;
+    REQUIRE(f.send(first));
+    REQUIRE_EQ(f.output, packet("47100011e100f000e5dd51e4"));
+    REQUIRE(f.send(both));
+    auto expected = shared_pmt102;
+    expected[3] = 0x12;
+    REQUIRE_EQ(f.output, expected);
+}
+
+TEST(service_filter_preserves_shared_pmt_counter_on_reselection)
+{
+    Fixture f("pid,service:101,102");
+    REQUIRE(f.send(shared_pat));
+    REQUIRE(f.send(pmt));
+    REQUIRE(f.send(shared_pmt102));
+    REQUIRE_EQ(f.output[3], 0x11);
+    f.filter.select(*PidPacketFilter::parse("pid,service:102"));
+    auto repeated = shared_pat;
+    repeated[3]++;
+    REQUIRE(f.send(repeated));
+    auto next = shared_pmt102;
+    next[3]++;
+    REQUIRE(f.send(next));
+    REQUIRE_EQ(f.output, next);
+}
+
+TEST(service_filter_keeps_partial_shared_pmt_when_reordering_services)
+{
+    Fixture f("pid,service:101,102");
+    REQUIRE(f.send(shared_pat));
+    auto first = packet("475000100002b0bc0065c10000e100f0aa52a8"
+        + std::string(336, '0') + "02");
+    auto last = packet("47100011e100f000e5dd51e4");
+    REQUIRE(!f.send(first));
+    f.filter.select(*PidPacketFilter::parse("pid,service:102,101"));
+    REQUIRE(f.send(last));
+    REQUIRE_EQ(f.output, first);
+    f.filter.select(*PidPacketFilter::parse("pid,service:101"));
     REQUIRE(f.send(packet("471fff10")));
     REQUIRE_EQ(f.output, last);
     REQUIRE(f.send(video));
