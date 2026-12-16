@@ -2786,7 +2786,8 @@ jobs:
           ./build-experimental/robotweax_srt_peer_auth_p256_benchmark --iterations 200
           ctest --test-dir build-experimental -C Release \
             --no-tests=error --output-on-failure \
-            -R "acp1|peer_auth|parallel_listener_setup"
+            -R "acp1|peer_auth|parallel_listener_setup" \
+            -E "^robotweax_srt_peer_auth_keygen_tests$"
           ctest --test-dir build-experimental -C Release \
             --no-tests=error --output-on-failure \
             -R "^robotweax_srt_peer_auth_keygen_tests$"
@@ -3207,7 +3208,8 @@ jobs:
           cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt_tests robotweax_srt_peer_auth_p256_benchmark robotweax_srt_peer_auth_keygen robotweax_srt_udp_bridge -- -p:UseMultiToolTask=true -p:EnforceProcessCountAcrossBuilds=true -p:CL_MPCount=4
           ./bcrypt-peerauth/Release/robotweax_srt_peer_auth_p256_benchmark.exe --iterations 200
           ctest --test-dir bcrypt-peerauth -C Release --no-tests=error --output-on-failure \
-            -R "^robotweax_srt_(peer_auth_|acp1_|parallel_listener_setup_)"
+            -R "^robotweax_srt_(peer_auth_|acp1_|parallel_listener_setup_)" \
+            -E "^robotweax_srt_peer_auth_keygen_tests$"
           ctest --test-dir bcrypt-peerauth -C Release --no-tests=error --output-on-failure \
             -R "^robotweax_srt_peer_auth_keygen_tests$"
       - name: Static x64 BCrypt, differential comparison, and installed consumer

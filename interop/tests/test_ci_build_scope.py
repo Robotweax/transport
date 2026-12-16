@@ -234,7 +234,9 @@ class CiBuildScopeTests(unittest.TestCase):
             with self.subTest(job=job):
                 body = workflow.split(f"  {job}:\n", 1)[1]
                 body = re.split(r"\n  [a-z_]+:\n", body, maxsplit=1)[0]
-                self.assertIn('-R "^robotweax_srt_peer_auth_keygen_tests$"', body)
+                keygen = '"^robotweax_srt_peer_auth_keygen_tests$"'
+                self.assertEqual(body.count(f"-R {keygen}"), 1)
+                self.assertEqual(body.count(f"-E {keygen}"), 1)
 
     def test_default_off_extensions_are_exercised_by_required_ci_jobs(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()

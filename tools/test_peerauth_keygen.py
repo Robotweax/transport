@@ -527,6 +527,32 @@ def main() -> None:
         check(len(pre_key.read_bytes()) == 32, "unexpected key length")
         assert_no_temp_files(root)
 
+        # Creating and replacing named files only requires write and search
+        # access to the parent. Restore list access for cleanup even on failure.
+        if os.name == "posix":
+            drop_dir = root / "write-search-only"
+            drop_dir.mkdir()
+            drop_key = drop_dir / "peer.key"
+            drop_pub = drop_dir / "peer.pub"
+            try:
+                drop_dir.chmod(0o300)
+                for flags in ([], ["--force"]):
+                    result = run_cli(
+                        binary,
+                        [
+                            "generate", "--key-out", str(drop_key),
+                            "--pub-out", str(drop_pub), "--json", *flags,
+                        ],
+                    )
+                    check(
+                        drop_pub.read_bytes().hex() == json.loads(result.stdout)["public_key"],
+                        "public output mismatch in write/search-only directory",
+                    )
+                    check(drop_key.stat().st_size == 32, "unexpected key length")
+            finally:
+                drop_dir.chmod(0o700)
+            assert_no_temp_files(drop_dir)
+
         # 3c. L-6 / M-4 / P2-L7: refuse symbolic links (both live and dangling),
         #     POSIX FIFOs, Windows NTFS directory junctions, and directories on
         #     --key-out / --pub-out, even with --force. Do not silently skip

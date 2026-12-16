@@ -668,8 +668,20 @@ public:
             || staged.target_name_ == "..") {
             throw std::runtime_error("invalid output file path: " + path);
         }
-        const int dir_fd = ::open(
-            staged.parent_dir_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        // Prefer a descriptor that supports directory fsync. Publishing by
+        // name also works in directories that allow search but not listing.
+        constexpr int directory_flags = O_DIRECTORY | O_CLOEXEC;
+        const auto* parent = staged.parent_dir_.c_str();
+        int dir_fd = ::open(parent, O_RDONLY | directory_flags);
+#if defined(O_SEARCH) || defined(O_PATH)
+        if (dir_fd < 0 && errno == EACCES) {
+#if defined(O_SEARCH)
+            dir_fd = ::open(parent, O_SEARCH | directory_flags);
+#else
+            dir_fd = ::open(parent, O_PATH | directory_flags);
+#endif
+        }
+#endif
         if (dir_fd < 0) {
             throw std::runtime_error(
                 "cannot open output directory for: " + path);
