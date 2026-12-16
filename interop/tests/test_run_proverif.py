@@ -250,6 +250,65 @@ class RunProverifManifestTests(unittest.TestCase):
         self.assertEqual(set(ci_models), set(manifest["models"].keys()))
         self.assertEqual(set(ci_mutants), set(manifest["mutants"].keys()))
 
+    def test_timeout_and_manifest_miss_still_write_summary(self) -> None:
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_proverif = tmp_path / "proverif"
+            fake_proverif.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            out_timeout = tmp_path / "timeout-summary.json"
+            model_path = ROOT / "formal" / "acp1_session_auth.pv"
+            timeout_exc = subprocess.TimeoutExpired(
+                cmd=[str(fake_proverif), str(model_path)],
+                timeout=1,
+                output="RESULT not attacker(x[]) is true.\n",
+                stderr="timed out",
+            )
+            with mock.patch("subprocess.run", side_effect=timeout_exc):
+                rc = run_proverif.main(
+                    [
+                        "--proverif",
+                        str(fake_proverif),
+                        "--manifest",
+                        str(ROOT / "formal" / "manifest.json"),
+                        "--timeout",
+                        "1",
+                        "--model",
+                        str(model_path),
+                        "--output",
+                        str(out_timeout),
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            data = json.loads(out_timeout.read_text(encoding="utf-8"))
+            self.assertFalse(data["all_passed"])
+            self.assertEqual(len(data["runs"]), 1)
+            self.assertTrue(data["runs"][0]["timed_out"])
+            self.assertFalse(data["runs"][0]["passed"])
+            self.assertIn("timed out", data["runs"][0]["failure_reason"])
+
+            out_miss = tmp_path / "miss-summary.json"
+            rc_miss = run_proverif.main(
+                [
+                    "--proverif",
+                    str(fake_proverif),
+                    "--manifest",
+                    str(ROOT / "formal" / "manifest.json"),
+                    "--model",
+                    str(ROOT / "formal" / "does_not_exist.pv"),
+                    "--output",
+                    str(out_miss),
+                ]
+            )
+            self.assertEqual(rc_miss, 1)
+            miss_data = json.loads(out_miss.read_text(encoding="utf-8"))
+            self.assertFalse(miss_data["all_passed"])
+            self.assertEqual(len(miss_data["runs"]), 1)
+            self.assertFalse(miss_data["runs"][0]["passed"])
+            self.assertIn("missing from manifest", miss_data["runs"][0]["failure_reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

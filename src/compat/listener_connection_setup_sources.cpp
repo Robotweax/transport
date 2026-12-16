@@ -572,20 +572,33 @@ bool ListenerConnectionSetupActor::reject(int rejection_reason) noexcept
 
 void ListenerConnectionSetupActor::close() noexcept
 {
-    bool started = false;
+    bool run_inline = false;
+    bool request_worker = false;
     {
         std::lock_guard lock(mutex_);
         if (terminal_) {
             return;
         }
         close_requested_ = true;
-        started = started_;
+        if (!started_) {
+            if (active_thread_ == std::thread::id {}) {
+                active_thread_ = std::this_thread::get_id();
+                run_inline = true;
+            }
+        } else {
+            request_worker = true;
+        }
     }
-    if (!started) {
+    if (run_inline) {
         finish_closed();
+        std::lock_guard lock(mutex_);
+        active_thread_ = {};
+        completed_.notify_all();
         return;
     }
-    (void)request_run();
+    if (request_worker) {
+        (void)request_run();
+    }
 }
 
 void ListenerConnectionSetupActor::stop() noexcept

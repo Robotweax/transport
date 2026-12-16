@@ -2599,6 +2599,72 @@ bool GroupRegistry::add_member(SRTSOCKET group, SRTSOCKET socket,
     return true;
 }
 
+bool GroupRegistry::promote_pending_member(SRTSOCKET group,
+    std::uint64_t group_generation, SRTSOCKET member_socket,
+    std::uint64_t member_generation) noexcept
+{
+    const auto record = find(group);
+    if (record == nullptr) {
+        return false;
+    }
+    try {
+        std::lock_guard lock(record->mutex);
+        if (record->closed || record->generation != group_generation) {
+            return false;
+        }
+        const auto pending = std::find_if(record->pending_members.begin(),
+            record->pending_members.end(),
+            [member_socket, member_generation](const auto& candidate) {
+                return candidate.public_data.id == member_socket
+                    && candidate.generation == member_generation;
+            });
+        if (pending == record->pending_members.end()) {
+            return false;
+        }
+        if (record->members.size() >= ROBOTWEAX_SRT_MAX_GROUP_MEMBERS) {
+            return false;
+        }
+        if (record->member_public_options.multicast_coordinated
+            && record->members.size()
+                >= GroupSendCoordinator::maximum_members) {
+            return false;
+        }
+        record->members.reserve(record->members.size() + 1U);
+        const bool was_empty = record->members.empty();
+        const bool was_terminal =
+            record->opened && aggregate_state(*record) == SRTS_BROKEN;
+        GroupMemberSnapshot promoted = std::move(*pending);
+        promoted.deferred_pending = false;
+        const bool remains_ordered = was_empty
+            || (record->member_generations_ordered
+                && record->members.back().generation < promoted.generation);
+        record->members.push_back(std::move(promoted));
+        record->member_generations_ordered = remains_ordered;
+        record->pending_members.erase(pending);
+        if (was_terminal) {
+            record->readiness_source->note_not_ready(
+                SRT_EPOLL_OUT | SRT_EPOLL_ERR);
+        }
+        advance_version(record->snapshot_version);
+    } catch (...) {
+        return false;
+    }
+    ReadinessSignal::notify(*record->readiness_source);
+    return true;
+}
+
+bool GroupRegistry::is_group_accept_published(
+    SRTSOCKET group, std::uint64_t group_generation) noexcept
+{
+    const auto record = find(group);
+    if (record == nullptr) {
+        return false;
+    }
+    std::lock_guard lock(record->mutex);
+    return !record->closed && record->generation == group_generation
+        && record->accept_published;
+}
+
 bool GroupRegistry::claim_group_accept_publication(
     SRTSOCKET group, std::uint64_t group_generation) noexcept
 {
@@ -2623,7 +2689,8 @@ void GroupRegistry::release_group_accept_publication(
         return;
     }
     std::lock_guard lock(record->mutex);
-    if (!record->closed && record->generation == group_generation) {
+    if (!record->closed && record->generation == group_generation
+        && !record->ever_committed) {
         record->accept_published = false;
     }
 }
@@ -2803,6 +2870,46 @@ bool GroupRegistry::commit_group_bound_member(SRTSOCKET group,
     return true;
 }
 
+namespace {
+void revert_uncommitted_group_bound_effects(GroupRecord& record,
+    const GroupMemberSnapshot::GroupBoundCommitEffects& effects) noexcept
+{
+    // Never clear accept_published, opened, or key binding on a mirror that
+    // has already been published or committed to the application. Undo only
+    // the exact transitions performed by this commit (transferring them if
+    // another uncommitted concurrent member is still in flight).
+    if (record.accept_published || record.ever_committed) {
+        return;
+    }
+    if (record.members.empty()) {
+        if (effects.set_opened) {
+            record.opened = false;
+        }
+        if (effects.initialized_receive_sequence) {
+            record.receive_sequence_initialized = false;
+        }
+        if (effects.bound_peer_auth_key_id) {
+            record.peer_auth_key_id_bound = false;
+            record.peer_auth_key_id = {};
+        }
+        if (effects.set_peer_auth_peer) {
+            record.peer_auth_peer_known = false;
+            record.peer_auth_peer = {};
+        }
+    } else {
+        auto& carrier = record.members.front().commit_effects;
+        carrier.set_opened = carrier.set_opened || effects.set_opened;
+        carrier.initialized_receive_sequence =
+            carrier.initialized_receive_sequence
+            || effects.initialized_receive_sequence;
+        carrier.bound_peer_auth_key_id =
+            carrier.bound_peer_auth_key_id || effects.bound_peer_auth_key_id;
+        carrier.set_peer_auth_peer =
+            carrier.set_peer_auth_peer || effects.set_peer_auth_peer;
+    }
+}
+} // namespace
+
 void GroupRegistry::rollback_group_bound_member_commit(SRTSOCKET group,
     std::uint64_t group_generation, SRTSOCKET member_socket,
     std::uint64_t member_generation) noexcept
@@ -2832,38 +2939,7 @@ void GroupRegistry::rollback_group_bound_member_commit(SRTSOCKET group,
         // Callers immediately remove the rolled-back member; if re-staging
         // allocates and fails, leaving it removed avoids leaking a row.
     }
-    // Never clear accept_published, opened, or key binding on a mirror that
-    // has already been published or committed to the application. Undo only
-    // the exact transitions performed by this commit (transferring them if
-    // another uncommitted concurrent member is still in flight).
-    if (!record->accept_published && !record->ever_committed) {
-        if (record->members.empty()) {
-            if (effects.set_opened) {
-                record->opened = false;
-            }
-            if (effects.initialized_receive_sequence) {
-                record->receive_sequence_initialized = false;
-            }
-            if (effects.bound_peer_auth_key_id) {
-                record->peer_auth_key_id_bound = false;
-                record->peer_auth_key_id = {};
-            }
-            if (effects.set_peer_auth_peer) {
-                record->peer_auth_peer_known = false;
-                record->peer_auth_peer = {};
-            }
-        } else {
-            auto& carrier = record->members.front().commit_effects;
-            carrier.set_opened = carrier.set_opened || effects.set_opened;
-            carrier.initialized_receive_sequence =
-                carrier.initialized_receive_sequence
-                || effects.initialized_receive_sequence;
-            carrier.bound_peer_auth_key_id = carrier.bound_peer_auth_key_id
-                || effects.bound_peer_auth_key_id;
-            carrier.set_peer_auth_peer =
-                carrier.set_peer_auth_peer || effects.set_peer_auth_peer;
-        }
-    }
+    revert_uncommitted_group_bound_effects(*record, effects);
     advance_version(record->snapshot_version);
 }
 
@@ -3065,6 +3141,15 @@ void GroupRegistry::remove_member(SRTSOCKET group,
                     group, group_generation, member->retransmitted_folded};
         }
         const auto previous = record->members.size();
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        GroupMemberSnapshot::GroupBoundCommitEffects removed_effects {};
+        if (record->group_bound_peer_auth) {
+            const auto member = find_member(*record, socket, member_generation);
+            if (member != record->members.end()) {
+                removed_effects = member->commit_effects;
+            }
+        }
+#endif
         record->members.erase(std::remove_if(
             record->members.begin(), record->members.end(),
             [socket, member_generation](const auto& candidate) {
@@ -3072,6 +3157,11 @@ void GroupRegistry::remove_member(SRTSOCKET group,
                     && candidate.generation == member_generation;
             }), record->members.end());
         changed = record->members.size() != previous;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        if (changed && record->group_bound_peer_auth) {
+            revert_uncommitted_group_bound_effects(*record, removed_effects);
+        }
+#endif
         if (!changed) {
             record->pending_members.erase(
                 std::remove_if(record->pending_members.begin(),
@@ -3233,6 +3323,7 @@ void GroupRegistry::close(SRTSOCKET group) noexcept
         return;
     }
     std::vector<GroupMemberSnapshot> members;
+    std::vector<GroupMemberSnapshot> pending_members;
     std::shared_ptr<DatagramChannel> receive_channel;
     std::shared_ptr<DatagramChannel> transmit_channel;
     std::shared_ptr<DatagramChannel> control_channel;
@@ -3268,7 +3359,7 @@ void GroupRegistry::close(SRTSOCKET group) noexcept
         (void)record->member_native_options.set_passphrase({});
         record->member_native_options = {};
         members.swap(record->members);
-        record->pending_members.clear();
+        pending_members.swap(record->pending_members);
         ++record->snapshot_version;
         if (record->dispatch != nullptr) {
             transmit_channel.swap(record->dispatch->transmit_channel);
@@ -3303,6 +3394,9 @@ void GroupRegistry::close(SRTSOCKET group) noexcept
     for (const auto& member : members) {
         SocketRegistry::instance().close(
             member.public_data.id);
+    }
+    for (const auto& pending : pending_members) {
+        SocketRegistry::instance().close(pending.public_data.id);
     }
     {
         // Replay history is owned by the send coordinator. In-flight shared

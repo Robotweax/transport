@@ -211,13 +211,39 @@ def evaluate_file(
     spec: dict[str, Any],
 ) -> dict[str, Any]:
     started = time.monotonic()
-    completed = subprocess.run(
-        [str(proverif), str(model)],
-        capture_output=True,
-        text=True,
-        timeout=timeout_seconds,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            [str(proverif), str(model)],
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        elapsed = round(time.monotonic() - started, 4)
+        raw_stdout = exc.stdout if isinstance(exc.stdout, str) else (
+            exc.stdout.decode("utf-8", errors="replace") if exc.stdout else ""
+        )
+        raw_stderr = exc.stderr if isinstance(exc.stderr, str) else (
+            exc.stderr.decode("utf-8", errors="replace") if exc.stderr else ""
+        )
+        record = {
+            "file": str(model),
+            "kind": "mutant" if expect_failure else "model",
+            "exit_code": None,
+            "elapsed_seconds": elapsed,
+            "results": parse_proverif_results(raw_stdout),
+            "passed": False,
+            "timed_out": True,
+            "stderr": raw_stderr.strip(),
+            "stdout_tail": "\n".join(raw_stdout.splitlines()[-30:]),
+            "failure_reason": f"proverif timed out after {timeout_seconds}s",
+            "expected_queries": spec.get("expected_queries"),
+        }
+        if expect_failure:
+            record["base_model"] = spec.get("base_model")
+            record["expected_false"] = spec.get("expected_false")
+        return record
     elapsed = round(time.monotonic() - started, 4)
     results = parse_proverif_results(completed.stdout)
 
@@ -299,9 +325,27 @@ def main(argv: list[str] | None = None) -> int:
     runs: list[dict[str, Any]] = []
     overall_pass = True
     for model in args.model:
-        spec = lookup_manifest_spec(
-            manifest, model, expect_failure=False, repo_root=repo_root
-        )
+        try:
+            spec = lookup_manifest_spec(
+                manifest, model, expect_failure=False, repo_root=repo_root
+            )
+        except KeyError as exc:
+            record = {
+                "file": str(model),
+                "kind": "model",
+                "exit_code": None,
+                "elapsed_seconds": 0.0,
+                "results": [],
+                "passed": False,
+                "stderr": "",
+                "stdout_tail": "",
+                "failure_reason": str(exc.args[0] if exc.args else exc),
+            }
+            runs.append(record)
+            overall_pass = False
+            print(f"[FAIL] model {model} (manifest miss)", flush=True)
+            print(f"  REASON: {record['failure_reason']}", file=sys.stderr, flush=True)
+            continue
         record = evaluate_file(
             proverif, model.resolve(), False, args.timeout, spec=spec
         )
@@ -326,9 +370,27 @@ def main(argv: list[str] | None = None) -> int:
             print(record["stdout_tail"], file=sys.stderr, flush=True)
 
     for mutant in args.mutant:
-        spec = lookup_manifest_spec(
-            manifest, mutant, expect_failure=True, repo_root=repo_root
-        )
+        try:
+            spec = lookup_manifest_spec(
+                manifest, mutant, expect_failure=True, repo_root=repo_root
+            )
+        except KeyError as exc:
+            record = {
+                "file": str(mutant),
+                "kind": "mutant",
+                "exit_code": None,
+                "elapsed_seconds": 0.0,
+                "results": [],
+                "passed": False,
+                "stderr": "",
+                "stdout_tail": "",
+                "failure_reason": str(exc.args[0] if exc.args else exc),
+            }
+            runs.append(record)
+            overall_pass = False
+            print(f"[FAIL] mutant {mutant} (manifest miss)", flush=True)
+            print(f"  REASON: {record['failure_reason']}", file=sys.stderr, flush=True)
+            continue
         record = evaluate_file(
             proverif, mutant.resolve(), True, args.timeout, spec=spec
         )

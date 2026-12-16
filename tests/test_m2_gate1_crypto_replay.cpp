@@ -1403,10 +1403,13 @@ TEST(m2_gate1_coalesced_intervals_and_256_overflow_fail_closed)
     session.record_sender_dropped_range(10'010U, 10'011U);
     REQUIRE_EQ(session.ack_interval_overflow_events(), 1U);
 
-    // Pruning clears old intervals but NEVER clears ack_interval_overflow_.
+    // Pruning below the overflow high-water mark keeps ack_interval_overflow_
+    // set; pruning at or past the high-water mark clears it cleanly (P3-L5).
+    session.prune_group_ack_tracking_before(10'010U);
+    REQUIRE(session.ack_interval_overflow());
     session.prune_group_ack_tracking_before(20'000U);
     REQUIRE(session.sender_dropped_ranges().empty());
-    REQUIRE(session.ack_interval_overflow());
+    REQUIRE(!session.ack_interval_overflow());
 
     // CoalescedPositionIntervals::erase: split, left/right trim, multi-remove,
     // and fail-closed refusal when splitting at max_intervals capacity.
@@ -5505,5 +5508,67 @@ TEST(m2_gate1_p3_c2_commit_ack_over_lost_pre_ack_data_never_credits_clean_ack)
         REQUIRE_EQ(session.clean_ack_ranges().size(), 1U);
         REQUIRE_EQ(session.clean_ack_ranges().entries()[0].start, 5U);
         REQUIRE_EQ(session.clean_ack_ranges().entries()[0].end, 8U);
+    }
+}
+
+TEST(m2_gate1_ack_interval_overflow_recovers_after_prune_passes_high_water)
+{
+    ReliabilitySession::Configuration cfg {};
+    cfg.local_initial_sequence = SequenceNumber {100U};
+    cfg.peer_initial_sequence = SequenceNumber {100U};
+    cfg.send_capacity_packets = 64U;
+    cfg.receive_capacity_packets = 64U;
+    ReliabilitySession session {cfg};
+    session.enable_group_ack_tracking();
+
+    // Insert 257 disjoint dropped ranges so the 256-entry table overflows.
+    for (std::uint64_t i = 0U; i < 257U; ++i) {
+        session.record_sender_dropped_range(i * 2U, i * 2U + 1U);
+    }
+    REQUIRE(session.ack_interval_overflow());
+    REQUIRE_EQ(session.ack_interval_overflow_events(), 1U);
+
+    // Further dropped ranges and peer ACKs while overflowed raise the
+    // high-water mark so premature pruning cannot clear the flag.
+    session.record_sender_dropped_range(600U, 610U);
+    session.record_authenticated_peer_ack(650U);
+    REQUIRE(session.ack_interval_overflow());
+    REQUIRE(session.clean_ack_ranges().empty());
+
+    session.prune_group_ack_tracking_before(649U);
+    REQUIRE(session.ack_interval_overflow());
+
+    // Once pruning reaches the overflow high-water mark, all untracked ranges
+    // are strictly behind the confirmed floor and tracking resumes cleanly.
+    session.prune_group_ack_tracking_before(650U);
+    REQUIRE(!session.ack_interval_overflow());
+
+    session.record_sender_dropped_range(655U, 660U);
+    session.record_authenticated_peer_ack(670U);
+    REQUIRE(!session.ack_interval_overflow());
+    REQUIRE(session.clean_ack_ranges().contains(652U));
+    REQUIRE(!session.clean_ack_ranges().contains(657U));
+    REQUIRE(session.clean_ack_ranges().contains(665U));
+}
+
+TEST(m2_gate1_acp1_controls_active_concurrent_with_key_erasure)
+{
+    for (int round = 0; round < 32; ++round) {
+        auto pair = make_acp1_crypto_pair(501U, 502U);
+        auto* auth = pair.caller->session_authentication();
+        REQUIRE(auth != nullptr);
+        REQUIRE(auth->acp1_controls_active());
+
+        std::atomic<bool> stop {false};
+        std::thread reader([&] {
+            while (!stop.load(std::memory_order_acquire)) {
+                (void)auth->acp1_controls_active();
+            }
+        });
+        std::this_thread::yield();
+        pair.caller->erase_key_material();
+        REQUIRE(!auth->acp1_controls_active());
+        stop.store(true, std::memory_order_release);
+        reader.join();
     }
 }

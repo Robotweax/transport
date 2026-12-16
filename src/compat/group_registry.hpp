@@ -641,8 +641,15 @@ public:
         std::uint64_t group_generation,
         std::span<const std::byte, 64> verified_peer_public_key) noexcept;
 #endif
+    // Atomically promotes a staged pending row (e.g., standalone ACP1 group
+    // join after third-flight confirmation) into the active member table.
+    [[nodiscard]] bool promote_pending_member(SRTSOCKET group,
+        std::uint64_t group_generation, SRTSOCKET member_socket,
+        std::uint64_t member_generation) noexcept;
     // Atomically claims non-deferred srt_accept publication for the first
     // member of a listener mirror that actually commits.
+    [[nodiscard]] bool is_group_accept_published(
+        SRTSOCKET group, std::uint64_t group_generation) noexcept;
     [[nodiscard]] bool claim_group_accept_publication(
         SRTSOCKET group, std::uint64_t group_generation) noexcept;
     void release_group_accept_publication(
