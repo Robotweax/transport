@@ -301,11 +301,14 @@ profile required by FFmpeg's conventional libsrt discovery.
 See [OBS integration](obs-integration.md) to build OBS's native SRT output
 and FFmpeg-backed media sources against the same isolated Robotweax provider.
 
-## Mbed TLS crypto backend
+## Mbed TLS crypto backend (deprecated)
 
-The development tree supports `-DROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` with
-`-DMbedTLS_ROOT=/path/to/prefix`, without OpenSSL discovery or linkage. Support
-is limited to Mbed TLS 3.6.7+ within 3.6.x; 4.x/TF-PSA-Crypto is rejected. See
-[Cryptographic backends](crypto-backends.md) for required modules, initial
-Linux/macOS qualification targets, static/shared consumer discovery, pkg-config
-configuration, and measured performance differences. OpenSSL remains the default.
+The development tree retains `-DROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` with
+`-DMbedTLS_ROOT=/path/to/prefix` (without OpenSSL discovery or linkage), but the
+backend is **deprecated** and planned for removal in `0.6.0` ahead of Mbed TLS
+3.6 LTS end-of-life in March 2027. Support is limited to Mbed TLS 3.6.7+ within
+3.6.x; 4.x/TF-PSA-Crypto is rejected and will not be adopted. See
+[Cryptographic backends](crypto-backends.md) for the deprecation rationale,
+required modules, qualification targets, static/shared consumer discovery,
+pkg-config configuration, and measured performance differences. OpenSSL remains
+the default.

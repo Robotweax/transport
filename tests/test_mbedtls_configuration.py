@@ -48,5 +48,16 @@ def main():
                 else 'Unsupported Mbed TLS configuration' in result.stdout),result.stdout
             print(f'PASS reject-{variant}')
 
+    with tempfile.TemporaryDirectory(prefix='srt-mbedtls-deprecation-') as temporary:
+        build=Path(temporary)/'build'
+        result=subprocess.run(['cmake','-S',str(args.source.resolve()),'-B',str(build),
+            '-DROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls',f'-DMbedTLS_ROOT={args.mbedtls_root.resolve()}',
+            '-DROBOTWEAX_SRT_BUILD_TESTS=OFF','-DROBOTWEAX_SRT_BUILD_TOOLS=OFF',
+            '-DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF','-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON'],
+            stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        assert result.returncode==0, result.stdout
+        assert 'ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls is deprecated' in result.stdout, result.stdout
+        print('PASS deprecation-warning')
+
 if __name__=='__main__':
     main()
