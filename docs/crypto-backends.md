@@ -1,10 +1,12 @@
 # Cryptographic backends
 
-OpenSSL remains the default. Select `ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls`
-for Mbed TLS. Windows x64 also supports the [BCrypt opt-in](windows-bcrypt.md)
-in 0.3.7. Backend selection is a build-time choice; the SRT wire format, key
-derivation, key exchange, rotation and session-authentication protocol stay the
-same. Released 0.2.9 artifacts predate the Mbed TLS provider.
+OpenSSL remains the default. `ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` selects the
+optional Mbed TLS 3.6.x backend, which is **deprecated** and planned for removal
+in `0.6.0` ahead of Mbed TLS 3.6 LTS end-of-life in March 2027. Windows x64 also
+supports the [BCrypt opt-in](windows-bcrypt.md) in 0.3.7. Backend selection is a
+build-time choice; the SRT wire format, key derivation, key exchange, rotation
+and session-authentication protocol stay the same. Released 0.2.9 artifacts
+predate the Mbed TLS provider.
 
 ## Mbed TLS dependency and configuration
 
@@ -13,11 +15,33 @@ targets are Linux and macOS, with static and shared Robotweax libraries. Windows
 Android, iOS and custom hardware/ALT implementations are not qualified by this
 work. Only `mbedcrypto` is used; TLS and X.509 libraries are not linked.
 
-Mbed TLS 4.x/TF-PSA-Crypto is explicitly rejected. Its stock PSA cipher operations
-allocate operation contexts and reinstall keys; it needs separate engineering
-to preserve the prepared-key, allocation-free CTR contract. Mbed TLS 3.6 LTS is
-maintained until March 2027, so the version-family decision must be reviewed
-before that date. See the [upstream support policy](https://github.com/Mbed-TLS/mbedtls/blob/development/BRANCHES.md)
+Mbed TLS 4.x/TF-PSA-Crypto is explicitly rejected, and no migration to
+TF-PSA-Crypto 1.x is planned. An empirical evaluation of TF-PSA-Crypto 1.3.0
+against Mbed TLS 3.6.7 and OpenSSL 3.5.9 (macOS ARM64, AppleClang 21.0.0,
+Release, 1,316-byte SRT payloads) confirmed that the PSA cipher/AEAD APIs
+cannot preserve the library's allocation-free, prepared-key packet path:
+
+- **Default TF-PSA-Crypto 1.3.0:** 16,000 heap allocations (11.74 MB) across
+  4,000 AES-256-CTR packets and 48,000 (multipart) / 40,000 (one-shot)
+  allocations (23.71 MB) across 8,000 AES-256-GCM seal/open operations, versus
+  0 allocations for Mbed TLS 3.6.7; median single-thread AES-256-CTR cost rose
+  to 498.9 ns/pkt (2.18x Mbed TLS 3.6.7 at 229.2 ns/pkt, 3.76x OpenSSL 3.5.9 at
+  132.6 ns/pkt, and 6.02x Mbed TLS 3.6.7 on 188-byte payloads).
+- **Tuned TF-PSA-Crypto 1.3.0 (`MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS` +
+  `MBEDTLS_THREADING_PTHREAD`):** `mbedtls_cipher_setup` (`aes_ctx_alloc`)
+  still performs 1 heap allocation (288 B) per packet (4,000 allocations across
+  4,000 CTR packets; 8,000 across 8,000 GCM operations) because PSA tears down
+  operation contexts on finish; `MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS` rejects
+  in-place 1,316-byte AES-CTR (`PSA_ERROR_INVALID_ARGUMENT`, since
+  `1316 % 16 != 0`); and per-packet global PSA key-slot locking degraded
+  4-thread concurrent AES-256-CTR throughput to 4.98x slower than Mbed TLS
+  3.6.7 (8.41x slower than OpenSSL 3.5.9).
+
+Because Mbed TLS 3.6 LTS reaches upstream end-of-life in March 2027,
+`ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` emits a CMake deprecation notice in the
+0.5.x line and is scheduled for removal in 0.6.0. Migrate to the default
+`openssl` backend (or `bcrypt` on Windows x64). See the
+[upstream support policy](https://github.com/Mbed-TLS/mbedtls/blob/development/BRANCHES.md)
 and [PSA migration guide](https://github.com/Mbed-TLS/TF-PSA-Crypto/blob/tf-psa-crypto-1.1.1/docs/1.0-migration-guide.md).
 
 Required modules are `MBEDTLS_AES_C`, `MBEDTLS_CIPHER_MODE_CTR`,
@@ -140,13 +164,13 @@ measurement; do not supply production secrets to qualification programs.
 
 ## Asymmetric and post-quantum profile support
 
-| Capability | `openssl` (default) | `mbedtls` (`3.6.x`) | `bcrypt` (Windows x64 opt-in) |
+| Capability | `openssl` (default) | `mbedtls` (`3.6.x`, deprecated) | `bcrypt` (Windows x64 opt-in) |
 | --- | --- | --- | --- |
-| Stock SRT `AES-128/192/256-CTR` & `PBKDF2-HMAC-SHA1` | Supported (`>= 3.0`) | Qualified on Linux/macOS (`3.6.7+`, until Mar 2027) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
-| Optional `AES-GCM` (`ENABLE_AEAD_API_PREVIEW`, default `ON`, runtime opt-in) | Supported (`>= 3.0`) | Qualified on Linux/macOS (`3.6.7+`) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
-| `SRTO_ROBOTWEAX_SESSIONAUTH` & `ACP1` (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1`, default `ON`, runtime opt-in) | Supported (`>= 3.0`) | Supported (`3.6.7+`) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
+| Stock SRT `AES-128/192/256-CTR` & `PBKDF2-HMAC-SHA1` | Supported (`>= 3.0`) | Deprecated on Linux/macOS (`3.6.7+`; planned removal `0.6.0`) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
+| Optional `AES-GCM` (`ENABLE_AEAD_API_PREVIEW`, default `ON`, runtime opt-in) | Supported (`>= 3.0`) | Deprecated on Linux/macOS (`3.6.7+`; planned removal `0.6.0`) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
+| `SRTO_ROBOTWEAX_SESSIONAUTH` & `ACP1` (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1`, default `ON`, runtime opt-in) | Supported (`>= 3.0`) | Deprecated (`3.6.7+`; planned removal `0.6.0`) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
 | Peer authentication (`P-256`, `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH`, runtime opt-in) | Default `ON` (`>= 3.0` with EC P-256; Stage B audit in progress) | Default `OFF` / Unsupported (explicit `ON` warns; `SRT_EINVOP` at runtime) | Default `ON` on Windows x64 (CNG `ECDH_P256` / `ECDSA_P256`; Stage B audit in progress) |
-| Post-quantum peer authentication (`ML-KEM` / `ML-DSA`, planned) | Planned (will require `>= 3.5`) | Not planned (symmetric-only backend) | Not planned (symmetric-only backend) |
+| Post-quantum peer authentication (`ML-KEM` / `ML-DSA`, planned) | Planned (will require `>= 3.5`) | Not planned (deprecated backend) | Not planned (symmetric-only backend) |
 
 Experimental `P-256` peer authentication
 (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`) is implemented on both the
@@ -157,6 +181,7 @@ Windows x64 CI. Planned post-quantum peer authentication (`ML-KEM` / `ML-DSA`)
 remains scoped exclusively to `openssl` (`>= 3.5`).
 
 `Mbed TLS 3.6 LTS` reaches upstream end-of-life in March 2027 and remains
-restricted to symmetric profiles. Before March 2027, the `mbedtls` backend will
-either transition to a zero-allocation `TF-PSA-Crypto` symmetric implementation
-or be retired; no EOL `3.6.x` dependency will be carried past upstream support.
+restricted to symmetric profiles. Following the TF-PSA-Crypto 1.3.0 evaluation
+summarized above, `ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` is formally deprecated
+in the 0.5.x release line and planned for removal in 0.6.0; no EOL `3.6.x`
+dependency will be carried past upstream support.

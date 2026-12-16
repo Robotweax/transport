@@ -29,7 +29,8 @@ def main():
                 header=root/'include/mbedtls/mbedtls_config.h'
                 text=header.read_text()
                 if variant=='no-gcm':
-                    assert '#define MBEDTLS_GCM_C' in text
+                    if '#define MBEDTLS_GCM_C' not in text:
+                        raise AssertionError(f'Cannot disable MBEDTLS_GCM_C in {header}')
                     text=text.replace('#define MBEDTLS_GCM_C','//#define MBEDTLS_GCM_C')
                 elif variant=='aes128-only':
                     text+='\n#define MBEDTLS_AES_ONLY_128_BIT_KEY_LENGTH\n'
@@ -43,10 +44,26 @@ def main():
                 '-DROBOTWEAX_SRT_BUILD_TESTS=OFF','-DROBOTWEAX_SRT_BUILD_TOOLS=OFF',
                 '-DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF','-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON'],
                 stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
-            assert result.returncode!=0, f'{variant} was silently accepted'
-            assert ('Could NOT find MbedTLS' in result.stdout if variant in ['old','major4']
-                else 'Unsupported Mbed TLS configuration' in result.stdout),result.stdout
+            if result.returncode == 0:
+                raise AssertionError(f'{variant} was silently accepted')
+            expected = ('Could NOT find MbedTLS' if variant in ['old', 'major4']
+                        else 'Unsupported Mbed TLS configuration')
+            if expected not in result.stdout:
+                raise AssertionError(f'Unexpected failure for {variant}\n{result.stdout}')
             print(f'PASS reject-{variant}')
+
+    with tempfile.TemporaryDirectory(prefix='srt-mbedtls-deprecation-') as temporary:
+        build=Path(temporary)/'build'
+        result=subprocess.run(['cmake','-S',str(args.source.resolve()),'-B',str(build),
+            '-DROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls',f'-DMbedTLS_ROOT={args.mbedtls_root.resolve()}',
+            '-DROBOTWEAX_SRT_BUILD_TESTS=OFF','-DROBOTWEAX_SRT_BUILD_TOOLS=OFF',
+            '-DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF','-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON'],
+            stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        if result.returncode != 0:
+            raise AssertionError(f'Valid Mbed TLS configuration failed\n{result.stdout}')
+        if 'ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls is deprecated' not in result.stdout:
+            raise AssertionError(f'Missing Mbed TLS deprecation warning\n{result.stdout}')
+        print('PASS deprecation-warning')
 
 if __name__=='__main__':
     main()

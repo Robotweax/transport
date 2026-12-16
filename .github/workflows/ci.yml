@@ -1603,6 +1603,7 @@ jobs:
           fuzz_acp1_control_open
           fuzz_peer_authentication
           fuzz_group_floor_commit
+          fuzz_group_backup_control
           fuzz_group_ack_intervals
           fuzz_keygen_parse
           robotweax_srt_c_api_test
@@ -1619,10 +1620,14 @@ jobs:
             fuzz-corpus/aead_packet_open fuzz-corpus/extension_filter \
             fuzz-corpus/null_packet_deletion fuzz-corpus/hybrid_control_decode \
             fuzz-corpus/acp1_control_open fuzz-corpus/peer_authentication \
-            fuzz-corpus/group_floor_commit fuzz-corpus/group_ack_intervals \
-            fuzz-corpus/keygen_parse
+            fuzz-corpus/group_floor_commit fuzz-corpus/group_backup_control \
+            fuzz-corpus/group_ack_intervals fuzz-corpus/keygen_parse
           python3 -c "import struct; open('fuzz-corpus/acp1_control_open/keepalive','wb').write(struct.pack('!IIIII',0x80010000,0,7,102,0))"
           python3 fuzz/peer_authentication_corpus.py fuzz-corpus/peer_authentication
+          cp -f fuzz/corpus/group_floor_commit/* fuzz-corpus/group_floor_commit/
+          cp -f fuzz/corpus/group_backup_control/* fuzz-corpus/group_backup_control/
+          cp -f fuzz/corpus/group_ack_intervals/* fuzz-corpus/group_ack_intervals/
+          cp -f fuzz/corpus/keygen_parse/* fuzz-corpus/keygen_parse/
       - name: Exercise packet decoder
         run: ./build/fuzz_packet_decode -runs=10000 fuzz-corpus/packet_decode
       - name: Exercise handshake decoder
@@ -1649,8 +1654,10 @@ jobs:
         run: ./build/fuzz_peer_authentication fuzz-corpus/peer_authentication -runs=50000 -seed=385 -max_len=4500 -timeout=5
       - name: Exercise GROUP_BOUND floor commit state machine
         run: ./build/fuzz_group_floor_commit fuzz-corpus/group_floor_commit -runs=10000 -max_len=1024 -timeout=5
+      - name: Exercise GROUP_BOUND Backup compat control, abandonment, and commit deadline
+        run: ./build/fuzz_group_backup_control fuzz-corpus/group_backup_control -runs=10000 -max_len=1024 -timeout=5
       - name: Exercise GROUP_BOUND ACK interval and prune oracle
-        run: ./build/fuzz_group_ack_intervals fuzz-corpus/group_ack_intervals -runs=10000 -max_len=1024 -timeout=5
+        run: ./build/fuzz_group_ack_intervals fuzz-corpus/group_ack_intervals -runs=10000 -max_len=4096 -timeout=5
       - name: Exercise P-256 keygen parser and codec
         run: ./build/fuzz_keygen_parse fuzz-corpus/keygen_parse -runs=20000 -max_len=512 -timeout=5
       - name: Run scheduled time-boxed fuzz campaign and minimize corpus
@@ -1660,7 +1667,8 @@ jobs:
             "fuzz_peer_authentication:peer_authentication:4500" \
             "fuzz_acp1_control_open:acp1_control_open:1500" \
             "fuzz_group_floor_commit:group_floor_commit:1024" \
-            "fuzz_group_ack_intervals:group_ack_intervals:1024" \
+            "fuzz_group_backup_control:group_backup_control:1024" \
+            "fuzz_group_ack_intervals:group_ack_intervals:4096" \
             "fuzz_keygen_parse:keygen_parse:512" \
             "fuzz_aead_packet_open:aead_packet_open:1500" \
             "fuzz_handshake_decode:handshake_decode:1500" \
@@ -2778,7 +2786,11 @@ jobs:
           ./build-experimental/robotweax_srt_peer_auth_p256_benchmark --iterations 200
           ctest --test-dir build-experimental -C Release \
             --no-tests=error --output-on-failure \
-            -R "acp1|peer_auth|parallel_listener_setup"
+            -R "acp1|peer_auth|parallel_listener_setup" \
+            -E "^robotweax_srt_peer_auth_keygen_tests$"
+          ctest --test-dir build-experimental -C Release \
+            --no-tests=error --output-on-failure \
+            -R "^robotweax_srt_peer_auth_keygen_tests$"
           ctest --test-dir build-experimental -C Release \
             --no-tests=error --output-on-failure -L "^ag1$"
       - name: Run targeted Hybrid control gates and soak (Unix)
@@ -3196,7 +3208,10 @@ jobs:
           cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt_tests robotweax_srt_peer_auth_p256_benchmark robotweax_srt_peer_auth_keygen robotweax_srt_udp_bridge -- -p:UseMultiToolTask=true -p:EnforceProcessCountAcrossBuilds=true -p:CL_MPCount=4
           ./bcrypt-peerauth/Release/robotweax_srt_peer_auth_p256_benchmark.exe --iterations 200
           ctest --test-dir bcrypt-peerauth -C Release --no-tests=error --output-on-failure \
-            -R "^robotweax_srt_(peer_auth_|acp1_|parallel_listener_setup_)"
+            -R "^robotweax_srt_(peer_auth_|acp1_|parallel_listener_setup_)" \
+            -E "^robotweax_srt_peer_auth_keygen_tests$"
+          ctest --test-dir bcrypt-peerauth -C Release --no-tests=error --output-on-failure \
+            -R "^robotweax_srt_peer_auth_keygen_tests$"
       - name: Static x64 BCrypt, differential comparison, and installed consumer
         if: matrix.mode == 'static'
         shell: pwsh

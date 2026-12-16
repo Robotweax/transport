@@ -12,7 +12,8 @@
 using namespace robotweax::srt;
 namespace {
 
-constexpr std::size_t domain_size = 544U;
+constexpr std::size_t domain_size = 640U;
+constexpr std::size_t max_fuzz_steps = 640U;
 
 struct ReferenceIntervalSet {
     std::array<bool, domain_size> bits {};
@@ -115,21 +116,63 @@ void verify_structural_invariants(
 }
 
 void verify_matches_reference(const CoalescedPositionIntervals& actual,
-    const ReferenceIntervalSet& expected) noexcept
+    const ReferenceIntervalSet& expected,
+    bool verify_all_queries = false) noexcept
 {
     verify_structural_invariants(actual);
     if (actual.max_end() != expected.max_end()) {
         std::abort();
     }
-    for (std::size_t p = 0; p < domain_size; ++p) {
-        const auto pos = static_cast<std::uint64_t>(p);
-        if (actual.contains(pos) != expected.bits[p]) {
+    std::size_t cursor = 0U;
+    for (const auto& entry : actual.entries()) {
+        if (entry.end > domain_size) {
             std::abort();
         }
-        if (actual.interval_end_containing(pos)
-            != expected.interval_end_containing(pos)) {
+        const auto start = static_cast<std::size_t>(entry.start);
+        const auto end = static_cast<std::size_t>(entry.end);
+        for (std::size_t p = cursor; p < start; ++p) {
+            if (expected.bits[p]) {
+                std::abort();
+            }
+        }
+        for (std::size_t p = start; p < end; ++p) {
+            if (!expected.bits[p]) {
+                std::abort();
+            }
+        }
+        cursor = end;
+    }
+    for (std::size_t p = cursor; p < domain_size; ++p) {
+        if (expected.bits[p]) {
             std::abort();
         }
+    }
+    if (verify_all_queries) {
+        for (std::size_t p = 0; p < domain_size; ++p) {
+            const auto pos = static_cast<std::uint64_t>(p);
+            if (actual.contains(pos) != expected.bits[p]) {
+                std::abort();
+            }
+            if (actual.interval_end_containing(pos)
+                != expected.interval_end_containing(pos)) {
+                std::abort();
+            }
+        }
+    }
+}
+
+void verify_point_queries(const CoalescedPositionIntervals& actual,
+    const ReferenceIntervalSet& expected, std::uint64_t pos) noexcept
+{
+    if (pos >= domain_size) {
+        return;
+    }
+    if (actual.contains(pos) != expected.bits[static_cast<std::size_t>(pos)]) {
+        std::abort();
+    }
+    if (actual.interval_end_containing(pos)
+        != expected.interval_end_containing(pos)) {
+        std::abort();
     }
 }
 
@@ -154,7 +197,7 @@ void fuzz_coalesced_intervals(std::span<const std::byte> input) noexcept
 
     std::size_t offset = 0U;
     std::size_t steps = 0U;
-    while (offset + 5U <= input.size() && steps < 96U) {
+    while (offset + 5U <= input.size() && steps < max_fuzz_steps) {
         ++steps;
         const auto op = std::to_integer<std::uint8_t>(input[offset++]) & 0x07U;
         const std::uint64_t a = read_u16(input, offset) % domain_size;
@@ -223,7 +266,11 @@ void fuzz_coalesced_intervals(std::span<const std::byte> input) noexcept
             ref_excluded.prune_before(a);
             verify_matches_reference(excluded, ref_excluded);
         }
+        verify_point_queries(actual, ref_actual, a);
+        verify_point_queries(excluded, ref_excluded, a);
     }
+    verify_matches_reference(actual, ref_actual, true);
+    verify_matches_reference(excluded, ref_excluded, true);
 }
 
 void fuzz_session_ack_tracking(std::span<const std::byte> input) noexcept
@@ -242,10 +289,12 @@ void fuzz_session_ack_tracking(std::span<const std::byte> input) noexcept
     std::uint64_t ref_watermark = 0U;
     std::uint64_t ref_prune_floor = 0U;
     bool ref_overflow = false;
+    std::uint64_t ref_overflow_high_water = 0U;
+    std::uint64_t ref_overflow_events = 0U;
 
     std::size_t offset = 0U;
     std::size_t steps = 0U;
-    while (offset + 5U <= input.size() && steps < 96U) {
+    while (offset + 5U <= input.size() && steps < max_fuzz_steps) {
         ++steps;
         const auto op = std::to_integer<std::uint8_t>(input[offset++]) % 3U;
         const std::uint64_t a = read_u16(input, offset) % domain_size;
@@ -255,7 +304,7 @@ void fuzz_session_ack_tracking(std::span<const std::byte> input) noexcept
             // Local sender TTL/DROPREQ drop range [a, b).
             const std::uint64_t clamped_start = std::max(a, ref_prune_floor);
             session.record_sender_dropped_range(a, b);
-            if (!ref_overflow && clamped_start < b) {
+            if (clamped_start < b) {
                 for (std::uint64_t p = clamped_start; p < b && p < domain_size;
                     ++p) {
                     if (p >= ref_watermark) {
@@ -263,8 +312,14 @@ void fuzz_session_ack_tracking(std::span<const std::byte> input) noexcept
                             true;
                     }
                 }
-                if (session.ack_interval_overflow()) {
+                if (ref_overflow) {
+                    ref_overflow_high_water =
+                        std::max(ref_overflow_high_water, b);
+                } else if (session.ack_interval_overflow()) {
                     ref_overflow = true;
+                    ref_overflow_high_water =
+                        std::max(ref_overflow_high_water, b);
+                    ++ref_overflow_events;
                 } else {
                     ref_dropped.insert(clamped_start, b);
                 }
@@ -282,48 +337,73 @@ void fuzz_session_ack_tracking(std::span<const std::byte> input) noexcept
             if (session.authenticated_peer_ack_watermark() != ref_watermark) {
                 std::abort();
             }
-            if (!ref_overflow && a > prev_watermark) {
-                const std::uint64_t clean_start =
-                    std::max(prev_watermark, ref_prune_floor);
-                if (session.ack_interval_overflow()) {
-                    ref_overflow = true;
-                } else if (a > clean_start) {
-                    ref_clean.insert_difference(clean_start, a, ref_dropped);
+            if (a > prev_watermark) {
+                if (ref_overflow) {
+                    ref_overflow_high_water =
+                        std::max(ref_overflow_high_water, a);
+                } else {
+                    const std::uint64_t clean_start =
+                        std::max(prev_watermark, ref_prune_floor);
+                    if (session.ack_interval_overflow()) {
+                        ref_overflow = true;
+                        ref_overflow_high_water =
+                            std::max(ref_overflow_high_water, a);
+                        ++ref_overflow_events;
+                    } else if (a > clean_start) {
+                        ref_clean.insert_difference(
+                            clean_start, a, ref_dropped);
+                    }
                 }
             }
         } else {
-            // Sibling-driven shared replay prune before `a`.
+            // Sibling-driven shared replay prune before `a` (including P3-L5
+            // overflow recovery once prune reaches the overflow high-water mark).
             session.prune_group_ack_tracking_before(a);
             if (a > ref_prune_floor) {
                 ref_prune_floor = a;
             }
             ref_clean.prune_before(a);
             ref_dropped.prune_before(a);
+            if (ref_overflow && ref_prune_floor >= ref_overflow_high_water) {
+                ref_overflow = false;
+                ref_overflow_high_water = 0U;
+            }
         }
 
         verify_structural_invariants(session.clean_ack_ranges());
         verify_structural_invariants(session.sender_dropped_ranges());
+        if (session.ack_interval_overflow() != ref_overflow
+            || session.ack_interval_overflow_events() != ref_overflow_events) {
+            std::abort();
+        }
 
         if (ref_overflow) {
-            if (!session.ack_interval_overflow()
-                || session.ack_interval_overflow_events() == 0U) {
-                std::abort();
-            }
             continue;
         }
 
         verify_matches_reference(session.clean_ack_ranges(), ref_clean);
         verify_matches_reference(session.sender_dropped_ranges(), ref_dropped);
+        verify_point_queries(session.clean_ack_ranges(), ref_clean, a);
+        verify_point_queries(session.sender_dropped_ranges(), ref_dropped, a);
 
         // M-1 safety invariant: no position dropped before being ACKed may ever
-        // be credited in clean_ack_ranges_, even after sibling-driven pruning.
-        for (std::size_t p = 0; p < domain_size; ++p) {
-            if (dropped_before_acked[p]
-                && session.clean_ack_ranges().contains(
-                    static_cast<std::uint64_t>(p))) {
-                std::abort();
+        // be credited in clean_ack_ranges_, even after sibling-driven pruning
+        // or overflow recovery.
+        for (const auto& entry : session.clean_ack_ranges().entries()) {
+            const auto hi = static_cast<std::size_t>(
+                std::min<std::uint64_t>(entry.end, domain_size));
+            for (std::size_t p = static_cast<std::size_t>(entry.start); p < hi;
+                ++p) {
+                if (dropped_before_acked[p]) {
+                    std::abort();
+                }
             }
         }
+    }
+    if (!ref_overflow) {
+        verify_matches_reference(session.clean_ack_ranges(), ref_clean, true);
+        verify_matches_reference(
+            session.sender_dropped_ranges(), ref_dropped, true);
     }
 }
 
@@ -332,7 +412,7 @@ void fuzz_session_ack_tracking(std::span<const std::byte> input) noexcept
 extern "C" int LLVMFuzzerTestOneInput(
     const std::uint8_t* data, std::size_t size)
 {
-    if (size < 5U || size > 1024U) {
+    if (size < 5U || size > 4096U) {
         return 0;
     }
     const auto input = std::as_bytes(std::span {data, size});

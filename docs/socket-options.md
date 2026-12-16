@@ -167,6 +167,7 @@ configure live transport through `<srt/srt.h>`.
 - Compatible live/file linger configuration
 - Packet-filter configuration through a bounded pre-connection string
 - Opt-in sender-local ARQ-first FEC parity policy and tail loss probe
+- Optional MPEG-TS service switching and local service counters on connected senders
 - Caller Stream ID through a bounded pre-connection string
 - Compatible pre-connection sender-role hint
 - Read-only local initial data sequence number
@@ -550,6 +551,17 @@ packet-count-based Fresh-Loss aging and bounds the adaptive receive reorder
 tolerance; it does not initialize the current tolerance to the bound.
 Increasing the bound preserves the current estimator, while reducing it clamps
 the current value. Accepted sockets inherit the listener's value.
+
+`SRTO_PACKETFILTER` accepts up to 512 bytes. For sender-local MPTS selection
+on a Live/Message socket use `pid,service:101` to discover a program and
+regenerate its PAT and PMT, or `pid,keep:0,0x100,0x101` or `pid,drop:8191`
+for explicit PID selection. Append `,mode:cbr` to preserve input packet
+slots. Connected service-filter senders can update their service list
+and CBR mode through the same option. Read per-service byte counts with
+`SRTO_ROBOTWEAX_SERVICE_STATS` into a `ROBOTWEAX_SRT_SERVICE_STATS` value.
+See [MPEG-TS PID filtering](packet-filter.md#mpeg-ts-pid-filtering) for
+framing and send semantics.
+
 Default-off [compiled packet-filter builds](experimental-filters.md) additionally
 accept exact locally compiled versioned names, with explicit bilateral selection.
 The initial binding is cleartext individual Live Message Caller/Listener only.
@@ -947,7 +959,7 @@ endpoints may override it through `srt_config_add` before connection.
 | `SRTO_GROUPCONNECT` | `int32_t` / bool | false | 0 / 1 | PRE | R/W | Listener admission; group setter rejected |
 | `SRTO_GROUPMINSTABLETIMEO` | `int32_t` | 60 | 60 … 5000 | PRE | R/W | Backup group before open; caller member override via endpoint config |
 | `SRTO_GROUPTYPE` | `int32_t` | Observed / see contract | Observation / see contract | read-only | R | Group observation |
-| `SRTO_PACKETFILTER` | `string` | empty | ≤ 512 bytes | PRE | R/W | See group derivation above |
+| `SRTO_PACKETFILTER` | `string` | empty | ≤ 512 bytes | PRE, also POST for an active service selection | R/W | PID selection unavailable on groups |
 | `SRTO_RETRANSMITALGO` | `int32_t` | 1 | 0 … 1 | PRE | R/W | See group derivation above |
 | `SRTO_CRYPTOMODE (opt-in)` | `int32_t` | 0 | 0, 1, 2 | PRE | R/W | See group derivation above |
 | `SRTO_MAXREXMITBW (opt-in)` | `int64_t` | -1 | -1 … type maximum | POST | R/W | See group derivation above |
@@ -990,6 +1002,7 @@ These options occupy a separate namespace and do not alter the upstream
 | TAILPROBE | 0x01000017 | bool / false | R/W, PRE; only together with FECPOLICY = ARQFIRST; sender-local | Group sockets and members reject true |
 | DONTFRAG | 0x01000024 | int32 / 0 | R/W, PRE-BIND; 0 (OS default) or 1 (force Don't-Fragment: `IP_PMTUDISC_DO` / `IPV6_PMTUDISC_DO` on Linux, `IP_DONTFRAG` / `IPV6_DONTFRAG` on BSD/macOS, `IP_DONTFRAGMENT` / `IPV6_DONTFRAG` on Windows); fails `SRT_EINVOP` if unsupported | Rejected on group handles (`SRT_EINVOP`) |
 | PMTU_STATS | 0x01000025 | `ROBOTWEAX_SRT_PMTU_STATS_V1` | Read-only cumulative snapshot (`abi_version=1`, `dontfrag_active`, `oversize_send_drops`, `last_refused_bytes`, `last_system_error`). Compare the native error with `EMSGSIZE` on POSIX or `WSAEMSGSIZE` on Windows. No clear-on-read | Rejected on group handles (`SRT_EINVOP`) |
+| SERVICE_STATS | 0x0100002b | `ROBOTWEAX_SRT_SERVICE_STATS` | Read-only counters for the current connected MPEG-TS service selection | Individual sockets only |
 
 On macOS before 15, `IPV6_DONTFRAG` protects native IPv6 traffic only.
 On a socket that can send to IPv4-mapped addresses, `DONTFRAG` readback and

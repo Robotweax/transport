@@ -141,6 +141,10 @@ released boundaries:
 | `SRTO_CONGESTION` | Implemented LiveCC/FileCC selection; custom congestion modules are not supported |
 | `SRTO_PACKETFILTER` | Built-in bounded `fec` grammar and documented geometries only |
 
+The unreleased [MPEG-TS Service Filter](packet-filter.md) adds a local
+`pid,` option to `SRTO_PACKETFILTER` outside the 0.5.0 profile above.
+Only the sender interprets it. The receiver needs no filter negotiation.
+
 The default-off `SRTO_MAXREXMITBW` extension is outside the selected v1.5.7
 default profile. Since 0.2.8 builds can opt in with `ENABLE_MAXREXMITBW`; see its
 [option contract](socket-options.md#optional-retransmission-bandwidth-limit).

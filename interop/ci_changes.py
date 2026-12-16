@@ -168,6 +168,8 @@ FUZZ_TOKENS = {
     "packet",
     "peer_authentication",
     "peerauth",
+    "receive_buffer",
+    "send_buffer",
     "session",
     "session_authentication",
     "socket_options",
@@ -179,6 +181,8 @@ FUZZ_TOKENS = {
 FORMAL_MODELLED_SOURCES = {
     "include/robotweax/srt/crypto.hpp",
     "include/robotweax/srt/handshake.hpp",
+    "include/robotweax/srt/handshake_extensions.hpp",
+    "include/robotweax/srt/rendezvous.hpp",
     "include/robotweax/srt/session.hpp",
     "include/robotweax/srt/session_authentication.hpp",
     "src/compat/connection.cpp",
@@ -187,19 +191,42 @@ FORMAL_MODELLED_SOURCES = {
     "src/compat/group_prepared_admission.hpp",
     "src/compat/group_registry.cpp",
     "src/compat/group_registry.hpp",
+    "src/compat/message_io.cpp",
+    "src/compat/message_io.hpp",
     "src/compat/peer_authentication_handshake.cpp",
     "src/compat/peer_authentication_handshake.hpp",
     "src/compat/transport_runtime.cpp",
     "src/compat/transport_runtime.hpp",
     "src/crypto.cpp",
     "src/handshake.cpp",
+    "src/handshake_extensions.cpp",
     "src/peer_authentication.cpp",
     "src/peer_authentication.hpp",
     "src/peer_authentication_admission.cpp",
     "src/peer_authentication_admission.hpp",
+    "src/rendezvous.cpp",
     "src/session.cpp",
     "src/session_authentication.cpp",
 }
+# Prefix matching keeps newly added or split siblings of modelled protocol
+# components covered by ProVerif verification instead of dropping out silently.
+FORMAL_MODELLED_PREFIXES = (
+    "include/robotweax/srt/crypto",
+    "include/robotweax/srt/handshake",
+    "include/robotweax/srt/rendezvous",
+    "include/robotweax/srt/session",
+    "src/compat/connection",
+    "src/compat/group_prepared_admission",
+    "src/compat/group_registry",
+    "src/compat/message_io",
+    "src/compat/peer_authentication",
+    "src/compat/transport_runtime",
+    "src/crypto",
+    "src/handshake",
+    "src/peer_authentication",
+    "src/rendezvous",
+    "src/session",
+)
 CRYPTO_TOKENS = (
     "crypto",
     "encrypt",
@@ -696,7 +723,9 @@ def enable_cpp(change_set: ChangeSet, path: str) -> None:
         token in normalized for token in FUZZ_TOKENS
     ):
         change_set.fuzz = True
-    if path in FORMAL_MODELLED_SOURCES:
+    if path in FORMAL_MODELLED_SOURCES or path.startswith(
+        FORMAL_MODELLED_PREFIXES
+    ):
         change_set.formal = True
     if path.startswith("src/compat/"):
         change_set.shared = True

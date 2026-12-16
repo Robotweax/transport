@@ -57,7 +57,7 @@ option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_UDP_BATCHING
     "Linux only: move datagrams with recvmmsg and sendmmsg (experimental)" OFF)
 option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_UDP_SEGMENTATION
     "Linux only: send equal-length DATA runs with UDP_SEGMENT (experimental)" OFF)
-set(ROBOTWEAX_SRT_CRYPTO_BACKEND "openssl" CACHE STRING "Crypto backend: openssl, mbedtls (3.6.x), or bcrypt (Windows, supported opt-in on x64)")
+set(ROBOTWEAX_SRT_CRYPTO_BACKEND "openssl" CACHE STRING "Crypto backend: openssl, mbedtls (3.6.x, deprecated; planned removal in 0.6.0), or bcrypt (Windows, supported opt-in on x64)")
 set_property(CACHE ROBOTWEAX_SRT_CRYPTO_BACKEND PROPERTY STRINGS openssl bcrypt mbedtls)
 option(ENABLE_AEAD_API_PREVIEW
     "Enable the version-pinned AES-GCM extension API (runtime opt-in via SRTO_CRYPTOMODE)" ON)
@@ -122,6 +122,8 @@ set(ROBOTWEAX_SRT_FILTER_PROVIDER
     "${CMAKE_CURRENT_SOURCE_DIR}/experimental/packet_filters/duplicate_filter.cpp"
     CACHE FILEPATH "Compiled packet-filter provider source (trusted local C++ code)")
 option(ENABLE_MAXREXMITBW "Enable optional retransmission bandwidth limit" OFF)
+option(ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    "Include the optional sender-side MPEG-TS Service Filter" ON)
 
 if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1 AND NOT ENABLE_AEAD_API_PREVIEW)
     message(FATAL_ERROR "Experimental ACP1 requires ENABLE_AEAD_API_PREVIEW=ON")
@@ -216,6 +218,12 @@ elseif(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
     if(NOT ROBOTWEAX_SRT_MBEDTLS_CONFIGURATION_SUPPORTED)
         message(FATAL_ERROR "Unsupported Mbed TLS configuration; see docs/crypto-backends.md for required modules")
     endif()
+    message(DEPRECATION
+        "ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls is deprecated and planned for removal in 0.6.0 "
+        "(ahead of Mbed TLS 3.6 LTS upstream end-of-life in March 2027). "
+        "TF-PSA-Crypto 1.x does not preserve the allocation-free prepared-key packet path. "
+        "Migrate to the default openssl backend or Windows x64 bcrypt. "
+        "See docs/crypto-backends.md.")
     install(FILES cmake/FindMbedTLS.cmake DESTINATION "${ROBOTWEAX_SRT_INSTALL_CMAKEDIR}")
 elseif(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "bcrypt" AND WIN32)
     set(ROBOTWEAX_SRT_CRYPTO_BACKEND_ID 2)
@@ -425,6 +433,15 @@ if(ROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES)
         PRIVATE ROBOTWEAX_SRT_AG1_R6_FIXTURES
         INTERFACE $<BUILD_INTERFACE:ROBOTWEAX_SRT_AG1_R6_FIXTURES>)
 endif()
+if(ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER)
+    target_sources(robotweax_srt PRIVATE src/pid_filter.cpp src/compat/service_filter.cpp)
+    set(ROBOTWEAX_SRT_MPEGTS_FILTER_VALUE 1)
+else()
+    set(ROBOTWEAX_SRT_MPEGTS_FILTER_VALUE 0)
+endif()
+target_compile_definitions(robotweax_srt PUBLIC
+    ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=${ROBOTWEAX_SRT_MPEGTS_FILTER_VALUE})
+
 target_compile_definitions(robotweax_srt PRIVATE ROBOTWEAX_SRT_BUILDING)
 target_compile_definitions(robotweax_srt PRIVATE
     ROBOTWEAX_SRT_MAX_GROUP_MEMBERS=${ROBOTWEAX_SRT_MAX_GROUP_MEMBERS})
@@ -863,6 +880,9 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
     # Fake-clock Backup tests need the before-delay hook even in minimal
     # builds. Only the test executable gets this instrumented object.
     target_sources(robotweax_srt_tests PRIVATE src/compat/message_io.cpp)
+    if(ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER)
+        target_sources(robotweax_srt_tests PRIVATE tests/test_service_filter.cpp)
+    endif()
     target_compile_definitions(robotweax_srt_tests PRIVATE
         ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS)
     if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
@@ -2108,6 +2128,21 @@ if(ROBOTWEAX_SRT_BUILD_BENCHMARKS)
             PRIVATE cxx_std_20)
     endif()
 
+    if(ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER)
+        add_executable(robotweax_srt_service_filter_multistream
+            benchmarks/service_filter_multistream.cpp)
+        target_link_libraries(robotweax_srt_service_filter_multistream
+            PRIVATE RobotweaxSRT::srt)
+        target_compile_features(robotweax_srt_service_filter_multistream PRIVATE cxx_std_20)
+    endif()
+    if(ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER AND UNIX)
+        add_executable(robotweax_srt_service_filter_benchmark
+            benchmarks/service_filter_benchmark.cpp)
+        target_link_libraries(robotweax_srt_service_filter_benchmark
+            PRIVATE RobotweaxSRT::srt)
+        target_compile_features(robotweax_srt_service_filter_benchmark PRIVATE cxx_std_20)
+    endif()
+
     add_executable(robotweax_srt_scalability_peer
         benchmarks/scalability_peer.cpp)
     target_link_libraries(robotweax_srt_scalability_peer
@@ -2233,7 +2268,7 @@ if(ROBOTWEAX_SRT_BUILD_TOOLS)
             add_executable(${target} tools/peerauth_keygen.cpp)
             target_link_libraries(${target} PRIVATE RobotweaxSRT::srt)
             if(WIN32)
-                target_link_libraries(${target} PRIVATE advapi32)
+                target_link_libraries(${target} PRIVATE advapi32 shell32)
             endif()
             target_compile_features(${target} PRIVATE cxx_std_20)
             set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
@@ -3053,6 +3088,12 @@ if(ROBOTWEAX_SRT_BUILD_FUZZERS)
         target_link_libraries(fuzz_group_floor_commit PRIVATE RobotweaxSRT::srt)
         target_compile_options(fuzz_group_floor_commit PRIVATE -fsanitize=fuzzer,address,undefined)
         target_link_options(fuzz_group_floor_commit PRIVATE -fsanitize=fuzzer,address,undefined)
+
+        add_executable(fuzz_group_backup_control fuzz/fuzz_group_backup_control.cpp)
+        target_include_directories(fuzz_group_backup_control PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(fuzz_group_backup_control PRIVATE RobotweaxSRT::srt)
+        target_compile_options(fuzz_group_backup_control PRIVATE -fsanitize=fuzzer,address,undefined)
+        target_link_options(fuzz_group_backup_control PRIVATE -fsanitize=fuzzer,address,undefined)
     endif()
     add_executable(fuzz_group_ack_intervals
         fuzz/fuzz_group_ack_intervals.cpp)
@@ -3131,7 +3172,7 @@ if(ROBOTWEAX_SRT_BUILD_FUZZERS)
     # when the instrumented library is shared.
     set(ROBOTWEAX_SRT_PC_LINK_OPTIONS " -fsanitize=fuzzer-no-link,address,undefined")
 endif()
-set(ROBOTWEAX_SRT_PC_CFLAGS "")
+set(ROBOTWEAX_SRT_PC_CFLAGS "-DROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=${ROBOTWEAX_SRT_MPEGTS_FILTER_VALUE}")
 if(WIN32 AND BUILD_SHARED_LIBS)
     string(APPEND ROBOTWEAX_SRT_PC_CFLAGS " -DROBOTWEAX_SRT_SHARED -DSRT_DYNAMIC")
 endif()

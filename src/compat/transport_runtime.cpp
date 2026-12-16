@@ -2174,6 +2174,13 @@ ConnectionRuntime::ConnectionRuntime(Configuration configuration)
     , pacer_(100'000'000U, effective_peer_flow_window(configuration))
     , pacing_coalesce_microseconds_(configuration.pacing_coalesce_microseconds)
     , options_(configuration.options)
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    , service_filter_(
+          options_.pid_filter() && !options_.pid_filter()->services().empty()
+              ? std::make_unique<ServiceFilter>(*options_.pid_filter())
+              : nullptr)
+    , service_revision_(options_.service_revision())
+#endif
     , statistics_(configuration.handshake_arrival_microseconds,
           configuration.peer.wire_family() == IpAddressFamily::ipv6
               ? ipv6_statistics_packet_header_bytes
@@ -2447,6 +2454,11 @@ ConnectionRuntime::ConnectionRuntime(Configuration configuration)
             throw std::runtime_error("experimental filter setup failed");
     }
 #endif
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    if (service_filter_) {
+        selection_start_us_ = now_microseconds();
+    }
+#endif
     (void)session_.apply_dynamic_options(configuration.options);
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_CONTROLLERS
     if (is_experimental_congestion_controller(
@@ -2625,6 +2637,9 @@ MessageIoResult ConnectionRuntime::queue_message(
         const auto result = try_queue_message_locked(
             message, source_time_microseconds, in_order, ttl_milliseconds);
         if (result.status == MessageIoStatus::success) {
+            if (result.filtered_out) {
+                return result;
+            }
             outbound_data_requested_ = true;
             const bool became_full = session_.send_buffer().available() == 0U;
             const auto updated_retirement = had_unsent
@@ -2722,6 +2737,22 @@ MessageIoResult ConnectionRuntime::try_queue_message_locked(
         return {.status = MessageIoStatus::peer_error};
     }
 
+    auto payload = message;
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    std::array<std::byte, maximum_data_payload_size> filtered;
+    if (service_filter_) {
+        const auto size = service_filter_->prepare(message,
+            std::span {filtered}.first(
+                std::min(filtered.size(), options_.maximum_payload_size())));
+        if (size == 0) {
+            service_filter_->commit();
+            return {.filtered_out = true,
+                .status = MessageIoStatus::success,
+                .bytes = message.size()};
+        }
+        payload = std::span {filtered}.first(size);
+    }
+#endif
     const std::uint64_t now = now_microseconds();
     statistics_.update_send_duration(now, session_.send_buffer().size() != 0U);
     const std::uint64_t expiration_microseconds =
@@ -2730,10 +2761,15 @@ MessageIoResult ConnectionRuntime::try_queue_message_locked(
     const std::uint32_t message_number = session_.next_message_number();
     const SequenceNumber first_sequence =
         session_.send_buffer().next_sequence();
-    const Error queued = session_.queue_message(message,
+    const Error queued = session_.queue_message(payload,
         packet_timestamp(source_time_microseconds, now), in_order, now,
         expiration_microseconds, live_input_framing_per_packet());
     if (queued == Error::none) {
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+        if (service_filter_) {
+            service_filter_->commit();
+        }
+#endif
         statistics_.update_send_duration(now, true);
         sample_sender_buffer_statistics(now);
         if (session_.send_buffer().available() == 0U) {
@@ -7868,6 +7904,21 @@ void ConnectionRuntime::notify_readiness() noexcept
     // sockets themselves are refreshed by those members' own events.
     ReadinessSignal::notify(*readiness_source_, group_readiness_source_.get());
 }
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+bool ConnectionRuntime::service_statistics(
+    ROBOTWEAX_SRT_SERVICE_STATS& result) const noexcept
+{
+    std::lock_guard lock(mutex_);
+    if (!service_filter_) {
+        return false;
+    }
+    result = service_filter_->statistics();
+    const auto now = now_microseconds();
+    result.elapsed_us =
+        now >= selection_start_us_ ? now - selection_start_us_ : 0;
+    return true;
+}
+#endif
 
 void ConnectionRuntime::apply_options(
     const SocketOptions& options) noexcept
@@ -7879,6 +7930,15 @@ void ConnectionRuntime::apply_options(
 #endif
     if (group_send_state_)
         group_send_state_->binding.reset();
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    // Option snapshots can reach the runtime out of publication order.
+    if (service_filter_ && options.service_revision() > service_revision_
+        && options.pid_filter()) {
+        service_filter_->select(*options.pid_filter());
+        service_revision_ = options.service_revision();
+        selection_start_us_ = now_microseconds();
+    }
+#endif
     options_ = options;
 #ifdef ENABLE_MAXREXMITBW
     const auto limit =
