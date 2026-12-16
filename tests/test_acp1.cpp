@@ -2747,4 +2747,91 @@ TEST(acp1_rendezvous_preserves_configured_pbkeylen_across_ignored_role_probes)
         REQUIRE(std::ranges::equal(opened, clear));
     }
 }
+
+TEST(acp1_groups_pending_member_isolated_until_promotion)
+{
+    Sockets sockets;
+    const auto listener = sockets.create();
+    const auto group = srt_create_group(SRT_GTYPE_BROADCAST);
+    REQUIRE(group != SRT_INVALID_SOCK);
+    sockets.handles.push_back(group);
+
+    constexpr std::string_view pass = "acp1-pending-isolation-secret";
+    const int gcm = 2;
+    const int on = 1;
+    for (SRTSOCKET s : {listener, group}) {
+        REQUIRE_EQ(srt_setsockflag(s, SRTO_PASSPHRASE, pass.data(),
+                       static_cast<int>(pass.size())),
+            0);
+        REQUIRE_EQ(srt_setsockflag(s, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)), 0);
+        REQUIRE_EQ(
+            srt_setsockflag(s, SRTO_ROBOTWEAX_SESSIONAUTH, &on, sizeof(on)), 0);
+        REQUIRE_EQ(
+            srt_setsockflag(s, SRTO_ROBOTWEAX_ACP1_REQUIRED, &on, sizeof(on)),
+            0);
+    }
+    REQUIRE_EQ(
+        srt_setsockflag(listener, SRTO_GROUPCONNECT, &on, sizeof(on)), 0);
+
+    sockaddr_in addr {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE_EQ(
+        srt_bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)),
+        0);
+    int len = sizeof(addr);
+    REQUIRE_EQ(
+        srt_getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len), 0);
+    REQUIRE_EQ(srt_listen(listener, 4), 0);
+
+    // 1. Real standalone ACP1 group join completes third-flight confirmation,
+    //    promotes from pending_members to members, and delivers the group.
+    SRT_SOCKGROUPCONFIG cfg = srt_prepare_endpoint(
+        nullptr, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+    REQUIRE(srt_connect_group(group, &cfg, 1) >= 0);
+    const SRTSOCKET accepted_group = srt_accept(listener, nullptr, nullptr);
+    REQUIRE(accepted_group != SRT_INVALID_SOCK);
+    sockets.handles.push_back(accepted_group);
+
+    std::array<SRT_SOCKGROUPDATA, 4> data {};
+    std::size_t count = data.size();
+    REQUIRE_EQ(srt_group_data(accepted_group, data.data(), &count), 1);
+    REQUIRE_EQ(count, 1U);
+
+    // 2. Unconfirmed staged rows in pending_members do not affect member count,
+    //    snapshot_version, or capacity until promote_pending_member() runs.
+    const auto rec = compat::GroupRegistry::instance().find(accepted_group);
+    REQUIRE(rec != nullptr);
+    std::uint64_t version_before = 0;
+    std::uint64_t group_gen = 0;
+    {
+        std::lock_guard lock(rec->mutex);
+        version_before = rec->snapshot_version;
+        group_gen = rec->generation;
+    }
+    const SRTSOCKET staged_sock = sockets.create();
+    sockaddr_storage peer_addr {};
+    std::memcpy(&peer_addr, &addr, sizeof(addr));
+    std::uint64_t added_group_gen = 0;
+    std::uint64_t staged_gen = 0;
+    REQUIRE(compat::GroupRegistry::instance().add_member(accepted_group,
+        staged_sock, peer_addr, 10U, -1, added_group_gen, staged_gen, nullptr,
+        {}, false, std::nullopt, true));
+    {
+        std::lock_guard lock(rec->mutex);
+        REQUIRE_EQ(rec->members.size(), 1U);
+        REQUIRE_EQ(rec->pending_members.size(), 1U);
+        REQUIRE_EQ(rec->snapshot_version, version_before);
+    }
+    REQUIRE(compat::GroupRegistry::instance().promote_pending_member(
+        accepted_group, group_gen, staged_sock, staged_gen));
+    {
+        std::lock_guard lock(rec->mutex);
+        REQUIRE_EQ(rec->members.size(), 2U);
+        REQUIRE_EQ(rec->pending_members.size(), 0U);
+        REQUIRE(rec->snapshot_version > version_before);
+    }
+    compat::GroupRegistry::instance().remove_member(
+        accepted_group, group_gen, staged_sock, staged_gen);
+}
 #endif

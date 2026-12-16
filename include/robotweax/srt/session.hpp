@@ -1323,6 +1323,7 @@ private:
     CoalescedPositionIntervals sender_dropped_ranges_ {};
     CoalescedPositionIntervals clean_ack_ranges_ {};
     bool ack_interval_overflow_ = false;
+    std::uint64_t ack_interval_overflow_high_water_ = 0;
     std::uint64_t ack_interval_overflow_events_ = 0;
     std::optional<std::uint64_t> last_peer_window_position_;
     std::optional<std::uint32_t> last_peer_window_ack_number_;

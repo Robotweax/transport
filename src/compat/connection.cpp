@@ -247,6 +247,7 @@ struct ListenerGroupAdmission {
     // This connection's negotiated extensions; a mirror carries one setting.
     bool path_identifier_required = false;
     bool standby_rtt_required = false;
+    bool acp1_pending = false;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     bool peer_auth_group_bound = false;
     std::array<std::byte, 32> peer_auth_key_id {};
@@ -255,7 +256,6 @@ struct ListenerGroupAdmission {
 #endif
     std::uint64_t member_generation = 0;
     bool first_member = false;
-    bool accept_claimed = false;
     bool committed = false;
 
     ~ListenerGroupAdmission()
@@ -346,12 +346,11 @@ struct ListenerGroupAdmission {
             // the row is the one the mirror describes and reports the
             // mirror's generation. A refused row leaves nothing to remove.
             std::uint64_t group_generation = 0;
-            const bool deferred_member =
+            const bool deferred_member = acp1_pending
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-                deferred || peer_auth_group_bound;
-#else
-                false;
+                || deferred || peer_auth_group_bound
 #endif
+                ;
             if (write_ip_endpoint(endpoint,
                     reinterpret_cast<sockaddr*>(&peer_address),
                     &peer_address_size)
@@ -365,10 +364,10 @@ struct ListenerGroupAdmission {
         }
         // Only a first member publishes an application accept. Additional
         // members can join a full listener, subject to its overflow budget.
-        // Deferred GROUP_BOUND members publish via GroupAdmissionWatch instead,
-        // and non-deferred GROUP_BOUND members reserve an accept slot only
-        // after M3 cryptographic verification and commit succeed.
-        const bool publish_via_accept = first_member
+        // Deferred GROUP_BOUND members publish via GroupAdmissionWatch instead;
+        // non-deferred GROUP_BOUND and standalone ACP1 members reserve an
+        // accept slot only after cryptographic confirmation succeeds.
+        const bool publish_via_accept = first_member && !acp1_pending
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             && !deferred && !peer_auth_group_bound
 #endif
@@ -441,7 +440,7 @@ struct ListenerGroupAdmission {
 #else
                 false;
 #endif
-            if (!first_member && !group_bound) {
+            if (!first_member && !group_bound && !acp1_pending) {
                 publish_listener_group_update(listener);
             }
         }
@@ -467,13 +466,7 @@ struct ListenerGroupAdmission {
         if (committed) {
             return;
         }
-        if (accept_claimed && mirror.group != SRT_INVALID_SOCK
-            && mirror.generation != 0U) {
-            GroupRegistry::instance().release_group_accept_publication(
-                mirror.group, mirror.generation);
-            accept_claimed = false;
-            accept_reservation.release();
-        }
+        accept_reservation.release();
         if (member != nullptr && member_generation != 0U) {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             if (group_bound_committed) {
@@ -511,6 +504,47 @@ struct ListenerGroupAdmission {
         }
     }
 };
+
+void send_setup_shutdown(DatagramChannel* channel, const IpEndpoint& peer,
+    std::uint32_t peer_socket_id, Clock::time_point origin,
+    CryptoSession* crypto) noexcept
+{
+    if (channel == nullptr || peer_socket_id == 0U) {
+        return;
+    }
+    const auto now = Clock::now();
+    const auto elapsed_us = now > origin
+        ? static_cast<std::uint32_t>(
+              std::chrono::duration_cast<std::chrono::microseconds>(
+                  now - origin)
+                  .count())
+        : 0U;
+    std::array<std::byte, packet_header_size + 4U> datagram {};
+    const auto encoded =
+        encode_reliability_action({.kind = ReliabilityActionKind::shutdown}, {},
+            PacketTimestamp {elapsed_us}, peer_socket_id, datagram);
+    if (!encoded) {
+        return;
+    }
+    std::span<const std::byte> bytes =
+        std::span {datagram}.first(encoded.bytes_written);
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
+    std::array<std::byte, DatagramEnvelope::maximum_size> protected_control;
+    if (crypto != nullptr && crypto->session_authentication() != nullptr
+        && crypto->session_authentication()->acp1_controls_active()) {
+        std::size_t written = 0;
+        if (crypto->session_authentication()->seal_control(
+                bytes, protected_control, written)
+            != Error::none) {
+            return;
+        }
+        bytes = std::span {protected_control}.first(written);
+    }
+#else
+    (void)crypto;
+#endif
+    (void)channel->send_datagram(bytes, peer);
+}
 
 void resolve_offered_extensions(
     PublicSocketOptions& options, const HandshakeMessage& conclusion) noexcept
@@ -3691,7 +3725,11 @@ private:
                 static_cast<SRT_ERRNO>(last_error().code),
                 last_error().system_error);
         if (setup_.group_bound_peer_auth) {
-            confirm_peer_group(*socket_);
+            // Defer confirm_peer_group() until the listener's GROUP_COMMIT ACK
+            // arrives: a pre-commit rejection (e.g., full accept backlog or
+            // deferred cancel) rolls back the listener's tentative mirror, so
+            // confirming early would permanently pin the caller group to a
+            // deleted mirror ID.
             GroupRegistry::instance().record_caller_group_peer_key(
                 group_id, group_generation, authenticated_peer);
         }
@@ -6907,6 +6945,7 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
             std::lock_guard lock(listener->mutex);
             listener_required = listener->native_options.experimental_acp1();
         }
+        group_admission.acp1_pending = true;
         if (!listener_required
             || !group_admission.prepare(
                 conclusion.group_membership, authenticated_local_group)) {
@@ -7410,8 +7449,24 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                 std::size_t unverified_count = 0U;
                 std::size_t oldest_source_stale_index = active_setups_.size();
                 Clock::time_point oldest_source_stale_time {};
-                std::size_t oldest_global_stale_index = active_setups_.size();
-                Clock::time_point oldest_global_stale_time {};
+                std::size_t oldest_multi_slot_stale_index =
+                    active_setups_.size();
+                Clock::time_point oldest_multi_slot_stale_time {};
+                std::size_t oldest_single_slot_stale_index =
+                    active_setups_.size();
+                Clock::time_point oldest_single_slot_stale_time {};
+                const auto is_proof_verified = [](const ActiveSetup& active) {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+                    return active.context != nullptr
+                        && (active.context->peer_proof_verified.load(
+                                std::memory_order_acquire)
+                            || (active.actor != nullptr
+                                && active.actor->peer_proof_verified()));
+#else
+                    (void)active;
+                    return false;
+#endif
+                };
                 for (std::size_t index = 0U; index < active_setups_.size();
                     ++index) {
                     const auto& active = active_setups_[index];
@@ -7427,15 +7482,7 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                         duplicate_key = true;
                         break;
                     }
-                    const bool proof_verified =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-                        entry->peer_proof_verified.load(
-                            std::memory_order_acquire)
-                        || (active.actor != nullptr
-                            && active.actor->peer_proof_verified());
-#else
-                        false;
-#endif
+                    const bool proof_verified = is_proof_verified(active);
                     const bool same_source =
                         entry->normalized_source == normalized;
                     if (same_source) {
@@ -7443,17 +7490,10 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                     }
                     if (!proof_verified) {
                         ++unverified_count;
-                        if (origin >= entry->last_progress
-                            && origin - entry->last_progress
-                                >= peer_auth_stale_eviction_age) {
-                            if (oldest_global_stale_index
-                                    == active_setups_.size()
-                                || entry->last_progress
-                                    < oldest_global_stale_time) {
-                                oldest_global_stale_index = index;
-                                oldest_global_stale_time = entry->last_progress;
-                            }
+                        if (origin >= entry->last_progress) {
+                            const auto age = origin - entry->last_progress;
                             if (same_source
+                                && age >= peer_auth_stale_eviction_age
                                 && (oldest_source_stale_index
                                         == active_setups_.size()
                                     || entry->last_progress
@@ -7461,9 +7501,42 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                                 oldest_source_stale_index = index;
                                 oldest_source_stale_time = entry->last_progress;
                             }
+                            std::size_t entry_source_unverified = 0U;
+                            for (const auto& peer_active : active_setups_) {
+                                if (peer_active.context != nullptr
+                                    && peer_active.context->normalized_source
+                                        == entry->normalized_source
+                                    && !is_proof_verified(peer_active)) {
+                                    ++entry_source_unverified;
+                                }
+                            }
+                            if (entry_source_unverified >= 2U) {
+                                if (age >= peer_auth_stale_eviction_age
+                                    && (oldest_multi_slot_stale_index
+                                            == active_setups_.size()
+                                        || entry->last_progress
+                                            < oldest_multi_slot_stale_time)) {
+                                    oldest_multi_slot_stale_index = index;
+                                    oldest_multi_slot_stale_time =
+                                        entry->last_progress;
+                                }
+                            } else if (age
+                                    >= peer_auth_single_slot_global_eviction_age
+                                && (oldest_single_slot_stale_index
+                                        == active_setups_.size()
+                                    || entry->last_progress
+                                        < oldest_single_slot_stale_time)) {
+                                oldest_single_slot_stale_index = index;
+                                oldest_single_slot_stale_time =
+                                    entry->last_progress;
+                            }
                         }
                     }
                 }
+                const std::size_t oldest_global_stale_index =
+                    oldest_multi_slot_stale_index < active_setups_.size()
+                    ? oldest_multi_slot_stale_index
+                    : oldest_single_slot_stale_index;
                 if (!has_serial && !duplicate_key) {
                     if (source_count >= per_source_limit
                         && oldest_source_stale_index < active_setups_.size()) {
@@ -8220,8 +8293,38 @@ bool ListenerRuntime::process_setup_result(
             || !result.has_peer_handshake) {
             return finish_setup_context(context, false, SRT_ECONNSETUP);
         }
-        if ((!result.runtime.has_peer_group_membership
-                || context->group_admission.first_member)
+        if (context->group_admission.acp1_pending) {
+            if (!GroupRegistry::instance().is_group_accept_published(
+                    context->group_admission.mirror.group,
+                    context->group_admission.mirror.generation)) {
+                const auto status =
+                    context->group_admission.accept_reservation.acquire();
+                if (status == ListenerAcceptReserveStatus::closed
+                    || (status != ListenerAcceptReserveStatus::reserved
+                        && !GroupRegistry::instance().is_group_accept_published(
+                            context->group_admission.mirror.group,
+                            context->group_admission.mirror.generation))) {
+                    send_setup_shutdown(context->channel.get(),
+                        context->initial.peer, context->caller_socket_id,
+                        context->origin, context->crypto.get());
+                    return finish_setup_context(context, false,
+                        status == ListenerAcceptReserveStatus::closed
+                            ? SRT_ESCLOSED
+                            : SRT_ENOBUF);
+                }
+            }
+            if (!GroupRegistry::instance().promote_pending_member(
+                    context->group_admission.mirror.group,
+                    context->group_admission.mirror.generation,
+                    context->accepted_handle,
+                    context->group_admission.member_generation)) {
+                send_setup_shutdown(context->channel.get(),
+                    context->initial.peer, context->caller_socket_id,
+                    context->origin, context->crypto.get());
+                return finish_setup_context(context, false, SRT_ECONNREJ);
+            }
+        } else if ((!result.runtime.has_peer_group_membership
+                       || context->group_admission.first_member)
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             && context->peer_authentication == nullptr
             && !context->group_admission.deferred
@@ -8230,10 +8333,14 @@ bool ListenerRuntime::process_setup_result(
         ) {
             const auto status =
                 context->group_admission.accept_reservation.acquire();
-            if (status != ListenerAcceptReserveStatus::reserved)
+            if (status != ListenerAcceptReserveStatus::reserved) {
+                send_setup_shutdown(context->channel.get(),
+                    context->initial.peer, context->caller_socket_id,
+                    context->origin, context->crypto.get());
                 return finish_setup_context(context, false,
                     status == ListenerAcceptReserveStatus::closed ? SRT_ESCLOSED
                                                                   : SRT_ENOBUF);
+            }
         }
         const ConnectedNegotiation negotiation {
             .peer_srt_version =
@@ -8305,6 +8412,27 @@ bool ListenerRuntime::process_setup_result(
             if (!crypto)
                 return finish_setup_context(context, false, SRT_ESECFAIL);
             if (is_group_bound && !is_deferred) {
+                if (!GroupRegistry::instance().is_group_accept_published(
+                        context->group_admission.mirror.group,
+                        context->group_admission.mirror.generation)) {
+                    const auto status =
+                        context->group_admission.accept_reservation.acquire();
+                    if (status == ListenerAcceptReserveStatus::closed
+                        || (status != ListenerAcceptReserveStatus::reserved
+                            && !GroupRegistry::instance()
+                                .is_group_accept_published(
+                                    context->group_admission.mirror.group,
+                                    context->group_admission.mirror
+                                        .generation))) {
+                        send_setup_shutdown(context->channel.get(),
+                            context->initial.peer, context->caller_socket_id,
+                            context->origin, crypto.get());
+                        return finish_setup_context(context, false,
+                            status == ListenerAcceptReserveStatus::closed
+                                ? SRT_ESCLOSED
+                                : SRT_ENOBUF);
+                    }
+                }
                 std::uint32_t committed_floor = member_isn;
                 if (!GroupRegistry::instance().commit_group_bound_member(
                         context->group_admission.mirror.group,
@@ -8315,19 +8443,6 @@ bool ListenerRuntime::process_setup_result(
                     return finish_setup_context(context, false, SRT_ESECFAIL);
                 }
                 context->group_admission.group_bound_committed = true;
-                if (GroupRegistry::instance().claim_group_accept_publication(
-                        context->group_admission.mirror.group,
-                        context->group_admission.mirror.generation)) {
-                    context->group_admission.accept_claimed = true;
-                    const auto status =
-                        context->group_admission.accept_reservation.acquire();
-                    if (status != ListenerAcceptReserveStatus::reserved) {
-                        return finish_setup_context(context, false,
-                            status == ListenerAcceptReserveStatus::closed
-                                ? SRT_ESCLOSED
-                                : SRT_ENOBUF);
-                    }
-                }
                 immediate_group_commit_floor = committed_floor;
                 group_bound_cfg.enabled = true;
                 group_bound_cfg.caller = false;
@@ -8387,6 +8502,9 @@ bool ListenerRuntime::process_setup_result(
                 const auto status =
                     context->group_admission.accept_reservation.acquire();
                 if (status != ListenerAcceptReserveStatus::reserved) {
+                    send_setup_shutdown(context->channel.get(),
+                        context->initial.peer, context->caller_socket_id,
+                        context->origin, crypto.get());
                     return finish_setup_context(context, false,
                         status == ListenerAcceptReserveStatus::closed
                             ? SRT_ESCLOSED
@@ -8691,8 +8809,8 @@ bool ListenerRuntime::finish_setup_context(
     }
     context->setup_route.reset();
     if (!connected) {
-        SocketRegistry::instance().close(context->accepted_handle);
         context->group_admission.rollback();
+        SocketRegistry::instance().close(context->accepted_handle);
         (void)fail_accept(error, system_error);
     }
 
@@ -8702,8 +8820,8 @@ bool ListenerRuntime::finish_setup_context(
         context->listener != nullptr && listener_is_open(*context->listener);
     if (!resumed || !listener_open) {
         if (connected) {
-            SocketRegistry::instance().close(context->accepted_handle);
             context->group_admission.rollback();
+            SocketRegistry::instance().close(context->accepted_handle);
         }
         return false;
     }
@@ -8739,48 +8857,33 @@ bool ListenerRuntime::finish_setup_context(
 #else
         false;
 #endif
-    const bool is_group_bound =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-        context->peer_auth_group_bound;
-#else
-        false;
-#endif
     if (is_group_member && !is_deferred_group) {
-        if (context->group_admission.accept_claimed) {
-            publish_accept = true;
-        } else if (is_group_bound) {
-            publish_accept = false;
-            context->group_admission.accept_reservation.release();
-        } else {
-            if (!static_cast<bool>(
-                    context->group_admission.accept_reservation)) {
-                const auto status =
-                    context->group_admission.accept_reservation.acquire();
-                if (status == ListenerAcceptReserveStatus::closed) {
-                    context->group_admission.rollback();
-                    SocketRegistry::instance().close_failed(
-                        context->accepted_handle);
-                    return false;
-                }
-            }
-            publish_accept =
-                GroupRegistry::instance().claim_group_accept_publication(
-                    context->group_admission.mirror.group,
-                    context->group_admission.mirror.generation);
-            if (publish_accept
-                && !static_cast<bool>(
-                    context->group_admission.accept_reservation)) {
-                GroupRegistry::instance().release_group_accept_publication(
-                    context->group_admission.mirror.group,
-                    context->group_admission.mirror.generation);
+        if (!static_cast<bool>(context->group_admission.accept_reservation)) {
+            const auto status =
+                context->group_admission.accept_reservation.acquire();
+            if (status == ListenerAcceptReserveStatus::closed) {
                 context->group_admission.rollback();
                 SocketRegistry::instance().close_failed(
                     context->accepted_handle);
-                return true;
+                return false;
             }
-            if (!publish_accept) {
-                context->group_admission.accept_reservation.release();
-            }
+        }
+        publish_accept =
+            GroupRegistry::instance().claim_group_accept_publication(
+                context->group_admission.mirror.group,
+                context->group_admission.mirror.generation);
+        if (publish_accept
+            && !static_cast<bool>(
+                context->group_admission.accept_reservation)) {
+            GroupRegistry::instance().release_group_accept_publication(
+                context->group_admission.mirror.group,
+                context->group_admission.mirror.generation);
+            context->group_admission.rollback();
+            SocketRegistry::instance().close_failed(context->accepted_handle);
+            return true;
+        }
+        if (!publish_accept) {
+            context->group_admission.accept_reservation.release();
         }
     }
     context->group_admission.commit();
