@@ -64,24 +64,36 @@ void emit_group_replay_discard_event(
 }
 
 struct ReplayAbandonmentEmitter {
-    std::array<std::optional<GroupRecord::ReplayAbandonmentEvent>, 2> events {};
+    std::array<std::optional<GroupRecord::ReplayAbandonmentEvent>, 4> events {};
     std::size_t count = 0;
 
     void record(const std::optional<GroupRecord::ReplayAbandonmentEvent>&
             event) noexcept
     {
-        if (event.has_value() && count < events.size()) {
+        if (event.has_value() && event->emit_log && count < events.size()) {
             events[count++] = event;
         }
     }
 
-    ~ReplayAbandonmentEmitter()
+    [[nodiscard]] bool has_pending() const noexcept
+    {
+        return count > 0U;
+    }
+
+    void flush() noexcept
     {
         for (std::size_t i = 0; i < count; ++i) {
             if (events[i].has_value()) {
                 emit_group_replay_discard_event(*events[i]);
+                events[i].reset();
             }
         }
+        count = 0;
+    }
+
+    ~ReplayAbandonmentEmitter()
+    {
+        flush();
     }
 };
 
@@ -499,6 +511,7 @@ struct BackupSendPlan {
     std::uint64_t active_deadline_pending_generation = 0;
     SRTSOCKET probe_deadline_pending_member = SRT_INVALID_SOCK;
     std::uint64_t probe_deadline_pending_generation = 0;
+    std::uint64_t effective_floor = 0;
 };
 
 [[nodiscard]] std::uint64_t resolve_backup_join_group_position(
@@ -698,9 +711,13 @@ void acknowledge_group_bound_backup_replay(
 
     std::uint64_t abandoned_prune_position = 0;
     // Authorized abandonment (condition 2): sole surviving ahead-joiner member
-    // when all earlier-covering members are dead. Never advances
-    // replay_confirmed_position across the unconfirmed gap.
+    // when all earlier-covering members are dead, once it is committed and has
+    // confirmed delivery past its join point with an authenticated ACK. Never
+    // advances replay_confirmed_position across the unconfirmed gap.
     if (!has_probe && probe_id == SRT_INVALID_SOCK && !active->terminal
+        && active_tracking.caller_committed
+        && active_tracking.authenticated_peer_ack_known
+        && active_tracking.authenticated_peer_ack_watermark > 0U
         && active_join_pos > effective_floor) {
         std::lock_guard lock(group->mutex);
         const std::uint64_t live_floor = std::max(
@@ -819,6 +836,8 @@ void acknowledge_group_bound_backup_replay(
             if (group->replay_confirmed_position
                 >= group->replay_abandoned_position) {
                 group->replay_abandoned_before.reset();
+                group->storage_failure_log_active = false;
+                group->last_storage_failure_log_microseconds = 0;
             }
             group->replay_history.acknowledge_before(confirmed);
             const auto replay_first = group->replay_history.first_sequence();
@@ -949,6 +968,8 @@ void acknowledge_backup_replay(std::span<const GroupIoMember> members,
             + static_cast<std::uint64_t>(common_progress);
         group->replay_acknowledged_sequence = acknowledged.value();
         group->replay_abandoned_before.reset();
+        group->storage_failure_log_active = false;
+        group->last_storage_failure_log_microseconds = 0;
         group->replay_first_sequence = replay_first
             ? std::optional<std::uint32_t> {replay_first->value()}
             : std::nullopt;
@@ -1090,36 +1111,46 @@ void set_backup_authority_locked(
     clear_backup_probe(group);
 }
 
+[[nodiscard]] unsigned group_bound_failover_tier(const GroupIoMember& member,
+    const std::shared_ptr<GroupRecord>& group,
+    std::uint64_t effective_floor) noexcept
+{
+    if (member.terminal || member.runtime == nullptr) {
+        return 0U;
+    }
+    const auto tracking = member.runtime->group_ack_tracking();
+    if (!tracking.caller_committed || tracking.ack_interval_overflow) {
+        return 0U;
+    }
+    const auto health = member.runtime->response_health();
+    const std::uint64_t join_pos =
+        resolve_backup_join_group_position(member, group, health.peer_ack);
+    return join_pos <= effective_floor ? 2U : 1U;
+}
+
 void partition_group_bound_failover_candidates(std::span<GroupIoMember> members,
     std::size_t start_index, const std::shared_ptr<GroupRecord>& group,
-    std::uint64_t effective_floor, bool zero_loss_covered) noexcept
+    std::uint64_t effective_floor) noexcept
 {
     if (start_index + 1U >= members.size()) {
         return;
     }
     const auto tail_begin =
         members.begin() + static_cast<std::ptrdiff_t>(start_index);
-    const auto committed_ok = [](const GroupIoMember& member) noexcept {
-        if (member.terminal || member.runtime == nullptr) {
-            return false;
-        }
-        const auto tracking = member.runtime->group_ack_tracking();
-        return tracking.caller_committed && !tracking.ack_interval_overflow;
-    };
     // Gate 1 §5.4: committed, non-overflowing members always precede
-    // uncommitted or interval-overflowing members; when zero-loss failover
-    // coverage holds (replay_abandoned_position <= replay_confirmed_position),
-    // committed members covering effective_floor precede ahead-joiners.
-    const auto committed_end =
-        std::stable_partition(tail_begin, members.end(), committed_ok);
-    if (zero_loss_covered && std::distance(tail_begin, committed_end) > 1) {
-        std::stable_partition(
-            tail_begin, committed_end, [&](const GroupIoMember& member) {
-                const auto health = member.runtime->response_health();
-                const std::uint64_t join_pos =
-                    resolve_backup_join_group_position(
-                        member, group, health.peer_ack);
-                return join_pos <= effective_floor;
+    // uncommitted or interval-overflowing members, and members covering
+    // effective_floor unconditionally precede ahead-joiners (preserving both
+    // zero-loss failover and any surviving replay suffix after abandonment).
+    const auto committed_end = std::stable_partition(
+        tail_begin, members.end(), [&](const GroupIoMember& member) noexcept {
+            return group_bound_failover_tier(member, group, effective_floor)
+                >= 1U;
+        });
+    if (std::distance(tail_begin, committed_end) > 1) {
+        std::stable_partition(tail_begin, committed_end,
+            [&](const GroupIoMember& member) noexcept {
+                return group_bound_failover_tier(member, group, effective_floor)
+                    >= 2U;
             });
     }
 }
@@ -1127,7 +1158,7 @@ void partition_group_bound_failover_candidates(std::span<GroupIoMember> members,
 [[nodiscard]] BackupSendPlan order_backup_members_impl(
     std::span<GroupIoMember> members, const std::shared_ptr<GroupRecord>& group,
     SequenceNumber first_sequence, bool& group_bound_out,
-    std::uint64_t& effective_floor_out, bool& zero_loss_covered_out) noexcept
+    std::uint64_t& effective_floor_out) noexcept
 {
     const auto preferred = [](const GroupIoMember& left,
                                const GroupIoMember& right) {
@@ -1147,7 +1178,6 @@ void partition_group_bound_failover_candidates(std::span<GroupIoMember> members,
     std::uint64_t probe_start_position = 0;
     bool probe_clean_ack_observed = false;
     bool group_bound = false;
-    bool zero_loss_covered = true;
     std::uint64_t effective_floor = 0;
     std::uint64_t first_position = 0;
     SequenceNumber replay_boundary {};
@@ -1164,7 +1194,6 @@ void partition_group_bound_failover_candidates(std::span<GroupIoMember> members,
         probe_start_position = group->probe_send_start_position;
         probe_clean_ack_observed = group->probe_clean_ack_observed;
         group_bound = group->group_bound_peer_auth;
-        zero_loss_covered = group->backup_zero_loss_failover_covered();
         effective_floor = std::max(
             group->replay_confirmed_position, group->replay_abandoned_position);
         first_position = group->next_send_position;
@@ -1172,7 +1201,6 @@ void partition_group_bound_failover_candidates(std::span<GroupIoMember> members,
     }
     group_bound_out = group_bound;
     effective_floor_out = effective_floor;
-    zero_loss_covered_out = zero_loss_covered;
     const auto active = std::find_if(
         members.begin(), members.end(),
         [active_id, active_generation](const auto& member) {
@@ -1182,7 +1210,7 @@ void partition_group_bound_failover_candidates(std::span<GroupIoMember> members,
     if (active == members.end()) {
         if (group_bound) {
             partition_group_bound_failover_candidates(
-                members, 0U, group, effective_floor, zero_loss_covered);
+                members, 0U, group, effective_floor);
         }
         std::lock_guard lock(group->mutex);
         clear_backup_probe(*group);
@@ -1317,16 +1345,23 @@ void partition_group_bound_failover_candidates(std::span<GroupIoMember> members,
 
         // A probe that cannot qualify must not monopolize recovery when
         // another path is available. Walk priority order cyclically, skipping
-        // the current authority. A healthy authority still permits only
-        // better-priority failback candidates. ACK qualification above wins
-        // before rotation at the exact interval boundary.
-        if (elapsed) {
+        // the current authority (and any GROUP_BOUND member that cannot satisfy
+        // commit/overflow/coverage qualification). A healthy authority still
+        // permits only better-priority failback candidates. ACK qualification
+        // above wins before rotation at the exact interval boundary.
+        const bool probe_eligible = !group_bound
+            || group_bound_failover_tier(*probe, group, effective_floor) >= 2U;
+        if (elapsed || !probe_eligible) {
             auto next = std::next(probe);
             if (next == members.end()) {
                 next = std::next(members.begin());
             }
             while (next != probe) {
-                if (!responsive || preferred(*next, members.front())) {
+                const bool candidate_ok = !group_bound
+                    || group_bound_failover_tier(*next, group, effective_floor)
+                        >= 2U;
+                if (candidate_ok
+                    && (!responsive || preferred(*next, members.front()))) {
                     candidate = next;
                     break;
                 }
@@ -1336,6 +1371,20 @@ void partition_group_bound_failover_candidates(std::span<GroupIoMember> members,
             }
         }
         if (candidate == members.end()) {
+            if (!probe_eligible) {
+                std::lock_guard lock(group->mutex);
+                if (!group->closed && group->active_send_member == active_id
+                    && group->active_send_generation == active_generation
+                    && group->probe_send_member == probe_id
+                    && group->probe_send_generation == probe_generation) {
+                    clear_backup_probe(*group);
+                }
+                return {
+                    .active_deadline_pending_member = active_pending_id,
+                    .active_deadline_pending_generation =
+                        active_pending_generation,
+                };
+            }
             if (probe != std::next(members.begin())) {
                 std::rotate(
                     std::next(members.begin()), probe, std::next(probe));
@@ -1354,13 +1403,20 @@ void partition_group_bound_failover_candidates(std::span<GroupIoMember> members,
     } else {
         // A better path is first exercised in parallel while an active path
         // is responsive. After its response deadline, exercise the best
-        // alternative, including one with a lower configured weight.
-        candidate = responsive
-            ? std::find_if(std::next(members.begin()), members.end(),
-                  [&members, &preferred](const auto& member) {
-                      return preferred(member, members.front());
-                  })
-            : std::next(members.begin());
+        // alternative, including one with a lower configured weight. In
+        // GROUP_BOUND mode, only committed, non-overflowing members covering
+        // effective_floor can qualify as probes.
+        const auto probe_selectable =
+            [&](const GroupIoMember& member) noexcept {
+                if (group_bound
+                    && group_bound_failover_tier(member, group, effective_floor)
+                        < 2U) {
+                    return false;
+                }
+                return !responsive || preferred(member, members.front());
+            };
+        candidate = std::find_if(
+            std::next(members.begin()), members.end(), probe_selectable);
     }
     if (candidate == members.end()) {
         std::lock_guard lock(group->mutex);
@@ -1450,15 +1506,15 @@ void partition_group_bound_failover_candidates(std::span<GroupIoMember> members,
 {
     bool group_bound = false;
     std::uint64_t effective_floor = 0;
-    bool zero_loss_covered = true;
-    const BackupSendPlan plan = order_backup_members_impl(members, group,
-        first_sequence, group_bound, effective_floor, zero_loss_covered);
+    BackupSendPlan plan = order_backup_members_impl(
+        members, group, first_sequence, group_bound, effective_floor);
+    plan.effective_floor = effective_floor;
     if (group_bound && members.size() > 1U) {
         const std::size_t tail_start =
             plan.probe_member != SRT_INVALID_SOCK ? 2U : 1U;
         if (tail_start < members.size()) {
             partition_group_bound_failover_candidates(
-                members, tail_start, group, effective_floor, zero_loss_covered);
+                members, tail_start, group, effective_floor);
         }
     }
     return plan;
@@ -2361,8 +2417,9 @@ void notify_backup_probe_authenticated_control(
                 const bool has_evidence = group->probe_clean_ack_observed
                     || (caller_committed && authenticated_peer_ack_known
                         && !ack_interval_overflow && has_clean_ack
-                        && (join_pos + max_clean_ack_local_position)
-                            > group->probe_send_start_position);
+                        && (join_pos > group->probe_send_start_position
+                            || max_clean_ack_local_position
+                                > group->probe_send_start_position - join_pos));
                 if (has_evidence) {
                     schedule_delay = 1'000U;
                 }
@@ -2602,6 +2659,12 @@ int send_group_message_implementation(
     std::optional<ReadinessObserver> send_observer;
     std::optional<ReadinessWatch> send_watch;
     const auto wait_for_group_send = [&](std::uint64_t observed) noexcept {
+        if (abandonment_emitter.has_pending()) {
+            io_lock.unlock();
+            abandonment_emitter.flush();
+            io_lock.lock();
+            return;
+        }
         if (!send_observer.has_value()) {
             send_observer.emplace();
             send_watch.emplace(*send_observer, group->handle, false);
@@ -2741,11 +2804,16 @@ int send_group_message_implementation(
         GroupIoSnapshotBuffer<FailedGroupIoMember> failed_members;
         GroupIoSnapshotBuffer<std::pair<SRTSOCKET, std::uint64_t>>
             successful_members;
-        failed_members.reserve_deferred(members.size());
-        successful_members.reserve_deferred(members.size());
+        try {
+            failed_members.reserve(members.size());
+            successful_members.reserve(members.size());
+        } catch (const std::bad_alloc&) {
+            return fail(SRT_ENOBUF);
+        }
         bool succeeded = false;
         bool would_block = false;
         bool hard_failure = false;
+        unsigned blocked_group_bound_tier = 0U;
         MessageIoResult first_failure{
             .status = MessageIoStatus::invalid_state};
         bool have_failure = false;
@@ -2753,6 +2821,26 @@ int send_group_message_implementation(
         std::uint64_t successful_generation = 0;
         SequenceNumber next_sequence{first_sequence};
         for (const auto& member : members) {
+            const bool is_backup_probe = group_type == SRT_GTYPE_BACKUP
+                && backup_plan.probe_member != SRT_INVALID_SOCK
+                && member.id == backup_plan.probe_member
+                && member.generation == backup_plan.probe_generation;
+            if (group_type == SRT_GTYPE_BACKUP && succeeded
+                && !is_backup_probe) {
+                // After the active Backup member succeeds, attempt only the
+                // planned probe — never fan out to the remaining standbys.
+                continue;
+            }
+            if (group_type == SRT_GTYPE_BACKUP && group_bound_peer_auth
+                && !succeeded && blocked_group_bound_tier > 0U
+                && group_bound_failover_tier(
+                       member, group, backup_plan.effective_floor)
+                    < blocked_group_bound_tier) {
+                // Do not bypass a blocked higher-tier GROUP_BOUND member to
+                // hand authority to an ahead-joining, uncommitted, or
+                // interval-overflowing standby.
+                break;
+            }
             MessageIoResult result;
             if (group_type == SRT_GTYPE_BACKUP) {
                 result = prepare_backup_member(
@@ -2775,6 +2863,9 @@ int send_group_message_implementation(
                 } else if (result.next_sequence != next_sequence) {
                     result.status = MessageIoStatus::invalid_state;
                     failed_members.push_back({member, result});
+                    if (is_backup_probe) {
+                        break;
+                    }
                     continue;
                 }
                 succeeded = true;
@@ -2782,12 +2873,8 @@ int send_group_message_implementation(
                 GroupRegistry::note_io_result(*group, generation, member.id,
                     member.generation, SRT_GST_RUNNING, length);
                 if (group_type == SRT_GTYPE_BACKUP) {
-                    const bool is_probe =
-                        member.id == backup_plan.probe_member
-                        && member.generation
-                            == backup_plan.probe_generation;
                     if (backup_plan.probe_member == SRT_INVALID_SOCK
-                        || is_probe) {
+                        || is_backup_probe) {
                         break;
                     }
                     continue;
@@ -2796,6 +2883,13 @@ int send_group_message_implementation(
             }
             if (result.status == MessageIoStatus::would_block) {
                 would_block = true;
+                if (group_type == SRT_GTYPE_BACKUP && group_bound_peer_auth
+                    && !succeeded) {
+                    blocked_group_bound_tier =
+                        std::max(blocked_group_bound_tier,
+                            group_bound_failover_tier(
+                                member, group, backup_plan.effective_floor));
+                }
             } else {
                 hard_failure = true;
             }
@@ -2806,6 +2900,12 @@ int send_group_message_implementation(
                 have_failure = true;
             }
             failed_members.push_back({member, result});
+            if (group_type == SRT_GTYPE_BACKUP && succeeded
+                && is_backup_probe) {
+                // Active succeeded and the probe failed; do not cascade this
+                // send to unrelated standbys in the tail.
+                break;
+            }
             if (dispatch_sender && member.id == dispatch_owner) {
                 // Suppressed members cannot emit an original. Do not let
                 // their queue acceptance commit a sequence the transmitter
@@ -2882,7 +2982,8 @@ int send_group_message_implementation(
                                 end_position,
                                 storage_failed
                                     ? ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_STORAGE_FAILURE
-                                    : ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION);
+                                    : ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION,
+                                group_statistics_now_microseconds());
                             abandonment_emitter.record(event);
                             if (!group->group_bound_peer_auth) {
                                 group->note_backup_sender_loss(prior_messages

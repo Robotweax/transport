@@ -16855,3 +16855,58 @@ TEST(peer_auth_unstarted_setup_actor_concurrent_close_and_stop)
     }
     scheduler->stop();
 }
+
+TEST(peer_auth_listener_internal_failure_marks_broken_and_returns_esclosed)
+{
+    using namespace std::chrono_literals;
+    REQUIRE_EQ(srt_startup(), 0);
+    const SRTSOCKET listener = srt_create_socket();
+    REQUIRE(listener != SRT_INVALID_SOCK);
+    const int non_blocking = 0;
+    REQUIRE_EQ(srt_setsockflag(
+                   listener, SRTO_RCVSYN, &non_blocking, sizeof(non_blocking)),
+        0);
+    sockaddr_in addr {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    REQUIRE_EQ(srt_bind(listener, reinterpret_cast<const sockaddr*>(&addr),
+                   sizeof(addr)),
+        0);
+    REQUIRE_EQ(srt_listen(listener, 4), 0);
+    REQUIRE_EQ(srt_getsockstate(listener), SRTS_LISTENING);
+
+    const int eid = srt_epoll_create();
+    REQUIRE(eid >= 0);
+    int events = SRT_EPOLL_IN | SRT_EPOLL_ERR;
+    REQUIRE_EQ(srt_epoll_add_usock(eid, listener, &events), 0);
+
+    // Simulate internal handshake-actor termination while socket is listening
+    // by closing the listener's handshake inbox directly (P2-L14).
+    const auto record = compat::SocketRegistry::instance().find(listener);
+    REQUIRE(record != nullptr);
+    std::shared_ptr<compat::HandshakeInbox> inbox;
+    {
+        std::lock_guard lock(record->mutex);
+        inbox = record->listener_inbox;
+    }
+    REQUIRE(inbox != nullptr);
+    inbox->close();
+
+    // Wait for ListenerRuntime::finish_result_consumer() to transition the
+    // listener out of SRTS_LISTENING to SRTS_BROKEN and wake epoll.
+    SRT_EPOLL_EVENT ready[2] {};
+    const int n = srt_epoll_uwait(eid, ready, 2, 2000);
+    REQUIRE(n >= 1);
+    REQUIRE_EQ(ready[0].fd, listener);
+    REQUIRE((ready[0].events & SRT_EPOLL_ERR) != 0);
+    REQUIRE_EQ(srt_getsockstate(listener), SRTS_BROKEN);
+
+    // srt_accept() must report SRT_ESCLOSED, never SRT_EASYNCRCV forever.
+    REQUIRE_EQ(srt_accept(listener, nullptr, nullptr), SRT_INVALID_SOCK);
+    REQUIRE_EQ(srt_getlasterror(nullptr), static_cast<int>(SRT_ESCLOSED));
+
+    REQUIRE_EQ(srt_epoll_release(eid), 0);
+    REQUIRE_EQ(srt_close(listener), 0);
+    REQUIRE_EQ(srt_cleanup(), 0);
+}

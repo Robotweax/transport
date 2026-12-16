@@ -262,6 +262,8 @@ struct ConnectionBreakCallback::Invocation {
     lks::ConditionVariable completed;
     std::thread::id thread;
     bool submitted = false;
+    bool callback_completed = false;
+    bool completing = false;
     bool done = false;
     bool cancelled = false;
 
@@ -272,6 +274,7 @@ struct ConnectionBreakCallback::Invocation {
         {
             std::lock_guard lock(self.mutex);
             if (self.cancelled) {
+                self.callback_completed = true;
                 self.done = true;
                 self.completed.notify_all();
                 return;
@@ -283,11 +286,17 @@ struct ConnectionBreakCallback::Invocation {
         {
             std::lock_guard lock(self.mutex);
             self.thread = {};
+            self.callback_completed = true;
+            self.completing = true;
+        }
+        if (self.after_complete != nullptr)
+            self.after_complete(self.socket_handle);
+        {
+            std::lock_guard lock(self.mutex);
+            self.completing = false;
             self.done = true;
         }
         self.completed.notify_all();
-        if (self.after_complete != nullptr)
-            self.after_complete(self.socket_handle);
     }
 };
 
@@ -309,6 +318,7 @@ void ConnectionBreakCallback::submit_locked() noexcept
     // Publish submission and enqueue atomically with respect to close.
     invocation_->submitted = true;
     if (!executor_->submit_deferred(prepared_)) {
+        invocation_->callback_completed = true;
         invocation_->done = true;
         invocation_->completed.notify_all();
     }
@@ -330,6 +340,18 @@ void ConnectionBreakCallback::notify_with_error(int error_code) noexcept
     submit_locked();
 }
 
+bool ConnectionBreakCallback::cancel_if_unsubmitted() noexcept
+{
+    std::lock_guard lock(invocation_->mutex);
+    if (!invocation_->submitted) {
+        invocation_->cancelled = true;
+        return false;
+    }
+    return invocation_->thread != std::thread::id {}
+    || (!invocation_->cancelled && !invocation_->callback_completed
+        && !invocation_->done);
+}
+
 bool ConnectionBreakCallback::cancel() noexcept
 {
     std::lock_guard lock(invocation_->mutex);
@@ -343,13 +365,22 @@ bool ConnectionBreakCallback::running() const noexcept
     return invocation_->thread != std::thread::id {};
 }
 
+bool ConnectionBreakCallback::pending_or_running() const noexcept
+{
+    std::lock_guard lock(invocation_->mutex);
+    return invocation_->thread != std::thread::id {}
+    || (invocation_->submitted && !invocation_->cancelled
+        && !invocation_->callback_completed && !invocation_->done);
+}
+
 void ConnectionBreakCallback::cancel_and_wait() noexcept
 {
     std::unique_lock lock(invocation_->mutex);
     invocation_->cancelled = true;
     if (invocation_->thread != std::this_thread::get_id())
         invocation_->completed.wait(lock, [this] {
-            return invocation_->thread == std::thread::id {};
+            return invocation_->thread == std::thread::id {}
+            && !invocation_->completing;
         });
 }
 
