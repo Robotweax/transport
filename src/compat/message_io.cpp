@@ -110,8 +110,9 @@ struct ReplayAbandonmentEmitter {
     switch (result.status) {
     case MessageIoStatus::success:
         if (control != nullptr) {
-            control->msgno =
-                static_cast<std::int32_t>(result.message_number);
+            control->msgno = result.filtered_out
+                ? SRT_MSGNO_NONE
+                : static_cast<std::int32_t>(result.message_number);
         }
         return static_cast<int>(result.bytes);
     case MessageIoStatus::would_block:
@@ -1658,6 +1659,12 @@ int send_message(
     bool blocking = true;
     std::int32_t timeout_milliseconds = -1;
     std::int32_t maximum_payload_size = 0;
+    auto bytes =
+        std::as_bytes(std::span {buffer, static_cast<std::size_t>(length)});
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    std::array<std::byte, maximum_data_payload_size> filtered;
+    std::shared_ptr<const PidPacketFilter> filter;
+#endif
     bool message_api = true;
     bool live_message_mode = true;
     bool control_profile = false;
@@ -1684,6 +1691,10 @@ int send_message(
         message_api =
             socket->public_options.message_api;
         live_message_mode = uses_live_message_size(*socket);
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+        filter = socket->native_options.pid_filter_shared();
+        live_message_mode = live_message_mode || filter != nullptr;
+#endif
         control_profile = socket->native_options.control_profile();
     }
     if (control_profile && local_control.msgttl >= 0) {
@@ -1699,18 +1710,43 @@ int send_message(
         return fail(SRT_EINVALMSGAPI);
     }
 
-    const auto bytes = std::as_bytes(std::span{
-        buffer, static_cast<std::size_t>(length)});
-    const auto result = message_api
-        ? runtime->queue_message(bytes,
-              local_control.srctime,
-              local_control.inorder != 0,
-              blocking, timeout_milliseconds,
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    if (filter && !filter->services().empty()) {
+        if (bytes.size() % 188 != 0
+            || bytes.size() > maximum_data_payload_size) {
+            return fail(SRT_EINVALMSGAPI);
+        }
+        for (std::size_t i = 0; i < bytes.size(); i += 188) {
+            if (bytes[i] != std::byte {0x47}) {
+                return fail(SRT_EINVALMSGAPI);
+            }
+        }
+    } else if (filter) {
+        const auto retained = filter->filter(bytes, filtered);
+        if (!retained) {
+            return fail(SRT_EINVALMSGAPI);
+        }
+        if (*retained == 0U) {
+            if (control) {
+                control->msgno = SRT_MSGNO_NONE;
+            }
+            return length;
+        }
+        bytes = std::span {filtered}.first(*retained);
+    }
+#endif
+    auto result = message_api
+        ? runtime->queue_message(bytes, local_control.srctime,
+              local_control.inorder != 0, blocking, timeout_milliseconds,
               local_control.msgttl)
-        : runtime->queue_stream(bytes, blocking,
-              timeout_milliseconds);
-    return map_send_result(result,
-        control);
+        : runtime->queue_stream(bytes, blocking, timeout_milliseconds);
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    // A successful filtered send consumes the entire original input.
+    if (bytes.size() < static_cast<std::size_t>(length)) {
+        result.bytes = static_cast<std::size_t>(length);
+    }
+#endif
+    return map_send_result(result, control);
 }
 
 int receive_message(

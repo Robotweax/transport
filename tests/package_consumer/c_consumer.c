@@ -52,6 +52,8 @@ _Static_assert(offsetof(ROBOTWEAX_SRT_GROUP_PATHDATA_V1, identifier) == 12,
     "path metadata v1 layout");
 _Static_assert(
     SRTO_ROBOTWEAX_PATHID_REQUIRED == 0x01000006, "path policy option");
+_Static_assert(
+    SRTO_ROBOTWEAX_SERVICE_STATS == 0x0100002b, "service stats option");
 _Static_assert(SRTO_ROBOTWEAX_PATHID == 0x01000007, "path label option");
 
 int main(void)
@@ -199,6 +201,19 @@ int main(void)
         (void)srt_close(socket);
         (void)srt_cleanup();
         return 4;
+    }
+#endif
+
+#ifdef ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    /* Check the installed target or pkg-config flags against the linked library. */
+    const char filter[] = "pid,service:101";
+    const int enabled = srt_setsockflag(socket, SRTO_PACKETFILTER, filter,
+                            (int)(sizeof(filter) - 1))
+        == 0;
+    if (enabled != ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER) {
+        (void)srt_close(socket);
+        (void)srt_cleanup();
+        return 12;
     }
 #endif
 

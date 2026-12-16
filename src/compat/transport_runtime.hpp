@@ -24,6 +24,9 @@
 #ifdef ENABLE_MAXREXMITBW
 #include "compat/retransmission_budget.hpp"
 #endif
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+#include "compat/service_filter.hpp"
+#endif
 
 #include <array>
 #include <atomic>
@@ -313,6 +316,7 @@ struct RuntimePollResult {
 };
 
 struct MessageIoResult {
+    bool filtered_out = false;
     MessageIoStatus status = MessageIoStatus::success;
     std::size_t bytes = 0;
     std::uint32_t message_number = 0;
@@ -990,6 +994,10 @@ public:
         std::shared_ptr<ConnectionBreakCallback> callback) noexcept;
     void replace_break_callback(
         std::shared_ptr<ConnectionBreakCallback> callback) noexcept;
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    [[nodiscard]] bool service_statistics(
+        ROBOTWEAX_SRT_SERVICE_STATS& result) const noexcept;
+#endif
     void mark_broken(int system_error) noexcept;
     // Break an established connection from this side and tell the peer once
     // with SHUTDOWN, as the idle expiry does: no retry, no queued DATA. The
@@ -1468,6 +1476,11 @@ private:
     // and of statistics interval resets. Control/undecryptable traffic cannot
     // turn an otherwise unused receive path into a running group member.
     bool received_data_ = false;
+#if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
+    std::unique_ptr<ServiceFilter> service_filter_;
+    std::uint64_t service_revision_ = 0;
+    std::uint64_t selection_start_us_ = 0;
+#endif
     RuntimeStatisticsState statistics_;
     Clock::time_point origin_{};
     std::int64_t origin_epoch_microseconds_ = 0;
