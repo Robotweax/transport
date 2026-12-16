@@ -43,6 +43,8 @@ jobs:
       recipe_sha: ${{ steps.source.outputs.recipe_sha }}
       source_url: ${{ steps.source.outputs.source_url }}
       source_sha256: ${{ steps.source.outputs.source_sha256 }}
+      source_version: ${{ steps.source.outputs.source_version }}
+      source_abi: ${{ steps.source.outputs.source_abi }}
       release_tag: ${{ steps.source.outputs.release_tag }}
       release_commit: ${{ steps.source.outputs.release_commit }}
     steps:
@@ -75,15 +77,19 @@ jobs:
             tagged_commit=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
           fi
           if [[ -n "$tag" ]]; then
-            source=$(python3 packaging/select_source.py --tag "$tag" --tagged-commit "$tagged_commit")
+            source_json=$(python3 packaging/select_source.py --json --tag "$tag" --tagged-commit "$tagged_commit")
           else
-            source=$(python3 packaging/select_source.py)
+            source_json=$(python3 packaging/select_source.py --json)
           fi
-          read -r source_url source_sha256 <<< "$source"
+          read -r source_url source_sha256 source_version source_abi < <(
+            python3 -c 'import json, sys; d = json.loads(sys.argv[1]); print(d["url"], d["sha256"], d["version"], d["abi"])' "$source_json"
+          )
           {
             echo "recipe_sha=$(git rev-parse HEAD)"
             echo "source_url=$source_url"
             echo "source_sha256=$source_sha256"
+            echo "source_version=$source_version"
+            echo "source_abi=$source_abi"
             if [[ -n "$RELEASE_TAG" ]]; then
               echo "release_tag=$tag"
               echo "release_commit=$tagged_commit"
@@ -226,6 +232,8 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
       HOMEBREW_NO_AUTOREMOVE: '1'
+      SOURCE_VERSION: ${{ needs.source_manifest.outputs.source_version }}
+      SOURCE_ABI: ${{ needs.source_manifest.outputs.source_abi }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -247,14 +255,14 @@ jobs:
           otool -L "$RUNNER_TEMP/consumer-037" | grep -F librobotweax-srt.0.3.dylib
           cp packaging/homebrew/robotweax-srt.rb "$recipe"
           brew upgrade --build-from-source robotweax/tap/robotweax-srt
-          test "$(pkg-config --modversion robotweax-srt)" = 0.5.0
+          test "$(pkg-config --modversion robotweax-srt)" = "$SOURCE_VERSION"
           brew install --only-dependencies --include-test robotweax/tap/robotweax-srt
       - name: Execute standalone consumers before installing Haivision
         run: |
           cmake -S packaging/tests -B package-standalone -DCMAKE_BUILD_TYPE=Release -DTEST_HAIVISION=OFF -DCMAKE_PREFIX_PATH="$(brew --prefix robotweax-srt);$(brew --prefix openssl@3)"
           cmake --build package-standalone
           ctest --test-dir package-standalone --output-on-failure
-          otool -L package-standalone/robotweax_native | grep -F librobotweax-srt.0.5.dylib
+          otool -L package-standalone/robotweax_native | grep -F "librobotweax-srt.${SOURCE_ABI}.dylib"
           brew install srt
       - name: Audit and execute consumers
         run: |

@@ -1,12 +1,10 @@
 # FreeBSD port prototype
 
-`net/robotweax-srt` is a FreeBSD port of Robotweax Transport 0.5.0. Before
-`v0.5.0` is tagged, it fetches the frozen source revision
-`7a28a3907029e8032f53400458412099c30da7e8` recorded in `../source-0.5.0.json`
-(`Robotweax-transport-0.5.0-7a28a3907029e8032f53400458412099c30da7e8_GH0.tar.gz`),
-pinned by `distinfo`; CI checks tree and executable-mode parity against the
-pinned archive on every run. Once `v0.5.0` is tagged, ports-tree submissions
-can switch `GH_TAGNAME` to `DISTVERSIONPREFIX=v` with `make makesum`.
+`net/robotweax-srt` is a FreeBSD port of Robotweax Transport 0.5.0. It fetches
+GitHub's archive of the `v0.5.0` tag (`Robotweax-transport-v0.5.0_GH0.tar.gz`),
+pinned by `distinfo`. That archive's tree is identical to the pinned source
+revision `7a28a3907029e8032f53400458412099c30da7e8` recorded in
+`../source-0.5.0.json`; CI checks this on every run.
 
 The port installs the namespaced layout below `/usr/local`: headers in
 `include/robotweax-srt`, `librobotweax-srt.so.0.5`, the `RobotweaxSRT` CMake

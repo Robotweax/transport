@@ -77,3 +77,13 @@ class PackagingSourceSelectionTests(unittest.TestCase):
         result = self.run_selector()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, expected)
+
+    def test_json_output_includes_version_and_abi(self):
+        self.manifest("1.2.10", "b" * 40, data_overrides={"abi": "1.2"})
+        result = self.run_selector("--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        parsed = json.loads(result.stdout)
+        self.assertEqual(parsed["version"], "1.2.10")
+        self.assertEqual(parsed["abi"], "1.2")
+        self.assertEqual(parsed["commit"], "b" * 40)
+        self.assertEqual(parsed["sha256"], "f" * 64)

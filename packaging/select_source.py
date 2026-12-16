@@ -11,9 +11,9 @@ import re
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 
 
-def select_source(
+def select_source_metadata(
     directory: Path, tag: str | None, tagged_commit: str | None,
-) -> tuple[str, str]:
+) -> dict[str, str]:
     manifests = [
         path for path in directory.glob("source-*.json")
         if re.fullmatch(VERSION, path.stem.removeprefix("source-"))
@@ -39,7 +39,23 @@ def select_source(
         raise ValueError(f"{manifest} URL does not pin the declared source commit")
     if not re.fullmatch(r"[a-f0-9]{64}", data["sha256"]):
         raise ValueError(f"{manifest} has an invalid SHA-256 digest")
-    return url, data["sha256"]
+    abi = data.get("abi") or ".".join(version.split(".")[:2])
+    if not re.fullmatch(r"[0-9]+\.[0-9]+", abi):
+        raise ValueError(f"{manifest} has an invalid ABI version")
+    return {
+        "version": version,
+        "abi": abi,
+        "commit": revision,
+        "url": url,
+        "sha256": data["sha256"],
+    }
+
+
+def select_source(
+    directory: Path, tag: str | None, tagged_commit: str | None,
+) -> tuple[str, str]:
+    selected = select_source_metadata(directory, tag, tagged_commit)
+    return selected["url"], selected["sha256"]
 
 
 def main() -> None:
@@ -47,14 +63,18 @@ def main() -> None:
     parser.add_argument("--directory", type=Path, default=Path(__file__).parent)
     parser.add_argument("--tag")
     parser.add_argument("--tagged-commit")
+    parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     if (args.tag is None) != (args.tagged_commit is None):
         parser.error("--tag and --tagged-commit must be supplied together")
     try:
-        url, digest = select_source(args.directory, args.tag, args.tagged_commit)
+        selected = select_source_metadata(args.directory, args.tag, args.tagged_commit)
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
-    print(url, digest)
+    if args.json:
+        print(json.dumps(selected))
+    else:
+        print(selected["url"], selected["sha256"])
 
 
 if __name__ == "__main__":
