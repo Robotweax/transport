@@ -13,9 +13,9 @@ dual-path merge pattern.
   (`fd404edfbd7b6ecd201d7575ed31259c938ad9db`), and unmodified Haivision SRT
   `v1.5.7` (`899348d8318eb9a3c5a5b6ec43c4a1114288773a`).
 - **`v0.5.0` re-verification (16 December 2026):** Robotweax Transport `v0.5.0`
-  (`7a28a3907029e8032f53400458412099c30da7e8`, ABI `0.5`, default
+  (`7a28a3907029e8032f53400458412099c30da7e8`, ABI `0.5`, tested with
   `ENABLE_AEAD_API_PREVIEW=ON`, `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON`,
-  and `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON` build flags) against
+  and `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`) against
   unmodified Haivision SRT `v1.5.7` (`899348d8318eb9a3c5a5b6ec43c4a1114288773a`):
   `402` single-leg macOS loopback runs (`120/120` clean single-leg transfers
   with `40/40` FFmpeg H.264/AAC decodes, `24/24` reconnects, zero regressions),
@@ -113,13 +113,16 @@ minimum MTU link, or uses RTP CSRC lists / header extensions, reduce
 packetization (for example, `6 TS = 1,140 B` RTP) rather than assuming
 `1,328 B` fits unfragmented.
 
-`v0.5.0` compiles `ENABLE_AEAD_API_PREVIEW=ON`,
-`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON`, and
-`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON` by default (all runtime opt-in,
-off by default); unencrypted Live payload ceilings remain unchanged at `1,456 B`
-(IPv4) and `1,436 B` (IPv6). When AES-GCM encryption or `v0.5.0` P-256 Peer
-Authentication (which negotiates AES-GCM + ACP1) is enabled, add `16 B` for the
-authentication tag: `7 TS + RTP` (`1,328 B`) expands to `1,388 B` IPv4 /
+`v0.5.0` builds the AEAD API preview and ACP1 by default. P-256 peer
+authentication defaults to ON for OpenSSL and Windows BCrypt builds and OFF
+for Mbed TLS. These features require runtime opt-in. The default
+[peer authentication](peer-authentication.md) profile uses AES-GCM for DATA
+and ACP1 for runtime controls. Explicit `HYBRID_PSK` compatibility with
+`v0.4.0` omits ACP1 but still uses AES-GCM for DATA.
+
+At `MSS=1500`, unencrypted Live payload ceilings remain `1,456 B` (IPv4)
+and `1,436 B` (IPv6). AES-GCM adds a `16 B` authentication tag to each DATA
+packet. With this tag, `7 TS + RTP` (`1,328 B`) expands to `1,388 B` IPv4 /
 `1,408 B` IPv6 (still fits a `1,500 B` MTU), and `6 TS + RTP` (`1,140 B`)
 expands to `1,200 B` IPv4 / `1,220 B` IPv6 (still fits the `1,280 B` IPv6
 minimum MTU with `+60 B` margin).
@@ -161,7 +164,7 @@ and must be accounted for by applications:
 | Boundary | Robotweax Transport | Haivision SRT `v1.5.7` | Operational guidance |
 | --- | --- | --- | --- |
 | `1,328 B` sent to default `1,316 B` RX with `1,316 B` buffer | **Truncates** to `1,316 B`, consumes packet, and returns `1316` with no API error (matching `v1.5.7` when buffer `>=` local `SRTO_PAYLOADSIZE`; Live socket and group buffers `<` the selected receiver’s `SRTO_PAYLOADSIZE` fail unconsumed with `SRT_EINVALMSGAPI`) | **Silently truncates** to `1,316 B`, consumes packet, returns `1316` with no API error (logs `copied only 1316/1328 bytes`) | Always set explicit `SRTO_PAYLOADSIZE` on both peers and pass `>=1,456 B` RX buffers |
-| `SRTO_PAYLOADSIZE = 0` | `0` pre-connect; `1,456 B` when connected (matches `v1.5.7`; `v0.3.7` returned `1,316 B`) | `0` pre-connect; `1,456 B` when connected | Never use `0`; always pass an explicit byte size |
+| `SRTO_PAYLOADSIZE = 0` (single IPv4 Live socket, `MSS=1500`, no encryption or FEC) | `0` pre-connect; `1,456 B` when connected (matches `v1.5.7`; `v0.3.7` returned `1,316 B`) | `0` pre-connect; `1,456 B` when connected | Never use `0`; always pass an explicit byte size |
 | `SRTO_TRANSTYPE = SRTT_LIVE` after `SRTO_PAYLOADSIZE` | Resets `SRTO_PAYLOADSIZE` to `1,316 B` | Resets `SRTO_PAYLOADSIZE` to `1,316 B` | Always set `SRTO_TRANSTYPE` first |
 | IPv6 `SRTO_PAYLOADSIZE = 1456` (`MSS=1500`) | Clamps to `1,436 B` (64 B overhead) | Leaves readback at `1,456 B`; `hv→hv` IPv6 self-dropped `1,456 B` in `6/6` probes | Cap IPv6 payload at `<= 1,436 B` |
 | Negotiated reduced `MSS = 1280` vs `PAYLOADSIZE = 1328` | Clamps readback to `1,236 B`; rejects `1,237`/`1,328 B` with `SRT_EINVALMSGAPI` (`5009`) | Keeps readback at `1,328 B`; rejects `1,237`/`1,328 B` with `SRT_ELARGEMSG` (`5012`) | Neither splits Live messages |
