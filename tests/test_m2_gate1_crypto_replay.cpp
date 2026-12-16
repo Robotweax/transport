@@ -5654,6 +5654,30 @@ TEST(
         }
         REQUIRE_EQ(uncommitted.runtime->sender_buffer_status().packets, 0U);
         REQUIRE_EQ(ahead.runtime->sender_buffer_status().packets, 0U);
+
+        // The lower tiers have space, but neither can take this send. Level
+        // polling must stay quiet until a usable path has capacity again.
+        const int eid = srt_epoll_create();
+        REQUIRE(eid >= 0);
+        const int watched = SRT_EPOLL_OUT;
+        REQUIRE_EQ(srt_epoll_add_usock(eid, f.group, &watched), 0);
+        SRT_EPOLL_EVENT event {};
+        REQUIRE_EQ(srt_epoll_uwait(eid, &event, 1, 0), 0);
+        f.ack(active, 102U);
+        REQUIRE_EQ(srt_epoll_uwait(eid, &event, 1, 0), 1);
+        REQUIRE_EQ(event.fd, f.group);
+        REQUIRE((event.events & SRT_EPOLL_OUT) != 0);
+        f.send_one();
+        f.send_one();
+        REQUIRE_EQ(srt_epoll_uwait(eid, &event, 1, 0), 0);
+
+        // A covering standby in the same tier can accept the next send.
+        auto& covering = f.attach_member(102U, 5, true, 60, 60, 64);
+        REQUIRE_EQ(srt_epoll_uwait(eid, &event, 1, 0), 1);
+        REQUIRE((event.events & SRT_EPOLL_OUT) != 0);
+        REQUIRE_EQ(srt_epoll_release(eid), 0);
+        f.send_one();
+        REQUIRE(covering.runtime->sender_buffer_status().packets > 0U);
     }
 
     // Part C (P2-L13): After the active member succeeds and the probe fails

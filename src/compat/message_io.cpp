@@ -1118,13 +1118,12 @@ void set_backup_authority_locked(
     if (member.terminal || member.runtime == nullptr) {
         return 0U;
     }
-    const auto tracking = member.runtime->group_ack_tracking();
-    if (!tracking.caller_committed || tracking.ack_interval_overflow) {
+    const auto ack = member.runtime->group_failover_ack();
+    if (!ack) {
         return 0U;
     }
-    const auto health = member.runtime->response_health();
     const std::uint64_t join_pos =
-        resolve_backup_join_group_position(member, group, health.peer_ack);
+        resolve_backup_join_group_position(member, group, *ack);
     return join_pos <= effective_floor ? 2U : 1U;
 }
 
@@ -3535,6 +3534,10 @@ SocketReadinessSnapshot group_poll_readiness(
     bool opened = false;
     bool connected = false;
     bool pending = false;
+    bool group_bound_backup = false;
+    SRTSOCKET active_id = SRT_INVALID_SOCK;
+    std::uint64_t active_generation = 0;
+    std::uint64_t effective_floor = 0;
     bool dispatch_sender = false;
     SequenceNumber expected;
     std::optional<SequenceNumber> skip_barrier;
@@ -3548,6 +3551,14 @@ SocketReadinessSnapshot group_poll_readiness(
         opened = group->opened;
         dispatch_sender = group->category == GroupCategory::dispatch
             && group->dispatch != nullptr && group->dispatch->sender;
+        group_bound_backup = group->type == SRT_GTYPE_BACKUP
+            && group->group_bound_peer_auth && !dispatch_sender;
+        if (group_bound_backup) {
+            active_id = group->active_send_member;
+            active_generation = group->active_send_generation;
+            effective_floor = std::max(group->replay_confirmed_position,
+                group->replay_abandoned_position);
+        }
         expected = SequenceNumber {group->next_receive_sequence};
         skip_barrier = receive_skip_barrier_locked(*group);
         // Read current membership flags as well: a newly added pending member
@@ -3560,6 +3571,8 @@ SocketReadinessSnapshot group_poll_readiness(
                 && state != SRTS_NONEXIST;
         }
     }
+    unsigned highest_tier = 0;
+    bool tier_writable = false;
     bool output_owner_seen = false;
     bool any_member_error = false;
     bool any_live_without_error = false;
@@ -3582,8 +3595,27 @@ SocketReadinessSnapshot group_poll_readiness(
 #endif
             } else {
                 any_live_without_error = true;
+                // Send tries the active member first. A blocked path permits
+                // failover within its tier or higher, never to a lower tier.
+                if (group_bound_backup) {
+                    const bool writable =
+                        (member_readiness.events & SRT_EPOLL_OUT) != 0;
+                    if (writable && member.id == active_id
+                        && member.generation == active_generation) {
+                        readiness.events |= SRT_EPOLL_OUT;
+                    }
+                    const unsigned tier = group_bound_failover_tier(
+                        member, group, effective_floor);
+                    if (tier > highest_tier) {
+                        highest_tier = tier;
+                        tier_writable = writable;
+                    } else if (tier == highest_tier) {
+                        tier_writable |= writable;
+                    }
+                }
             }
-            if (!dispatch_sender || !output_owner_seen) {
+            if (!group_bound_backup
+                && (!dispatch_sender || !output_owner_seen)) {
                 readiness.events |= member_readiness.events & SRT_EPOLL_OUT;
             }
             output_owner_seen = true;
@@ -3596,8 +3628,14 @@ SocketReadinessSnapshot group_poll_readiness(
         }
 #endif
     }
+    if (tier_writable) {
+        readiness.events |= SRT_EPOLL_OUT;
+    }
     if (any_member_error && !any_live_without_error && !pending) {
         readiness.events |= SRT_EPOLL_ERR;
+        if (group_bound_backup) {
+            readiness.events |= SRT_EPOLL_OUT;
+        }
     }
     if (dispatch_sender) {
         // This role has no receive stream. A listener-side sender stays
