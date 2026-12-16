@@ -20,7 +20,7 @@ HISTORICAL_ABI_PATH = ROOT / "cmake" / "abi" / "robotweax-srt-0.1.0.txt"
 FROZEN_0_2_0_ABI_PATH = (
     ROOT / "cmake" / "abi" / "robotweax-srt-0.2.0.txt"
 )
-CURRENT_PROJECT_VERSION = "0.4.0"
+CURRENT_PROJECT_VERSION = "0.5.0"
 FROZEN_0_3_0_ABI_PATH = ROOT / "cmake/abi/robotweax-srt-0.3.0.txt"
 PREVIOUS_ABI_PATH = ROOT / "cmake" / "abi" / "robotweax-srt-0.2.8.txt"
 CURRENT_ABI_PATH = (
@@ -179,12 +179,12 @@ class AeadContractTests(unittest.TestCase):
         symbols = (ROOT / "cmake/abi/robotweax-srt-0.3.4.txt").read_bytes()
         self.assertEqual(symbols.decode().splitlines(), expected)
 
-    def test_current_release_preserves_the_0_3_7_exports(self):
+    def test_release_0_4_0_preserves_the_0_3_7_exports(self):
         symbols = (ROOT / "cmake/abi/robotweax-srt-0.3.7.txt").read_bytes()
-        self.assertEqual(CURRENT_ABI_PATH.read_bytes(), symbols)
+        self.assertEqual((ROOT / "cmake/abi/robotweax-srt-0.4.0.txt").read_bytes(), symbols)
 
-    def test_development_adds_only_the_group_admission_extension(self):
-        released = CURRENT_ABI_PATH.read_text().splitlines()
+    def test_release_0_5_0_adds_only_the_group_admission_extension(self):
+        released = (ROOT / "cmake/abi/robotweax-srt-0.4.0.txt").read_text().splitlines()
         expected = sorted(
             released
             + [
@@ -201,8 +201,11 @@ class AeadContractTests(unittest.TestCase):
                 "robotweax_srt_group_admission_watch_release_v1",
             ]
         )
-        symbols = PUBLIC_SYMBOLS_PATH.read_bytes()
+        # Published snapshots stay frozen when development adds an API.
+        symbols = (ROOT / "cmake/abi/robotweax-srt-0.5.0.txt").read_bytes()
         self.assertEqual(symbols.decode().splitlines(), expected)
+        self.assertEqual(CURRENT_ABI_PATH.read_bytes(), symbols)
+        self.assertEqual(PUBLIC_SYMBOLS_PATH.read_bytes(), symbols)
         self.assertEqual(
             symbols,
             (ROOT / "cmake/abi/robotweax-srt-development.txt").read_bytes(),

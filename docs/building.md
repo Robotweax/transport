@@ -82,12 +82,9 @@ Native benchmarks and protocol tools use source-level C++ implementation
 interfaces. A shared-library build therefore requires those two options to be
 off. Build them in a separate static development tree when needed.
 
-These defaults apply to fresh candidate builds. Use a new build directory
-to avoid carrying over cached options. The Debian, Fedora, Homebrew and vcpkg
-recipes pinned to 0.4.0 keep `-DENABLE_AEAD_API_PREVIEW=OFF`. For the M4
-candidate, maintainers still need to update the source pins and checksums,
-remove that override and verify each package’s CMake and pkg-config metadata
-and new-socket defaults on its target platform.
+These defaults apply to fresh 0.5.0 builds. Use a new build directory to avoid
+carrying over cached options. Pass `-DENABLE_AEAD_API_PREVIEW=OFF` to build the
+minimal SRT 1.5.7 profile without AES-GCM, ACP1, or peer authentication.
 
 Public examples are independently opt-in, use only the installed C API, and
 can link to static or shared builds. They are not installed by default. See
@@ -134,8 +131,8 @@ cmake --build build-shared --parallel
 ctest --test-dir build-shared --output-on-failure
 ```
 
-Robotweax Transport 0.4.0 uses shared-library ABI line 0.4. Rebuild applications
-and dependencies when moving from ABI line 0.3 to 0.4. The shared artifact
+Robotweax Transport 0.5.0 uses shared-library ABI line 0.5. Rebuild applications
+and dependencies when moving from ABI line 0.4 to 0.5. The shared artifact
 exports the supported public C ABI; source-tree C++ implementation symbols are
 not a stable binary interface.
 
@@ -195,7 +192,7 @@ metadata.
 cmake_minimum_required(VERSION 3.20)
 project(example LANGUAGES C CXX)
 
-find_package(RobotweaxSRT 0.4 CONFIG REQUIRED)
+find_package(RobotweaxSRT 0.5 CONFIG REQUIRED)
 
 add_executable(example main.cpp)
 target_link_libraries(example PRIVATE RobotweaxSRT::srt)
