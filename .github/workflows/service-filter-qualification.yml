@@ -1,0 +1,89 @@
+name: MPEG-TS service filter qualification
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/service-filter-qualification.yml'
+      - 'CMakeLists.txt'
+      - 'include/robotweax/srt/packet_filter.hpp'
+      - 'include/robotweax/srt/socket_options.hpp'
+      - 'include/srt/srt.h'
+      - 'src/pid_filter.cpp'
+      - 'src/socket_options.cpp'
+      - 'src/compat/message_io.cpp'
+      - 'src/compat/service_filter.*'
+      - 'src/compat/socket_options.cpp'
+      - 'src/compat/transport_runtime.*'
+      - 'tests/test_service_filter.cpp'
+      - 'tests/test_srt_compat.cpp'
+      - 'tests/package_consumer/c_consumer.c'
+      - 'benchmarks/service_filter_multistream.cpp'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, windows-2025]
+        filter: ['ON', 'OFF']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      CL: ${{ matrix.os == 'windows-2025' && '/MP4' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Configure Linux x64 with OpenSSL
+        if: runner.os == 'Linux'
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=${{ matrix.filter }}
+          -DROBOTWEAX_SRT_BUILD_BENCHMARKS=ON
+      - name: Configure Windows x64 with BCrypt
+        if: runner.os == 'Windows'
+        run: >-
+          cmake -S . -B build -A x64 -DROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt
+          -DROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=${{ matrix.filter }}
+          -DROBOTWEAX_SRT_BUILD_BENCHMARKS=ON
+      - name: Build transport and tests
+        run: cmake --build build --config Release --parallel 4 --target robotweax_srt_tests robotweax_srt_c_api_test
+      - name: Check C API
+        run: ctest --test-dir build -C Release -R "^robotweax_srt_c_api_test$" --no-tests=error --output-on-failure
+      - name: Run filter and peer authentication option tests
+        shell: bash
+        run: |
+          set -e
+          tests=./build/robotweax_srt_tests
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            tests=./build/Release/robotweax_srt_tests.exe
+          fi
+          "$tests" filter
+          "$tests" peer_auth_socket_options_and_close_erase_credentials
+      - name: Build concurrent sender benchmark
+        if: matrix.filter == 'ON'
+        run: cmake --build build --config Release --parallel 4 --target robotweax_srt_service_filter_multistream
+      - name: Run four simultaneous 100 Mbps inputs for five minutes
+        if: matrix.filter == 'ON'
+        shell: bash
+        run: |
+          set -eo pipefail
+          exe=./build/robotweax_srt_service_filter_multistream
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            exe=./build/Release/robotweax_srt_service_filter_multistream.exe
+          fi
+          trap 'cat multistream.log' EXIT
+          "$exe" 4 300 2>multistream.log | tee multistream.csv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.filter == 'ON' && always()
+        with:
+          name: multistream-${{ matrix.os }}
+          path: |
+            multistream.csv
+            multistream.log
+          if-no-files-found: warn

@@ -110,10 +110,11 @@ and are not a source- or binary-compatibility contract.
   TSBPD in both directions.
 - [Optional group path identifiers](group-path-identifiers.md) — development-branch
   bilateral labels, versioned metadata and reconnect scope.
-- [Packet-filter FEC](packet-filter.md)
 - [ARQ-first FEC and tail loss probes](arq-first-fec.md)
 - [Runtime construction during handshake handoff](setup-runtime-handoff.md) —
   bounded setup-inbox overflow diagnosis and routing-lock correction.
+- [MPEG-TS PID filtering and FEC](packet-filter.md)
+- [MPEG-TS service filter qualification](service-filter-qualification.md)
 - [Live timing](live-timing.md)
 
 These feature documents describe their own option ordering, mode combinations,

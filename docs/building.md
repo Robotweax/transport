@@ -70,6 +70,7 @@ For unqualified mobile cross-build experiments, see
 | `ROBOTWEAX_SRT_BUILD_BENCHMARKS` | Static: `ON`; shared: `OFF` | Build native microbenchmarks |
 | `ROBOTWEAX_SRT_BUILD_FUZZERS` | `OFF` | Build libFuzzer targets |
 | `ROBOTWEAX_SRT_BUILD_TOOLS` | Static: `ON`; shared: `OFF` | Build protocol development tools |
+| `ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER` | `ON` | Include the [MPEG-TS Service Filter](packet-filter.md#build-and-activation). Each socket starts with filtering disabled. |
 | `ROBOTWEAX_SRT_BUILD_EXAMPLES` | `OFF` | Build public API demonstration applications |
 | `ROBOTWEAX_SRT_WARNINGS_AS_ERRORS` | `ON` | Treat library warnings as errors |
 | `ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT` | `OFF` | Install opt-in `srt.pc` metadata for shared-library consumers such as FFmpeg |

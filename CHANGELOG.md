@@ -6,6 +6,12 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Add the optional [MPEG-TS Service Filter](docs/packet-filter.md) for
+  sender-side PID and service selection, PAT/PMT regeneration, CBR stuffing,
+  live service switching and per-service statistics. Standard builds include
+  the filter with per-socket activation through `SRTO_PACKETFILTER`.
+  Configure `ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=OFF` to omit it.
+
 - Deprecated `ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` (`Mbed TLS 3.6.x`) with a
   CMake configure-time deprecation notice and planned removal in `0.6.0`, ahead
   of upstream Mbed TLS 3.6 LTS end-of-life in March 2027. An empirical
