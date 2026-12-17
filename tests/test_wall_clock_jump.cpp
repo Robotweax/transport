@@ -134,7 +134,7 @@ int main()
     constexpr int total_messages = 45;
     constexpr int interval_ms = 50;
     char payload[64] {};
-    char received[64] {};
+    char received[SRT_LIVE_MAX_PLSIZE] {};
     for (int i = 0; i < total_messages; ++i) {
         std::snprintf(payload, sizeof(payload), "wall-clock-msg-%03d", i);
         const int sent = srt_sendmsg2(
