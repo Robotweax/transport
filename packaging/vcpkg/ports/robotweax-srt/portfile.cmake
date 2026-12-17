@@ -1,7 +1,7 @@
 vcpkg_download_distfile(ARCHIVE
-    URLS "https://github.com/Robotweax/transport/archive/7a28a3907029e8032f53400458412099c30da7e8.tar.gz"
-    FILENAME "robotweax-srt-0.5.0.tar.gz"
-    SHA512 68f8746a3bc119954360770dc61e84bb0105d98843efb05a8f39e9924e8d24adddf9082a6721966498167b18a995ebb5e61f465f6173e6ba98f246ba69775229
+    URLS "https://github.com/Robotweax/transport/archive/19bfd88947279626664122adbc4671884231cd4b.tar.gz"
+    FILENAME "robotweax-srt-0.5.1.tar.gz"
+    SHA512 a8a41c62df5a8e901918860f4f663278a2377481a6c342e211d5474d9916412d958e952701a421f1d7c99207c67d2212f60bdf0ec4797975cbfed007ac0504d7
 )
 vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${ARCHIVE}")
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "dynamic" ROBOTWEAX_SHARED)
