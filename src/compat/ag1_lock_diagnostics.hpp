@@ -2,9 +2,10 @@
 #pragma once
 #include <array>
 #include <chrono>
-#include <condition_variable>
 #include <cstdlib>
 #include <mutex>
+
+#include "compat/monotonic_sync.hpp"
 
 namespace robotweax::srt::compat::lks {
 enum class Kind {
@@ -157,17 +158,17 @@ private:
 };
 template <Kind K = Kind::other> using Mutex = TrackedMutex<K>;
 template <Kind K = Kind::other>
-using TimedMutex = TrackedMutex<K, std::timed_mutex>;
+using TimedMutex = TrackedMutex<K, MonotonicTimedMutex>;
 using RecursiveMutex = TrackedMutex<Kind::other, std::recursive_mutex>;
-using ConditionVariable = std::condition_variable_any;
+using ConditionVariable = MonotonicConditionVariableAny;
 #else
 inline void no_locks() noexcept { }
 inline void no_logging() noexcept { }
 inline void initial_rl_d_entry() noexcept { }
 template <Kind = Kind::other> using Mutex = std::mutex;
-template <Kind = Kind::other> using TimedMutex = std::timed_mutex;
+template <Kind = Kind::other> using TimedMutex = MonotonicTimedMutex;
 using RecursiveMutex = std::recursive_mutex;
-using ConditionVariable = std::condition_variable;
+using ConditionVariable = MonotonicConditionVariable;
 using NativeGuard = std::lock_guard<std::mutex>;
 #endif
 } // namespace robotweax::srt::compat::lks

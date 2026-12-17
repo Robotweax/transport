@@ -50,6 +50,7 @@ PYTHON_TOOLING_FILES = {
     "interop/tests/test_release_tag.py",
     "interop/tests/test_sign_release_manifest.py",
     "interop/tests/test_sign_github_release.py",
+    "interop/tests/test_monotonic_clock_contract.py",
     "tools/tests/test_action_pins.py",
 }
 # The macOS batch driver is only executed by the macOS Release and Debug test

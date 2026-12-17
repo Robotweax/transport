@@ -74,6 +74,7 @@ For unqualified mobile cross-build experiments, see
 | `ROBOTWEAX_SRT_BUILD_EXAMPLES` | `OFF` | Build public API demonstration applications |
 | `ROBOTWEAX_SRT_WARNINGS_AS_ERRORS` | `ON` | Treat library warnings as errors |
 | `ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT` | `OFF` | Install opt-in `srt.pc` metadata for shared-library consumers such as FFmpeg |
+| `ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH` | `AUTO` | Embed relative shared-library `RUNPATH`/`RPATH` (`$ORIGIN` on ELF, `@loader_path` on macOS): `AUTO` enables it for non-system prefixes and leaves system prefixes (`/usr`, FreeBSD `/usr/local`) and explicit `CMAKE_INSTALL_RPATH` untouched; `ON` forces it; `OFF` disables it |
 | `ROBOTWEAX_SRT_WINDOWS_TIMER_PERIOD` | `ON` | Windows only: hold a one millisecond timer period while sockets exist |
 | `ENABLE_AEAD_API_PREVIEW` | `ON` | Build the released Robotweax 0.2 AES-GCM extension API (new sockets use AUTO; set `OFF` for the minimal SRT 1.5.7 profile) |
 | `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1` | `${ENABLE_AEAD_API_PREVIEW}` (`ON`) | Build [ACP1 authenticated runtime controls](experimental-acp1.md) (`SRTO_ROBOTWEAX_ACP1_REQUIRED` defaults to false) |
@@ -136,6 +137,38 @@ Robotweax Transport 0.5.1 uses shared-library ABI line 0.5. Rebuild applications
 and dependencies when moving from ABI line 0.4 to 0.5. The shared artifact
 exports the supported public C ABI; source-tree C++ implementation symbols are
 not a stable binary interface.
+
+### Runtime library search path (RUNPATH / RPATH)
+
+When `BUILD_SHARED_LIBS=ON` on Unix platforms, `ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH=AUTO`
+(the default) embeds a relative search path into the installed shared library
+for non-system install prefixes:
+
+- **Linux / ELF:** `DT_RUNPATH` set to `$ORIGIN`, so sibling shared dependencies
+  placed in the same `lib/` directory as `librobotweax-srt.so.0.5` resolve
+  without setting `LD_LIBRARY_PATH`.
+- **macOS:** `LC_RPATH` set to `@loader_path` alongside the `@rpath` install name.
+- **System and distribution packages:** installing to `/usr` (Debian, Ubuntu,
+  Fedora, AlmaLinux, RHEL) or `/usr/local` on FreeBSD, setting
+  `-DCMAKE_SKIP_RPATH=ON` / `-DCMAKE_SKIP_INSTALL_RPATH=ON`, or passing an
+  explicit `-DCMAKE_INSTALL_RPATH=...` (such as Homebrew) leaves the library's
+  RPATH untouched so distribution linters (`lintian`, `check-rpaths`, `stage-qa`)
+  remain satisfied. Pass `-DROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH=ON` or `OFF` to
+  override `AUTO` explicitly.
+
+Consumers that link an executable via `pkg-config --libs robotweax-srt` against
+a non-system install prefix should pass `-Wl,-rpath,<prefix>/lib` (or
+`-Wl,-rpath,'$ORIGIN/../lib'` for relocatable bundles) if they want the
+executable itself to locate `librobotweax-srt` without `LD_LIBRARY_PATH`.
+
+### Clock behavior
+
+All live connection timers, schedulers, handshakes, TSBPD clocks, and internal
+wait primitives use the operating system's monotonic clock (`CLOCK_MONOTONIC`
+on Linux/FreeBSD, relative Darwin waits on macOS/iOS, relative native waits on
+Windows). Wall-clock jumps (`CLOCK_REALTIME` / `std::chrono::system_clock`)
+affect only log timestamp prefixes (disable with `SRT_LOGF_DISABLE_TIME`) and
+do not break established connections.
 
 ## AES-GCM build
 
