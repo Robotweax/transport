@@ -1,12 +1,10 @@
 # FreeBSD port prototype
 
-`net/robotweax-srt` is a FreeBSD port of Robotweax Transport 0.5.1. Before
-`v0.5.1` is tagged, it fetches the frozen source revision
-`19bfd88947279626664122adbc4671884231cd4b` recorded in `../source-0.5.1.json`
-(`Robotweax-transport-0.5.1-19bfd88947279626664122adbc4671884231cd4b_GH0.tar.gz`),
-pinned by `distinfo`; CI checks tree and executable-mode parity against the
-pinned archive on every run. Once `v0.5.1` is tagged, ports-tree submissions
-can switch `GH_TAGNAME` to `DISTVERSIONPREFIX=v` with `make makesum`.
+`net/robotweax-srt` is a FreeBSD port of Robotweax Transport 0.5.1. It fetches
+GitHub's archive of the `v0.5.1` tag (`Robotweax-transport-v0.5.1_GH0.tar.gz`),
+pinned by `distinfo`. That archive's tree is identical to the pinned source
+revision `19bfd88947279626664122adbc4671884231cd4b` recorded in
+`../source-0.5.1.json`; CI checks this on every run.
 
 The port installs the namespaced layout below `/usr/local`: headers in
 `include/robotweax-srt`, `librobotweax-srt.so.0.5`, the `RobotweaxSRT` CMake
@@ -26,11 +24,10 @@ runner and runs `qualify-freebsd.sh`. The script:
 2. takes a sparse checkout of the ports framework (`Mk`, `Keywords`,
    `Templates`) from the quarterly branch named by `PORTS_BRANCH`
    (default `2026Q4`) and copies this port into it;
-3. runs `portlint -AC` (FATAL findings fail the job), lets the port fetch
-   the commit archive specified by `GH_TAGNAME` and verify it against
-   `distinfo`, compares file contents and Git executable modes with the
-   archive selected by the source manifest, then runs `stage`, `stage-qa`,
-   `check-plist` and `package`;
+3. runs `portlint -AC` (FATAL findings fail the job), lets the port fetch and
+   checksum its tag archive, compares file contents and Git executable modes
+   with the pinned commit archive, then runs `stage`, `stage-qa`, `check-plist`
+   and `package`;
 4. installs the package, checks pkg-config metadata, builds and runs the
    consumers in `../tests`, installs Haivision's `srt` package, reruns the
    consumers, removes Robotweax and reruns the Haivision consumer.
