@@ -26,10 +26,11 @@ runner and runs `qualify-freebsd.sh`. The script:
 2. takes a sparse checkout of the ports framework (`Mk`, `Keywords`,
    `Templates`) from the quarterly branch named by `PORTS_BRANCH`
    (default `2026Q4`) and copies this port into it;
-3. runs `portlint -AC` (FATAL findings fail the job), lets the port fetch and
-   checksum its tag archive, compares file contents and Git executable modes
-   with the pinned commit archive, then runs `stage`, `stage-qa`, `check-plist`
-   and `package`;
+3. runs `portlint -AC` (FATAL findings fail the job), lets the port fetch
+   the commit archive specified by `GH_TAGNAME` and verify it against
+   `distinfo`, compares file contents and Git executable modes with the
+   archive selected by the source manifest, then runs `stage`, `stage-qa`,
+   `check-plist` and `package`;
 4. installs the package, checks pkg-config metadata, builds and runs the
    consumers in `../tests`, installs Haivision's `srt` package, reruns the
    consumers, removes Robotweax and reruns the Haivision consumer.
