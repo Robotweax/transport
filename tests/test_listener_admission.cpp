@@ -1338,7 +1338,7 @@ TEST(srt_listen_applies_the_backlog_after_an_overlapping_start)
 
 TEST(listener_admission_full_backlog_sends_explicit_rej_backlog_and_recovers)
 {
-    for (const bool encrypted : {false, true}) {
+    const auto run_case = [](auto configure_crypto) {
         REQUIRE_EQ(srt_startup(), 0);
         struct SessionCleanup {
             std::vector<SRTSOCKET> handles;
@@ -1358,18 +1358,6 @@ TEST(listener_admission_full_backlog_sends_explicit_rej_backlog_and_recovers)
         } cleanup;
 
         const SRTSOCKET listener = cleanup.track(srt_create_socket());
-        constexpr std::string_view secret = "backlog-a2-plain-gcm-passphrase";
-        const auto configure_crypto = [&](SRTSOCKET sock) {
-            if (!encrypted) {
-                return;
-            }
-            REQUIRE_EQ(srt_setsockflag(sock, SRTO_PASSPHRASE, secret.data(),
-                           static_cast<int>(secret.size())),
-                0);
-            const int gcm = 2;
-            REQUIRE_EQ(
-                srt_setsockflag(sock, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)), 0);
-        };
         configure_crypto(listener);
 
         // Read-only stats option works before listen (zeroed) and rejects set.
@@ -1479,5 +1467,18 @@ TEST(listener_admission_full_backlog_sends_explicit_rej_backlog_and_recovers)
                 cleanup.track(srt_accept(listener, nullptr, nullptr));
             REQUIRE(accepted != SRT_INVALID_SOCK);
         }
-    }
+    };
+
+    run_case([](SRTSOCKET) { });
+#ifdef ENABLE_AEAD_API_PREVIEW
+    run_case([](SRTSOCKET sock) {
+        constexpr std::string_view secret = "backlog-a2-plain-gcm-passphrase";
+        REQUIRE_EQ(srt_setsockflag(sock, SRTO_PASSPHRASE, secret.data(),
+                       static_cast<int>(secret.size())),
+            0);
+        const int gcm = 2;
+        REQUIRE_EQ(
+            srt_setsockflag(sock, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)), 0);
+    });
+#endif
 }
