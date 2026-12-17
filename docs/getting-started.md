@@ -1,7 +1,7 @@
 # Getting started
 
 This guide takes a new developer from a clean checkout to a tested Robotweax
-Transport 0.5.0 build and outlines the first application integration steps.
+Transport 0.5.1 build and outlines the first application integration steps.
 
 ## 1. Install prerequisites
 

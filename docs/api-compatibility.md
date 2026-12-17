@@ -1,6 +1,6 @@
 # Public SRT API compatibility
 
-Robotweax Transport 0.5.0 provides a compatible public C boundary for the selected
+Robotweax Transport 0.5.1 provides a compatible public C boundary for the selected
 Haivision SRT v1.5.7 API profile. It is an independent implementation, not a
 source fork and not a claim of complete compatibility with every historical or
 future `libsrt` behavior.
@@ -14,7 +14,7 @@ selected function, public type, socket option, constant group, ABI check, and
 its exact implemented or partial scope. When this overview and the manifest
 differ, the manifest is authoritative.
 
-See the [0.5.0 release notes](release-notes-0.5.0.md) for changes and migration.
+See the [0.5.1 release notes](release-notes-0.5.1.md) for changes and migration.
 Applications linked to ABI line 0.4 must rebuild for 0.5, which adds the 11
 `robotweax_srt_group_admission_*_v1` C exports while preserving existing 0.4 C
 exports and layouts; source-tree C++ consumers must rebuild.
@@ -23,9 +23,9 @@ exports and layouts; source-tree C++ consumers must rebuild.
 
 These values are intentionally independent:
 
-| Axis | Robotweax Transport 0.5.0 |
+| Axis | Robotweax Transport 0.5.1 |
 | --- | --- |
-| Project release | `0.5.0` |
+| Project release | `0.5.1` |
 | Shared-library ABI line | `0.5` |
 | Default compatible public API | Haivision SRT `1.5.7` |
 | `srt_getversion()` | `1.5.7` |
@@ -141,8 +141,9 @@ released boundaries:
 | `SRTO_CONGESTION` | Implemented LiveCC/FileCC selection; custom congestion modules are not supported |
 | `SRTO_PACKETFILTER` | Built-in bounded `fec` grammar and documented geometries only |
 
-The unreleased [MPEG-TS Service Filter](packet-filter.md) adds a local
-`pid,` option to `SRTO_PACKETFILTER` outside the 0.5.0 profile above.
+Starting in 0.5.1, the optional [MPEG-TS Service Filter](packet-filter.md) adds
+a local `pid,` option to `SRTO_PACKETFILTER` (and `SRTO_ROBOTWEAX_SERVICE_STATS`
+for local statistics) outside the default Haivision v1.5.7 profile above.
 Only the sender interprets it. The receiver needs no filter negotiation.
 
 The default-off `SRTO_MAXREXMITBW` extension is outside the selected v1.5.7
@@ -406,7 +407,7 @@ the manifest as the contract.
 
 ## Compatibility limits
 
-Robotweax Transport 0.5.0 is not yet a link-compatible replacement for arbitrary
+Robotweax Transport 0.5.1 is not yet a link-compatible replacement for arbitrary
 `libsrt` applications. In particular:
 
 - HSv4 positive connection establishment is not supported in 0.5;

@@ -6,20 +6,23 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
-- Added `tools/sign_release_manifest.py` for offline post-quantum release
-  manifest signing and verification (`OpenSSL >= 3.5`, `FIPS 204 ML-DSA-87`
-  primary signature and optional `FIPS 205 SLH-DSA-SHA2-256f` backup signature
-  over domain-separated `SHA384SUMS`, with Python stdlib-only contract tests in
-  `interop/tests/test_sign_release_manifest.py`; private signing keys remain
-  offline and never enter CI).
+## 0.5.1 — MPEG-TS Service Filter, Stage B hardening, PQC manifest signer, and Mbed TLS deprecation
 
-- Add the optional [MPEG-TS Service Filter](docs/packet-filter.md) for
+- Shared-library ABI line remains `0.5` with the exact 97 exported C symbols of
+  `0.5.0` (frozen in `cmake/abi/robotweax-srt-0.5.1.txt`). `include/srt/srt.h`
+  adds the local read-only `SRTO_ROBOTWEAX_SERVICE_STATS` (`0x0100002b`) option
+  and `ROBOTWEAX_SRT_SERVICE_STATS` / `ROBOTWEAX_SRT_SERVICE_COUNTERS` structs.
+  See the [release notes](docs/release-notes-0.5.1.md) for full scope and
+  migration checks.
+- Optional MPEG-TS Service Filter ([#665](https://github.com/Robotweax/transport/pull/665)):
+  added the optional [MPEG-TS Service Filter](docs/packet-filter.md) for
   sender-side PID and service selection, PAT/PMT regeneration, CBR stuffing,
-  live service switching and per-service statistics. Standard builds include
-  the filter with per-socket activation through `SRTO_PACKETFILTER`.
-  Configure `ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=OFF` to omit it.
-
-- Deprecated `ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` (`Mbed TLS 3.6.x`) with a
+  live service switching, and per-service statistics. Standard builds include
+  the filter (`ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=ON`) with per-socket
+  activation through `SRTO_PACKETFILTER` (`pid,`). Configure
+  `ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=OFF` to omit it.
+- Mbed TLS backend deprecation ([#666](https://github.com/Robotweax/transport/pull/666)):
+  deprecated `ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` (`Mbed TLS 3.6.x`) with a
   CMake configure-time deprecation notice and planned removal in `0.6.0`, ahead
   of upstream Mbed TLS 3.6 LTS end-of-life in March 2027. An empirical
   TF-PSA-Crypto 1.3.0 evaluation confirmed per-packet heap allocations, in-place
@@ -27,6 +30,40 @@ version returned by `srt_getversion()`.
   and multi-thread global PSA key-slot lock contention; migrate to the default
   `openssl` backend or Windows x64 `bcrypt` (see
   [Cryptographic backends](docs/crypto-backends.md)).
+- Offline post-quantum release manifest signing ([#667](https://github.com/Robotweax/transport/pull/667)):
+  added `tools/sign_release_manifest.py` for offline post-quantum release
+  manifest signing and verification (`OpenSSL >= 3.5`, `FIPS 204 ML-DSA-87`
+  primary signature and optional `FIPS 205 SLH-DSA-SHA2-256f` backup signature
+  over domain-separated `SHA384SUMS`, with Python stdlib-only contract tests in
+  `interop/tests/test_sign_release_manifest.py`; private signing keys remain
+  offline and never enter CI).
+- Stage B Phase 2 maintenance and security hardening
+  ([#659](https://github.com/Robotweax/transport/pull/659),
+  [#662](https://github.com/Robotweax/transport/pull/662),
+  [#664](https://github.com/Robotweax/transport/pull/664)):
+  closed all remaining Stage B Phase 2 Low, Candidate, and defense-in-depth
+  items (`P2-L4`, `P2-L6`–`P2-L8`, `P2-L10`–`P2-L15`, `P2-I1`, `P2-I4`,
+  `P2-I5`, `P2-I8`, `P3-L1`–`P3-L5`, `P3-C3`, `P3-C4`), including bounded/deferred
+  internal break-callback close, Backup failover tiering and epoll output
+  readiness alignment, abandonment telemetry rate-limiting and sole-survivor
+  commit guards, ACK-interval overflow recovery on prune, listener broken-state
+  signaling, bounded ACP1 Rendezvous rejection tolerance, `CryptoSession` erase
+  and overrun guards, hardened `peerauth_keygen` I/O/directory-fd/signal/UTF-16
+  handling and `-O`-safe CLI tests, expanded group fuzzers with
+  `fuzz_group_backup_control` and committed seed corpora, ProVerif runner
+  manifest hardening, and CI fuzz/formal classifier fixes.
+- Interoperability and `SRT_OPT_SECDIST` remediations
+  ([#654](https://github.com/Robotweax/transport/pull/654),
+  [#660](https://github.com/Robotweax/transport/pull/660)):
+  included and hardened `SRT_OPT_SECDIST` and related flow/reliability fixes
+  with default-OFF build verification.
+- Packaging and documentation follow-ups
+  ([#658](https://github.com/Robotweax/transport/pull/658),
+  [#661](https://github.com/Robotweax/transport/pull/661),
+  [#663](https://github.com/Robotweax/transport/pull/663)):
+  dynamic Homebrew version resolution and FreeBSD tag fetches in Packaging,
+  integration skill qualification for `0.4.0` and `0.5.0`, and updated
+  [RTP over SRT](docs/rtp-over-srt.md) documentation.
 
 ## 0.5.0 — Peer authentication, authenticated groups, and transport fixes
 

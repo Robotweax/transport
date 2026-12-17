@@ -1,7 +1,7 @@
 # Robotweax Transport documentation
 
 This directory contains the public documentation for building, integrating,
-operating, and evaluating Robotweax Transport 0.5.0.
+operating, and evaluating Robotweax Transport 0.5.1.
 It is written for application
 developers and transport integrators using the installed public API.
 
@@ -151,6 +151,7 @@ named as public contracts may change between pre-1.0 releases.
 
 ## Releases and migration
 
+- [Robotweax Transport 0.5.1 release notes](release-notes-0.5.1.md) — MPEG-TS Service Filter, Stage B Phase 2 hardening, PQC manifest signer, and Mbed TLS deprecation.
 - [Robotweax Transport 0.5.0 release notes](release-notes-0.5.0.md) — peer authentication, authenticated groups, ABI line 0.5, and transport fixes.
 - [Robotweax Transport 0.4.0 release notes](release-notes-0.4.0.md) — Haivision 1.5.7 alignment, ABI line 0.4, path MTU and transport fixes.
 - [Robotweax Transport 0.3.7 release notes](release-notes-0.3.7.md) — supported opt-ins, group reliability and encryption interoperability.
@@ -197,7 +198,7 @@ named as public contracts may change between pre-1.0 releases.
 - [Project changelog](../CHANGELOG.md)
 
 Robotweax release numbers, the shared-library ABI, the compatible SRT API
-value, and the wire handshake generation are independent. For 0.5.0, the ABI
+value, and the wire handshake generation are independent. For 0.5.1, the ABI
 line is 0.5, the default public API and `srt_getversion()` value are 1.5.7,
 and supported connection establishment uses HSv5.
 

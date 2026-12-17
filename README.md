@@ -9,7 +9,7 @@ It provides documented backward compatibility with the **SRT 1.5.7** wire protoc
 - **Permissive MIT License** — Embed cleanly in commercial broadcast appliances, SDKs, and cross-platform applications without copyleft constraints.
 - **Clean-Room C++20 Architecture** — Built from scratch with bounded protocol state, explicit compatibility boundaries, and reproducible automated tests (not a fork of `libsrt`).
 - **Backwards Compatible with SRT 1.5.7** — Familiar public C API (`<srt/srt.h>`), IPv4/IPv6 Caller/Listener/Rendezvous over HSv5, LiveCC/FileCC, and packet-filter FEC. Broadcast and Backup connection groups are built in. Only listener admission is disabled by default.
-- **Extended Security & Crypto Flexibility** — Default AES-CTR plus opt-in **AES-GCM** authenticated payloads, selectable crypto backends (**OpenSSL 3.x**, **Mbed TLS 3.6**, and native **Windows x64 BCrypt**), path MTU / Don't-Fragment reporting, and active engineering toward **full peer/group authentication and post-quantum-safe transport**.
+- **Extended Security & Crypto Flexibility** — Default AES-CTR plus opt-in **AES-GCM** authenticated payloads, selectable crypto backends (**OpenSSL 3.x**, native **Windows x64 BCrypt**, and deprecated **Mbed TLS 3.6** planned for removal in `0.6.0`), path MTU / Don't-Fragment reporting, and pinned-key P-256 **peer/group authentication** with offline post-quantum release manifest signing.
 - **Verified Ecosystem Adoption** — Used as the default Windows transport backend in **TSDuck** (`v3.45-4798+`), with documented CI build profiles for FFmpeg, GStreamer, VLC, and OBS Studio.
 
 The project favors explicit compatibility boundaries, bounded protocol state,
@@ -19,20 +19,22 @@ implementation without depending on implementation-specific C++ internals.
 
 ## Release status
 
-Version **0.5.0** adds pinned-key P-256 peer authentication, mandatory-GCM ACP1
-runtime controls, authenticated `GROUP_BOUND` Broadcast and Backup groups with
-deferred listener admission, Windows x64 BCrypt P-256 parity, and Backup replay,
-Timing, close, and Windows exit fixes. The shared-library ABI moves to 0.5
-(adding the 11 `robotweax_srt_group_admission_*_v1` C exports). AES-GCM, ACP1,
-and (on OpenSSL and BCrypt) peer authentication are compiled in by default,
-while staying runtime opt-in and off by default on new sockets. Connection group
-admission remains disabled by default on listeners. See the
-[release notes](docs/release-notes-0.5.0.md) for details and audit-scope
+Version **0.5.1** preserves shared-library ABI line `0.5` (97 exported C
+symbols) and adds the optional sender-side [MPEG-TS Service Filter](docs/packet-filter.md),
+closes all remaining Stage B Phase 2 maintenance and hardening items across
+peer authentication, Backup groups, keygen, fuzzing, and CI, includes the
+hardened `SRT_OPT_SECDIST` interoperability fixes, adds offline post-quantum
+release manifest signing (`ML-DSA-87` / `SLH-DSA-SHA2-256f`), and deprecates
+the Mbed TLS 3.6 backend ahead of planned removal in `0.6.0`. AES-GCM, ACP1,
+(on OpenSSL and BCrypt) peer authentication, and the MPEG-TS Service Filter are
+compiled in by default while staying runtime opt-in and off by default on new
+sockets. Connection group admission remains disabled by default on listeners.
+See the [release notes](docs/release-notes-0.5.1.md) for details and audit-scope
 disclosures.
 
-| Axis | Robotweax Transport 0.5.0 |
+| Axis | Robotweax Transport 0.5.1 |
 | --- | --- |
-| Project release | `0.5.0` |
+| Project release | `0.5.1` |
 | Shared-library ABI | `0.5` |
 | Default public API target | SRT `1.5.7` |
 | `srt_getversion()` | `1.5.7` |
@@ -46,7 +48,7 @@ handshake, and encryption profile are separate version axes. In particular,
 release number.
 
 Version 0.5 is a pre-1.0 release. Rebuild applications and dependencies when
-moving from ABI line 0.4 to 0.5. See the [0.5.0 release notes](docs/release-notes-0.5.0.md)
+moving from ABI line 0.4 to 0.5. See the [0.5.1 release notes](docs/release-notes-0.5.1.md)
 and [0.1-to-0.2 migration guide](docs/migration-0.2.md).
 
 See the [ecosystem support matrix](docs/compatibility.md#ecosystem-build-profiles)

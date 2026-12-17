@@ -1,13 +1,13 @@
 # Known limitations
 
-Robotweax Transport 0.5.0 is a pre-1.0 release, with an explicit
+Robotweax Transport 0.5.1 is a pre-1.0 release, with an explicit
 support boundary. This document summarizes limits that application developers
 and integrators should account for. Unsupported operations are intended to fail
 with defined errors rather than being silently approximated.
 
 ## Version and ABI boundaries
 
-- The project version is 0.5.0 and the shared-library ABI line is 0.5.
+- The project version is 0.5.1 and the shared-library ABI line is 0.5.
 - Binary compatibility with the 0.1, 0.2, 0.3 or 0.4 ABI is not promised. Rebuild
   applications and dependencies against the 0.5 package.
 - The default compatible API target and `srt_getversion()` value are 1.5.7;
@@ -288,8 +288,8 @@ A separate default-off [experimental ACP1 build](experimental-acp1.md) adds
 strict session-authentication version 3 for Caller/Listener, version 4 for
 Rendezvous, version 5 for Broadcast/Backup Caller/Listener group members, or
 version 6 for Group Rendezvous members, with authenticated runtime controls;
-`AES-GCM` (`SRTO_CRYPTOMODE=2`) becomes mandatory starting in `0.4.0` (unreleased;
-`0.3.7` and earlier experimental ACP1 builds still permitted `AES-CTR`). It is
+`AES-GCM` (`SRTO_CRYPTOMODE=2`) is mandatory starting in `0.5.0`
+(`0.3.7` and earlier experimental ACP1 builds still permitted `AES-CTR`). It is
 experimental and outside the supported security and Haivision interoperability
 boundary. SESSIONAUTH alone continues to use version 2; ordinary connections
 retain their existing behavior.

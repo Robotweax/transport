@@ -83,7 +83,7 @@ Native benchmarks and protocol tools use source-level C++ implementation
 interfaces. A shared-library build therefore requires those two options to be
 off. Build them in a separate static development tree when needed.
 
-These defaults apply to fresh 0.5.0 builds. Use a new build directory to avoid
+These defaults apply to fresh 0.5.x builds. Use a new build directory to avoid
 carrying over cached options. Pass `-DENABLE_AEAD_API_PREVIEW=OFF` to build the
 minimal SRT 1.5.7 profile without AES-GCM, ACP1, or peer authentication.
 
@@ -132,7 +132,7 @@ cmake --build build-shared --parallel
 ctest --test-dir build-shared --output-on-failure
 ```
 
-Robotweax Transport 0.5.0 uses shared-library ABI line 0.5. Rebuild applications
+Robotweax Transport 0.5.1 uses shared-library ABI line 0.5. Rebuild applications
 and dependencies when moving from ABI line 0.4 to 0.5. The shared artifact
 exports the supported public C ABI; source-tree C++ implementation symbols are
 not a stable binary interface.
