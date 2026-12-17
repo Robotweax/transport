@@ -31,8 +31,8 @@ cd /usr/ports/net/robotweax-srt
 # What ports reviewers run first; FATAL findings fail the job.
 portlint -AC
 
-# The port fetches the commit archive pinned by GH_TAGNAME and checks distinfo.
-# Compare its files and executable modes with the source manifest's archive.
+# The port fetches the v-tag archive from GitHub itself (distinfo pins it).
+# Compare file contents and Git executable modes with the pinned commit archive.
 make BATCH=yes checksum extract
 mkdir -p /tmp/pinned-source
 tar -xf "$source_archive" -C /tmp/pinned-source
