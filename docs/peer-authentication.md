@@ -1175,9 +1175,13 @@ Contract guarantees:
   connections or handshakes. `timeout_ms` carries the remaining handshake
   budget. If the handshake deadline expires or the socket is closed while
   `sign` is blocked, Transport aborts immediately without waiting on the
-  callback; if provided, `release(user_data)` is called once outside internal
-  locks only after the socket, any derived handshakes, and every in-flight
-  `sign` call have finished (and is never called if `srt_setsockflag` fails).
+  callback. The socket retains the registration through connection setup
+  and asynchronous linger. Once the registration is replaced or the socket
+  is closed, `release(user_data)` runs once outside internal locks after the
+  last derived socket, handshake, and in-flight `sign` call has finished.
+  Failed registrations never call `release`. Final `srt_cleanup()` waits for
+  its generation's signer callbacks to return. Callbacks should honor
+  `timeout_ms` and must be able to finish independently of cleanup.
 - **Fail-closed error and reject codes:** A non-zero callback return, an
   invalid or non-verifying signature, or a signer timeout never falls back to
   compat mode, unauthenticated SRT, or passphrase-only mode. On the signing
@@ -1188,6 +1192,13 @@ Contract guarantees:
   (logged as `SIGNER_FAILED` / `SIGNER_TIMEOUT`), which the caller sees as
   `SRT_ECONNREJ` with `ROBOTWEAX_SRT_REJ_SIGNER_FAILED` (`64`) or
   `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT` (`65`).
+- **Group errors:** If all endpoints of a blocking `srt_connect_group()`
+  fail with the same signer error and reason, the group reports that error
+  and `srt_getrejectreason(group)` reports the common reason. Mixed failures
+  return `SRT_ECONNSETUP` and `SRT_REJ_UNKNOWN` on the group. Inspect each
+  failed signer's endpoint `errorcode` and `srt_getrejectreason(endpoint.id)`
+  for details. For asynchronous connections use the member callback error
+  and the member socket's reject reason.
 - **Role coverage:** Supported on callers, listeners, group handles, and
   provisional accepted children configured inside `srt_listen_callback()`. On a
   listener, `sign` is invoked only after `SRTO_ROBOTWEAX_PEERAUTH_TRUSTED`
@@ -1358,9 +1369,9 @@ PEERAUTH alone.
   the protocol, socket integration and provider interface additions.
 - Exact M1/M2/M3 payloads are retained for transcripts and retries.
 
-Deferred work includes IF_OFFERED policy, hardware-key callbacks and
-key-management helpers, connection-lifetime wrapping-key renewal,
-additional crypto backends, and rendezvous/multicast. Admission weighting,
+Deferred work includes IF_OFFERED policy, key-management helpers,
+connection-lifetime wrapping-key renewal, additional crypto backends, and
+rendezvous/multicast. Admission weighting,
 precomputed shares and portable cost measurements still need evaluation;
 bounded-queue tests are not a throughput benchmark. These are not prerequisites
 for the current experimental caller/listener and Broadcast/Backup group scope.

@@ -4,7 +4,6 @@
 
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 
-#include "compat/monotonic_sync.hpp"
 #include "compat/process_owned.hpp"
 #include "compat/socket_registry.hpp"
 #include "compat/thread_name.hpp"
@@ -14,7 +13,6 @@
 #include <list>
 #include <mutex>
 #include <thread>
-#include <vector>
 
 namespace robotweax::srt::compat {
 namespace {
@@ -55,7 +53,7 @@ public:
         if (active_ >= max_concurrent_signers) {
             return {};
         }
-        std::list<Slot>::iterator slot_it;
+        ExternalSignerWorkers::iterator slot_it;
         try {
             slots_.emplace_back();
             slot_it = std::prev(slots_.end());
@@ -63,9 +61,9 @@ public:
             return {};
         }
         ++active_;
-        Slot* slot_ptr = &(*slot_it);
+        ExternalSignerWorker* slot_ptr = &(*slot_it);
         try {
-            slot_ptr->worker = std::thread(
+            slot_ptr->thread = std::thread(
                 [this, slot_ptr, signer = std::move(signer), message_copy,
                     message_size, timeout_ms, task, completion,
                     completion_context =
@@ -82,90 +80,47 @@ public:
         return task;
     }
 
-    void drain_and_join() noexcept
+    void retire(ExternalSignerWorkers& retired) noexcept
     {
-        const std::thread::id self = std::this_thread::get_id();
-        for (;;) {
-            std::vector<std::thread> to_join;
-            {
-                std::unique_lock lock(mutex_);
-                cv_.wait(lock, [&] {
-                    if (slots_.empty()) {
-                        return true;
-                    }
-                    for (const auto& slot : slots_) {
-                        if (slot.done && slot.worker.get_id() != self) {
-                            return true;
-                        }
-                    }
-                    // If only our own thread remains in slots_, stop waiting.
-                    return slots_.size() == 1U
-                        && slots_.front().worker.get_id() == self;
-                });
-                for (auto it = slots_.begin(); it != slots_.end();) {
-                    if (it->done && it->worker.get_id() != self) {
-                        if (it->worker.joinable()) {
-                            to_join.push_back(std::move(it->worker));
-                        }
-                        it = slots_.erase(it);
-                    } else {
-                        ++it;
-                    }
-                }
-                if (to_join.empty()
-                    && (slots_.empty()
-                        || (slots_.size() == 1U
-                            && slots_.front().worker.get_id() == self))) {
-                    break;
-                }
-            }
-            for (auto& worker : to_join) {
-                if (worker.joinable()) {
-                    worker.join();
-                }
-            }
-        }
+        collect(retired, true);
     }
 
     void retire_at_exit() noexcept
     {
-        drain_and_join();
+        ExternalSignerWorkers retired;
+        retire(retired);
+        join_external_peer_auth_signers(retired);
     }
 
 private:
     friend class ProcessOwned<ExternalPeerAuthSignerPool>;
     ExternalPeerAuthSignerPool() = default;
 
-    struct Slot {
-        std::thread worker;
-        bool done = false;
-    };
-
-    void reap_finished() noexcept
+    void collect(ExternalSignerWorkers& retired, bool all) noexcept
     {
-        const std::thread::id self = std::this_thread::get_id();
-        std::vector<std::thread> to_join;
-        {
-            std::lock_guard lock(mutex_);
-            for (auto it = slots_.begin(); it != slots_.end();) {
-                if (it->done && it->worker.get_id() != self) {
-                    if (it->worker.joinable()) {
-                        to_join.push_back(std::move(it->worker));
-                    }
-                    it = slots_.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-        }
-        for (auto& worker : to_join) {
-            if (worker.joinable()) {
-                worker.join();
+        const auto self = std::this_thread::get_id();
+        std::lock_guard lock(mutex_);
+        for (auto it = slots_.begin(); it != slots_.end();) {
+            auto current = it++;
+            // A signer can itself call cleanup. Leave it for a later reap.
+            // Splicing preserves the worker's slot address until join.
+            if (current->thread.get_id() == self) {
+                if (all)
+                    current->self_retired = true;
+            } else if (current->done || (all && !current->self_retired)) {
+                retired.splice(retired.end(), slots_, current);
             }
         }
     }
 
-    void run_worker(Slot* slot,
+    void reap_finished() noexcept
+    {
+        ExternalSignerWorkers retired;
+        collect(retired, false);
+        join_external_peer_auth_signers(retired);
+    }
+
+    void run_worker(ExternalSignerWorker* slot,
         std::shared_ptr<const PeerAuthenticationExternalSigner> signer,
         std::array<std::byte, 160> message, std::size_t message_size,
         std::uint32_t timeout_ms, std::shared_ptr<ExternalSignTask> task,
@@ -215,12 +170,10 @@ private:
                 --active_;
             }
         }
-        cv_.notify_all();
     }
 
     std::mutex mutex_;
-    MonotonicConditionVariable cv_;
-    std::list<Slot> slots_;
+    ExternalSignerWorkers slots_;
     std::size_t active_ = 0U;
 };
 
@@ -231,9 +184,18 @@ void prepare_external_peer_auth_signer_pool() noexcept
     (void)ExternalPeerAuthSignerPool::instance();
 }
 
-void retire_external_peer_auth_signer_pool() noexcept
+void retire_external_peer_auth_signer_pool(
+    ExternalSignerWorkers& retired) noexcept
 {
-    ExternalPeerAuthSignerPool::instance().drain_and_join();
+    ExternalPeerAuthSignerPool::instance().retire(retired);
+}
+
+void join_external_peer_auth_signers(ExternalSignerWorkers& retired) noexcept
+{
+    for (auto& worker : retired) {
+        worker.thread.join();
+    }
+    retired.clear();
 }
 
 std::shared_ptr<ExternalSignTask> submit_external_peer_auth_sign(

@@ -533,8 +533,8 @@ typedef int (*robotweax_srt_peerauth_sign_fn)(void* user_data,
     size_t signature_capacity, uint32_t timeout_ms);
 
 /** Optional release callback invoked once outside internal locks when
- * Transport drops its final reference to user_data (after the socket, any
- * derived handshakes, and any in-flight signer calls have completed). Never
+ * the registration is replaced or its socket closes and the last derived
+ * socket, handshake, and in-flight signer call have completed. Never
  * invoked if srt_setsockflag(SRTO_ROBOTWEAX_PEERAUTH_SIGNER) returns an error.
  */
 typedef void (*robotweax_srt_peerauth_signer_release_fn)(void* user_data);

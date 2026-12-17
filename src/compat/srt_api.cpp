@@ -996,6 +996,16 @@ int srt_getrejectreason(SRTSOCKET socket)
     if (!stateful_api_available()) {
         return SRT_REJ_UNKNOWN;
     }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    if (robotweax::srt::compat::is_group_handle(socket)) {
+        const auto group =
+            robotweax::srt::compat::GroupRegistry::instance().find(socket);
+        if (!group)
+            return SRT_REJ_UNKNOWN;
+        std::lock_guard lock(group->mutex);
+        return group->signer_rejection_reason;
+    }
+#endif
     const auto record =
         robotweax::srt::compat::SocketRegistry::instance().find(socket);
     if (record == nullptr) {

@@ -1467,9 +1467,13 @@ Error PeerAuthenticationExternalSigner::create(
     std::array<std::byte, 64> pub_copy {};
     std::copy(public_key.begin(), public_key.end(), pub_copy.begin());
     try {
-        output = std::shared_ptr<const PeerAuthenticationExternalSigner>(
+        // The shared_ptr constructor deletes its argument if allocating its
+        // control block fails. Ownership of user_data transfers only on success.
+        auto signer = std::shared_ptr<PeerAuthenticationExternalSigner>(
             new PeerAuthenticationExternalSigner(
-                pub_copy, key_id, sign, release, user_data));
+                pub_copy, key_id, sign, nullptr, user_data));
+        signer->release_ = release;
+        output = std::move(signer);
     } catch (...) {
         return Error::cryptographic_failure;
     }

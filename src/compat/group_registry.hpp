@@ -281,6 +281,9 @@ struct GroupRecord {
     std::uint64_t last_storage_failure_log_microseconds = 0;
     bool group_bound_peer_auth = false;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    // Aggregate only unanimous signer failures of a blocking group connect.
+    std::uint64_t signer_connect_attempt = 0;
+    int signer_rejection_reason = SRT_REJ_UNKNOWN;
     bool peer_auth_key_id_bound = false;
     std::array<std::byte, 32> peer_auth_key_id {};
     std::array<std::byte, 32> unverified_peer_auth_key_id {};

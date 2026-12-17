@@ -170,9 +170,9 @@ struct SoftwareExternalSigner {
             std::lock_guard lock(self->mutex);
             const auto* raw = reinterpret_cast<const std::byte*>(message);
             self->signed_messages.emplace_back(raw, raw + message_len);
+            self->entered_sign.store(true, std::memory_order_release);
+            self->cv.notify_all();
         }
-        self->entered_sign.store(true, std::memory_order_release);
-        self->cv.notify_all();
 
         if (self->behavior == Behavior::block_on_gate) {
             std::unique_lock lock(self->mutex);
@@ -235,6 +235,9 @@ struct SoftwareExternalSigner {
         if (self == nullptr) {
             return;
         }
+        // The waiter can destroy the fixture as soon as it sees the count.
+        // Keep the mutex through the last access to its condition variable.
+        std::lock_guard lock(self->mutex);
         self->release_count.fetch_add(1, std::memory_order_acq_rel);
         self->cv.notify_all();
     }
@@ -703,6 +706,10 @@ TEST(peer_auth_public_external_signer_interop_and_provisional_child)
                 exchange_bidirectional_data(
                     caller.handle, accepted.handle, "b1-interop");
 
+                // The socket owns its registration beyond handshake completion.
+                REQUIRE_EQ(caller_signer.release_count.load(), 0);
+                REQUIRE_EQ(listener_signer.release_count.load(), 0);
+
                 // Verify exact B2 signing contexts delivered to callbacks.
                 if (caller_ext) {
                     REQUIRE_EQ(caller_signer.call_count.load(), 1);
@@ -816,6 +823,7 @@ TEST(peer_auth_public_external_signer_interop_and_provisional_child)
                 REQUIRE(accepted.handle != SRT_INVALID_SOCK);
                 exchange_bidirectional_data(
                     good_caller.handle, accepted.handle, "b1-child-signer");
+                REQUIRE_EQ(child_signer.release_count.load(), 0);
                 REQUIRE_EQ(default_signer.call_count.load(), 0);
                 REQUIRE_EQ(child_signer.call_count.load(), 1);
             }
@@ -871,6 +879,160 @@ TEST(peer_auth_public_external_signer_interop_and_provisional_child)
         REQUIRE(caller_signer.wait_released(1, seconds {2}));
         REQUIRE(listener_signer.wait_released(1, seconds {2}));
     }
+}
+
+TEST(peer_auth_public_external_signer_group_errors)
+{
+    SrtGuard guard;
+    const auto caller_kp = make_keypair(85);
+    const auto listener_kp = make_keypair(86);
+    using Behavior = SoftwareExternalSigner::Behavior;
+    const auto prepare = [&](SocketCloser& listener,
+                             SoftwareExternalSigner& signer) {
+        const int on = 1;
+        REQUIRE_EQ(srt_setsockflag(
+                       listener.handle, SRTO_GROUPCONNECT, &on, sizeof(on)),
+            0);
+        configure_with_signer(listener.handle, signer, caller_kp, true);
+        const auto address = loopback_address();
+        REQUIRE_EQ(
+            srt_bind(listener.handle,
+                reinterpret_cast<const sockaddr*>(&address), sizeof(address)),
+            0);
+        REQUIRE_EQ(srt_listen(listener.handle, 4), 0);
+        const auto bound = bound_address(listener.handle);
+        return srt_prepare_endpoint(
+            nullptr, reinterpret_cast<const sockaddr*>(&bound), sizeof(bound));
+    };
+    for (const bool local : {true, false}) {
+        for (const auto failure :
+            {Behavior::fail_return, Behavior::timeout_return}) {
+            SoftwareExternalSigner caller_signer(
+                caller_kp, local ? failure : Behavior::normal);
+            SoftwareExternalSigner listener_signer(
+                listener_kp, local ? Behavior::normal : failure);
+            SocketCloser listener {srt_create_socket()};
+            SocketCloser group {srt_create_group(SRT_GTYPE_BROADCAST)};
+            configure_with_signer(
+                group.handle, caller_signer, listener_kp, true);
+            auto endpoint = prepare(listener, listener_signer);
+            const int error = local ? ROBOTWEAX_SRT_ESIGNER : SRT_ECONNREJ;
+            const int reason = failure == Behavior::timeout_return
+                ? ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT
+                : ROBOTWEAX_SRT_REJ_SIGNER_FAILED;
+            REQUIRE_EQ(
+                srt_connect_group(group.handle, &endpoint, 1), SRT_ERROR);
+            REQUIRE_EQ(srt_getlasterror(nullptr), error);
+            REQUIRE_EQ(endpoint.errorcode, error);
+            REQUIRE_EQ(srt_getrejectreason(endpoint.id), reason);
+            REQUIRE_EQ(srt_getrejectreason(group.handle), reason);
+            group.reset();
+            listener.reset();
+            REQUIRE(caller_signer.wait_released(1, seconds {2}));
+            REQUIRE(listener_signer.wait_released(1, seconds {2}));
+        }
+    }
+
+    // A group cannot attribute different remote failure reasons to one member.
+    SoftwareExternalSigner failed(listener_kp, Behavior::fail_return);
+    SoftwareExternalSigner timed_out(listener_kp, Behavior::timeout_return);
+    SocketCloser first {srt_create_socket()};
+    SocketCloser second {srt_create_socket()};
+    SocketCloser group {srt_create_group(SRT_GTYPE_BROADCAST)};
+    configure_with_scalar(group.handle, caller_kp, listener_kp, true);
+    SRT_SOCKGROUPCONFIG endpoints[] {
+        prepare(first, failed), prepare(second, timed_out)};
+    REQUIRE_EQ(srt_connect_group(group.handle, endpoints, 2), SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ECONNSETUP);
+    REQUIRE_EQ(srt_getrejectreason(group.handle), SRT_REJ_UNKNOWN);
+    REQUIRE_EQ(endpoints[0].errorcode, SRT_ECONNREJ);
+    REQUIRE_EQ(endpoints[1].errorcode, SRT_ECONNREJ);
+    REQUIRE_EQ(
+        srt_getrejectreason(endpoints[0].id), ROBOTWEAX_SRT_REJ_SIGNER_FAILED);
+    REQUIRE_EQ(
+        srt_getrejectreason(endpoints[1].id), ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT);
+    first.reset();
+    second.reset();
+    REQUIRE(failed.wait_released(1, seconds {2}));
+    REQUIRE(timed_out.wait_released(1, seconds {2}));
+}
+
+TEST(peer_auth_public_external_signer_cleanup_generation)
+{
+    const auto caller_kp = make_keypair(87);
+    const auto listener_kp = make_keypair(88);
+    using Behavior = SoftwareExternalSigner::Behavior;
+    SoftwareExternalSigner first(caller_kp, Behavior::block_on_gate);
+    SoftwareExternalSigner second(caller_kp, Behavior::block_on_gate);
+    const auto start_blocked_call = [&](SoftwareExternalSigner& signer) {
+        SocketCloser listener {srt_create_socket()};
+        configure_with_scalar(listener.handle, listener_kp, caller_kp, true);
+        const auto address = loopback_address();
+        REQUIRE_EQ(
+            srt_bind(listener.handle,
+                reinterpret_cast<const sockaddr*>(&address), sizeof(address)),
+            0);
+        REQUIRE_EQ(srt_listen(listener.handle, 4), 0);
+        const auto bound = bound_address(listener.handle);
+        SocketCloser caller {srt_create_socket()};
+        configure_with_signer(caller.handle, signer, listener_kp, true);
+        const bool sync = false;
+        REQUIRE_EQ(
+            srt_setsockflag(caller.handle, SRTO_RCVSYN, &sync, sizeof(sync)),
+            0);
+        REQUIRE_EQ(
+            srt_connect(caller.handle,
+                reinterpret_cast<const sockaddr*>(&bound), sizeof(bound)),
+            0);
+        REQUIRE(signer.wait_entered(seconds {2}));
+    };
+
+    std::atomic<bool> done {false};
+    std::thread cleanup;
+    // Leave neither callback blocked if an assertion fails during setup.
+    struct Unblock {
+        SoftwareExternalSigner& first;
+        SoftwareExternalSigner& second;
+        std::thread& worker;
+        ~Unblock()
+        {
+            first.open_gate();
+            second.open_gate();
+            if (worker.joinable())
+                worker.join();
+            (void)srt_cleanup();
+        }
+    } unblock {first, second, cleanup};
+    REQUIRE_EQ(srt_startup(), 0);
+    const auto sentinel = srt_create_socket();
+    REQUIRE(sentinel != SRT_INVALID_SOCK);
+    start_blocked_call(first);
+    cleanup = std::thread([&] {
+        (void)srt_cleanup();
+        done.store(true, std::memory_order_release);
+    });
+    // Wait for registry removal before opening the next generation.
+    const auto wait_for = [](auto predicate) {
+        const auto deadline = Clock::now() + seconds {3};
+        while (!predicate() && Clock::now() < deadline)
+            std::this_thread::sleep_for(milliseconds {2});
+        return predicate();
+    };
+    REQUIRE(wait_for([&] {
+        return srt_getsockstate(sentinel) == SRTS_NONEXIST;
+    }));
+    REQUIRE_EQ(srt_startup(), 0);
+    start_blocked_call(second);
+    REQUIRE(!done.load());
+    first.open_gate();
+    REQUIRE(wait_for([&] {
+        return done.load();
+    }));
+    cleanup.join();
+    REQUIRE_EQ(first.release_count.load(), 1);
+    REQUIRE_EQ(second.release_count.load(), 0);
+    second.open_gate();
+    REQUIRE(second.wait_released(1, seconds {2}));
 }
 
 // B1 failure, timeout, wrong-signature mutants, off-pool concurrency (>4
@@ -955,8 +1117,8 @@ TEST(peer_auth_public_external_signer_failure_timeout_and_wrong_sig_mutants)
                                                std::lock_guard lock(*ctx->mu);
                                                ctx->err->store(err,
                                                    std::memory_order_release);
+                                               ctx->cv->notify_all();
                                            }
-                                           ctx->cv->notify_all();
                                        },
                                        &cb_ctx),
                             0);
@@ -1076,10 +1238,9 @@ TEST(peer_auth_public_external_signer_failure_timeout_and_wrong_sig_mutants)
         std::atomic<bool> stop_accept {false};
         std::vector<SRTSOCKET> accepted_handles;
         std::mutex accept_mu;
-        std::thread acceptor([&] {
+        std::thread acceptor([&, handle = listener.handle] {
             while (!stop_accept.load(std::memory_order_acquire)) {
-                const SRTSOCKET child =
-                    srt_accept(listener.handle, nullptr, nullptr);
+                const SRTSOCKET child = srt_accept(handle, nullptr, nullptr);
                 if (child == SRT_INVALID_SOCK) {
                     break;
                 }

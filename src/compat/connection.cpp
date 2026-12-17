@@ -3832,7 +3832,6 @@ private:
         auto crypto = peer_handshake_->release_crypto(now);
         if (!crypto)
             return fail_connect(*socket_, SRT_ESECFAIL, 0, SRT_REJ_UNSECURE);
-        std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_sock;
         std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_setup;
         {
             std::lock_guard lock(socket_->mutex);
@@ -3845,8 +3844,7 @@ private:
 #endif
             socket_->receiver_key_state = CryptoState::secured;
             // A connected socket never signs or derives from passphrase again.
-            socket_->native_options.forget_peer_authentication_key(
-                &displaced_sock);
+            socket_->consume_peer_authentication_identity();
             socket_->native_options.forget_passphrase();
             setup_.options.forget_peer_authentication_key(&displaced_setup);
             setup_.options.forget_passphrase();
@@ -3855,7 +3853,6 @@ private:
             socket_->peer_connection_initial_sequence =
                 protocol->peer_initial_sequence().value();
         }
-        displaced_sock.reset();
         displaced_setup.reset();
         if (!finish_connect(*socket_, SRTS_CONNECTING, peer_,
                 peer_handshake_->peer_socket_id(),
@@ -3996,19 +3993,15 @@ private:
             peer_handshake_->abort();
         if (peer_mode_ && result != 0) {
             std::shared_ptr<ConnectionRuntime> abandoned_runtime;
-            std::shared_ptr<const PeerAuthenticationExternalSigner>
-                displaced_signer;
             {
                 std::lock_guard lock(socket_->mutex);
                 abandoned_runtime = std::move(socket_->runtime);
                 socket_->crypto.reset();
                 socket_->has_authenticated_peer = false;
                 socket_->authenticated_peer = {};
-                socket_->native_options.forget_peer_authentication_key(
-                    &displaced_signer);
+                socket_->consume_peer_authentication_identity();
                 socket_->native_options.forget_passphrase();
             }
-            displaced_signer.reset();
             if (abandoned_runtime)
                 abandoned_runtime->close();
         }
@@ -7897,29 +7890,17 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         // signs or derives from passphrase again, so drop both secrets now.
         native_options.forget_peer_authentication_key();
         native_options.forget_passphrase();
-        std::shared_ptr<const PeerAuthenticationExternalSigner>
-            displaced_signer;
-        {
-            std::lock_guard lock(accepted->mutex);
-            accepted->native_options.forget_peer_authentication_key(
-                &displaced_signer);
-            accepted->native_options.forget_passphrase();
-        }
-        displaced_signer.reset();
+        std::lock_guard lock(accepted->mutex);
+        accepted->consume_peer_authentication_identity();
+        accepted->native_options.forget_passphrase();
     } else if (policy_rejected) {
         // A policy-rejected child never completes authentication; drop copied
         // listener secrets right away instead of waiting for socket close.
         native_options.forget_peer_authentication_key();
         native_options.forget_passphrase();
-        std::shared_ptr<const PeerAuthenticationExternalSigner>
-            displaced_signer;
-        {
-            std::lock_guard lock(accepted->mutex);
-            accepted->native_options.forget_peer_authentication_key(
-                &displaced_signer);
-            accepted->native_options.forget_passphrase();
-        }
-        displaced_signer.reset();
+        std::lock_guard lock(accepted->mutex);
+        accepted->consume_peer_authentication_identity();
+        accepted->native_options.forget_passphrase();
     }
 #endif
     const bool concurrent_auth_setup =

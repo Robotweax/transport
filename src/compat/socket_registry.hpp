@@ -156,6 +156,18 @@ struct SocketRecord {
     // Caller holds mutex. Publication itself is the token's leaf transition.
     void observe_live_ag1_publication() noexcept;
 #endif
+    // Retain user_data until close, without keeping a signing credential in
+    // options that can be copied into an established runtime.
+    std::shared_ptr<const PeerAuthenticationExternalSigner> retained_signer;
+    void consume_peer_authentication_identity() noexcept
+    {
+        if (native_options.has_peer_authentication_signer()) {
+            native_options.forget_peer_authentication_key(&retained_signer);
+        } else {
+            native_options.forget_peer_authentication_key();
+        }
+    }
+
     // Claimed identifier only; availability is restricted to the callback.
     bool has_authenticated_peer = false;
     std::array<std::byte, 64> authenticated_peer {};

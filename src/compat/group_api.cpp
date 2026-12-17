@@ -272,8 +272,11 @@ static int connect_group_impl(SRTSOCKET group, SRT_SOCKGROUPCONFIG endpoints[],
     // before the group-level wait for a usable path.
     std::unique_lock option_lock(group_record->option_mutex);
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    std::uint64_t signer_attempt = 0;
     {
         std::lock_guard metadata(group_record->mutex);
+        signer_attempt = ++group_record->signer_connect_attempt;
+        group_record->signer_rejection_reason = SRT_REJ_UNKNOWN;
         // A valid private G1 configuration is not connection authorization.
         // Refuse before endpoint processing, socket adoption or member creation.
         if (group_record->ag1_configuration) {
@@ -562,6 +565,48 @@ static int connect_group_impl(SRTSOCKET group, SRT_SOCKGROUPCONFIG endpoints[],
                 || state == SRTS_OPENED || state == SRTS_INIT;
         }
         if (!pending) {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            // Members connect asynchronously even for a blocking group.
+            // Report individual signer errors, and only promote a unanimous
+            // result to the group. Never mix a local and remote failure.
+            int common_error = SRT_SUCCESS;
+            int common_reason = SRT_REJ_UNKNOWN;
+            bool unanimous = true;
+            for (int index = 0; index < endpoint_count; ++index) {
+                auto& endpoint = endpoints[index];
+                const auto member =
+                    SocketRegistry::instance().find(endpoint.id);
+                if (!member) {
+                    unanimous = false;
+                    continue;
+                }
+                std::lock_guard lock(member->mutex);
+                const int reason = member->rejection_reason;
+                const int error = member->connect_error;
+                if ((reason != ROBOTWEAX_SRT_REJ_SIGNER_FAILED
+                        && reason != ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT)
+                    || (error != ROBOTWEAX_SRT_ESIGNER
+                        && error != SRT_ECONNREJ)) {
+                    unanimous = false;
+                    continue;
+                }
+                endpoint.errorcode = error;
+                if (index == 0) {
+                    common_error = error;
+                    common_reason = reason;
+                } else if (common_error != error || common_reason != reason) {
+                    unanimous = false;
+                }
+            }
+            if (unanimous) {
+                std::lock_guard lock(group_record->mutex);
+                if (group_record->signer_connect_attempt == signer_attempt) {
+                    group_record->signer_rejection_reason = common_reason;
+                }
+                set_last_error(static_cast<SRT_ERRNO>(common_error));
+                return SRT_ERROR;
+            }
+#endif
             set_last_error(SRT_ECONNSETUP);
             return SRT_ERROR;
         }
