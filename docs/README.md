@@ -1,7 +1,7 @@
 # Robotweax Transport documentation
 
 This directory contains the public documentation for building, integrating,
-operating, and evaluating Robotweax Transport 0.5.0.
+operating, and evaluating Robotweax Transport 0.5.1.
 It is written for application
 developers and transport integrators using the installed public API.
 
@@ -151,6 +151,7 @@ named as public contracts may change between pre-1.0 releases.
 
 ## Releases and migration
 
+- [Robotweax Transport 0.5.1 release notes](release-notes-0.5.1.md) — MPEG-TS Service Filter, Stage B Phase 2 hardening, PQC manifest signer, and Mbed TLS deprecation.
 - [Robotweax Transport 0.5.0 release notes](release-notes-0.5.0.md) — peer authentication, authenticated groups, ABI line 0.5, and transport fixes.
 - [Robotweax Transport 0.4.0 release notes](release-notes-0.4.0.md) — Haivision 1.5.7 alignment, ABI line 0.4, path MTU and transport fixes.
 - [Robotweax Transport 0.3.7 release notes](release-notes-0.3.7.md) — supported opt-ins, group reliability and encryption interoperability.
@@ -197,7 +198,7 @@ named as public contracts may change between pre-1.0 releases.
 - [Project changelog](../CHANGELOG.md)
 
 Robotweax release numbers, the shared-library ABI, the compatible SRT API
-value, and the wire handshake generation are independent. For 0.5.0, the ABI
+value, and the wire handshake generation are independent. For 0.5.1, the ABI
 line is 0.5, the default public API and `srt_getversion()` value are 1.5.7,
 and supported connection establishment uses HSv5.
 
@@ -219,12 +220,14 @@ See [Optional session authentication](session-authentication.md) for the default
 
 ## Experimental ACP1 prototype
 
-A separate default-off [experimental ACP1 build](experimental-acp1.md) adds
-strict session-authentication version 3 for Caller/Listener, version 4 for
-Rendezvous, version 5 for Broadcast/Backup Caller/Listener group members, or
-version 6 for Group Rendezvous members, with authenticated runtime controls;
-`AES-GCM` (`SRTO_CRYPTOMODE=2`) is mandatory starting in `0.5.0`
-(`0.3.7` and earlier experimental ACP1 builds still permitted `AES-CTR`). It is
-experimental and outside the supported security and Haivision interoperability
-boundary. SESSIONAUTH alone continues to use version 2; ordinary connections
-retain their existing behavior.
+Standard builds include [ACP1](experimental-acp1.md) by default. It remains
+off on new sockets (`SRTO_ROBOTWEAX_ACP1_REQUIRED` defaults to `false`).
+Since `0.4.0`, ACP1 requires `AES-GCM` (`SRTO_CRYPTOMODE=2`). Experimental
+ACP1 builds through `0.3.7` also permitted `AES-CTR`.
+
+ACP1 authenticates runtime controls and uses strict session authentication
+version 3 for Caller/Listener, version 4 for Rendezvous, version 5 for
+Broadcast/Backup Caller/Listener group members, and version 6 for Group
+Rendezvous members. ACP1 remains experimental and outside the supported
+security and Haivision interoperability boundary. SESSIONAUTH alone continues
+to use version 2. Ordinary connections retain their existing behavior.

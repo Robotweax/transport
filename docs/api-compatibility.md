@@ -1,6 +1,6 @@
 # Public SRT API compatibility
 
-Robotweax Transport 0.5.0 provides a compatible public C boundary for the selected
+Robotweax Transport 0.5.1 provides a compatible public C boundary for the selected
 Haivision SRT v1.5.7 API profile. It is an independent implementation, not a
 source fork and not a claim of complete compatibility with every historical or
 future `libsrt` behavior.
@@ -14,7 +14,7 @@ selected function, public type, socket option, constant group, ABI check, and
 its exact implemented or partial scope. When this overview and the manifest
 differ, the manifest is authoritative.
 
-See the [0.5.0 release notes](release-notes-0.5.0.md) for changes and migration.
+See the [0.5.1 release notes](release-notes-0.5.1.md) for changes and migration.
 Applications linked to ABI line 0.4 must rebuild for 0.5, which adds the 11
 `robotweax_srt_group_admission_*_v1` C exports while preserving existing 0.4 C
 exports and layouts; source-tree C++ consumers must rebuild.
@@ -23,9 +23,9 @@ exports and layouts; source-tree C++ consumers must rebuild.
 
 These values are intentionally independent:
 
-| Axis | Robotweax Transport 0.5.0 |
+| Axis | Robotweax Transport 0.5.1 |
 | --- | --- |
-| Project release | `0.5.0` |
+| Project release | `0.5.1` |
 | Shared-library ABI line | `0.5` |
 | Default compatible public API | Haivision SRT `1.5.7` |
 | `srt_getversion()` | `1.5.7` |
@@ -141,8 +141,9 @@ released boundaries:
 | `SRTO_CONGESTION` | Implemented LiveCC/FileCC selection; custom congestion modules are not supported |
 | `SRTO_PACKETFILTER` | Built-in bounded `fec` grammar and documented geometries only |
 
-The unreleased [MPEG-TS Service Filter](packet-filter.md) adds a local
-`pid,` option to `SRTO_PACKETFILTER` outside the 0.5.0 profile above.
+Starting in 0.5.1, the optional [MPEG-TS Service Filter](packet-filter.md) adds
+a local `pid,` option to `SRTO_PACKETFILTER` (and `SRTO_ROBOTWEAX_SERVICE_STATS`
+for local statistics) outside the default Haivision v1.5.7 profile above.
 Only the sender interprets it. The receiver needs no filter negotiation.
 
 The default-off `SRTO_MAXREXMITBW` extension is outside the selected v1.5.7
@@ -406,7 +407,7 @@ the manifest as the contract.
 
 ## Compatibility limits
 
-Robotweax Transport 0.5.0 is not yet a link-compatible replacement for arbitrary
+Robotweax Transport 0.5.1 is not yet a link-compatible replacement for arbitrary
 `libsrt` applications. In particular:
 
 - HSv4 positive connection establishment is not supported in 0.5;
@@ -578,12 +579,14 @@ See [group admission](connection-groups.md) for the complete domain contract.
 
 ## Experimental ACP1 prototype
 
-A separate default-off [experimental ACP1 build](experimental-acp1.md) adds
-strict session-authentication version 3 for Caller/Listener, version 4 for
-Rendezvous, version 5 for Broadcast/Backup Caller/Listener group members, or
-version 6 for Group Rendezvous members, with authenticated runtime controls;
-`AES-GCM` (`SRTO_CRYPTOMODE=2`) is mandatory starting in `0.5.0`
-(`0.3.7` and earlier experimental ACP1 builds still permitted `AES-CTR`). It is
-experimental and outside the supported security and Haivision interoperability
-boundary. SESSIONAUTH alone continues to use version 2; ordinary connections
-retain their existing behavior.
+Standard builds include [ACP1](experimental-acp1.md) by default. It remains
+off on new sockets (`SRTO_ROBOTWEAX_ACP1_REQUIRED` defaults to `false`).
+Since `0.4.0`, ACP1 requires `AES-GCM` (`SRTO_CRYPTOMODE=2`). Experimental
+ACP1 builds through `0.3.7` also permitted `AES-CTR`.
+
+ACP1 authenticates runtime controls and uses strict session authentication
+version 3 for Caller/Listener, version 4 for Rendezvous, version 5 for
+Broadcast/Backup Caller/Listener group members, and version 6 for Group
+Rendezvous members. ACP1 remains experimental and outside the supported
+security and Haivision interoperability boundary. SESSIONAUTH alone continues
+to use version 2. Ordinary connections retain their existing behavior.

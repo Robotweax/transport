@@ -359,7 +359,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                 self.assertTrue(ci_changes.classify([path]).fuzz)
 
     def test_abi_baselines_select_package_validation_only(self) -> None:
-        for version in ("0.3.7", "0.4.0", "0.5.0", "development"):
+        for version in ("0.3.7", "0.4.0", "0.5.0", "0.5.1", "development"):
             with self.subTest(version=version):
                 result = ci_changes.classify(
                     [f"cmake/abi/robotweax-srt-{version}.txt"]
