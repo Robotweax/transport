@@ -74,7 +74,7 @@ For unqualified mobile cross-build experiments, see
 | `ROBOTWEAX_SRT_BUILD_EXAMPLES` | `OFF` | Build public API demonstration applications |
 | `ROBOTWEAX_SRT_WARNINGS_AS_ERRORS` | `ON` | Treat library warnings as errors |
 | `ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT` | `OFF` | Install opt-in `srt.pc` metadata for shared-library consumers such as FFmpeg |
-| `ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH` | `AUTO` | Embed relative shared-library `RUNPATH`/`RPATH` (`$ORIGIN` on ELF, `@loader_path` on macOS): `AUTO` enables it for non-system prefixes and leaves system prefixes (`/usr`, FreeBSD `/usr/local`) and explicit `CMAKE_INSTALL_RPATH` untouched; `ON` forces it; `OFF` disables it |
+| `ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH` | `AUTO` | `AUTO` adds a relative library search path for custom prefixes. `ON` includes system prefixes. `OFF` disables the addition. Explicit `CMAKE_INSTALL_RPATH` values and CMake skip flags take precedence. |
 | `ROBOTWEAX_SRT_WINDOWS_TIMER_PERIOD` | `ON` | Windows only: hold a one millisecond timer period while sockets exist |
 | `ENABLE_AEAD_API_PREVIEW` | `ON` | Build the released Robotweax 0.2 AES-GCM extension API (new sockets use AUTO; set `OFF` for the minimal SRT 1.5.7 profile) |
 | `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1` | `${ENABLE_AEAD_API_PREVIEW}` (`ON`) | Build [ACP1 authenticated runtime controls](experimental-acp1.md) (`SRTO_ROBOTWEAX_ACP1_REQUIRED` defaults to false) |
@@ -151,7 +151,7 @@ for non-system install prefixes:
 - **System and distribution packages:** installing to `/usr` (Debian, Ubuntu,
   Fedora, AlmaLinux, RHEL) or `/usr/local` on FreeBSD, setting
   `-DCMAKE_SKIP_RPATH=ON` / `-DCMAKE_SKIP_INSTALL_RPATH=ON`, or passing an
-  explicit `-DCMAKE_INSTALL_RPATH=...` (such as Homebrew) leaves the library's
+  explicit `-DCMAKE_INSTALL_RPATH=...` (including an empty value) leaves the library's
   RPATH untouched so distribution linters (`lintian`, `check-rpaths`, `stage-qa`)
   remain satisfied. Pass `-DROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH=ON` or `OFF` to
   override `AUTO` explicitly.

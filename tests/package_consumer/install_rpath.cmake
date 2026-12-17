@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: MIT
+cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/InstallRelativeRpath.cmake")
+
+function(check_rpath expected)
+    robotweax_srt_use_relative_rpath(actual)
+    if(NOT actual STREQUAL expected)
+        message(FATAL_ERROR
+            "Expected relative RPATH ${expected}, got ${actual} for "
+            "${CMAKE_SYSTEM_NAME} ${CMAKE_INSTALL_PREFIX} "
+            "(${ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH}, CMAKE_INSTALL_RPATH='${CMAKE_INSTALL_RPATH}')")
+    endif()
+endfunction()
+
+set(UNIX ON)
+set(BUILD_SHARED_LIBS ON)
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_INSTALL_PREFIX /opt/transport)
+set(ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH AUTO)
+check_rpath(ON)
+set(CMAKE_INSTALL_RPATH "")
+check_rpath(OFF)
+set(CMAKE_INSTALL_RPATH "/opt/deps")
+check_rpath(OFF)
+unset(CMAKE_INSTALL_RPATH)
+set(CMAKE_INSTALL_PREFIX /usr/)
+check_rpath(OFF)
+set(CMAKE_SYSTEM_NAME FreeBSD)
+set(CMAKE_INSTALL_PREFIX /usr/local)
+check_rpath(OFF)
+set(ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH ON)
+check_rpath(ON)
+set(CMAKE_SKIP_INSTALL_RPATH ON)
+check_rpath(OFF)
+unset(CMAKE_SKIP_INSTALL_RPATH)
+set(CMAKE_INSTALL_PREFIX /opt/transport)
+set(ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH OFF)
+check_rpath(OFF)

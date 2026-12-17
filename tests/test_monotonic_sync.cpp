@@ -9,6 +9,7 @@
 #include <mutex>
 #include <thread>
 #include <type_traits>
+#include <utility>
 
 using namespace robotweax::srt::compat;
 
@@ -172,4 +173,29 @@ TEST(compat_monotonic_timed_mutex_enforces_steady_deadlines)
 
     releaser.join();
     holder.join();
+}
+
+TEST(compat_monotonic_timed_mutex_last_owner_can_destroy_after_handoff)
+{
+    for (int iteration = 0; iteration < 64; ++iteration) {
+        auto owner = std::make_unique<MonotonicTimedMutex>();
+        auto* mutex = owner.get();
+        mutex->lock();
+        std::atomic<bool> contending {false};
+        std::thread next([&contending, owned = std::move(owner)]() mutable {
+            // Race acquisition against the previous owner's final unlock
+            // without relying on a condition-variable wakeup.
+            contending.store(true, std::memory_order_release);
+            while (!owned->try_lock()) {
+                std::this_thread::yield();
+            }
+            owned->unlock();
+            owned.reset();
+        });
+        while (!contending.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        mutex->unlock();
+        next.join();
+    }
 }

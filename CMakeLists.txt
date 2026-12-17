@@ -634,36 +634,7 @@ if(BUILD_SHARED_LIBS)
         # Windows exports are opt-in through the public API headers'
         # __declspec(dllexport) declarations. The manifest test below proves
         # that the resulting PE export table remains exact.
-        set(ROBOTWEAX_SRT_USE_RELATIVE_RPATH OFF)
-if(BUILD_SHARED_LIBS
-        AND UNIX
-        AND NOT CMAKE_SKIP_RPATH
-        AND NOT CMAKE_SKIP_INSTALL_RPATH
-        AND "${CMAKE_INSTALL_RPATH}" STREQUAL "")
-    if(ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH STREQUAL "ON")
-        set(ROBOTWEAX_SRT_USE_RELATIVE_RPATH ON)
-    elseif(ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH STREQUAL "AUTO")
-        set(_robotweax_install_prefix "${CMAKE_INSTALL_PREFIX}")
-        cmake_path(NORMAL_PATH _robotweax_install_prefix)
-        string(REGEX REPLACE "/+$" "" _robotweax_install_prefix "${_robotweax_install_prefix}")
-        if(NOT _robotweax_install_prefix STREQUAL "/usr"
-                AND NOT (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD"
-                    AND _robotweax_install_prefix STREQUAL "/usr/local"))
-            set(ROBOTWEAX_SRT_USE_RELATIVE_RPATH ON)
-        endif()
-    endif()
-endif()
-if(ROBOTWEAX_SRT_USE_RELATIVE_RPATH)
-    if(APPLE)
         set_target_properties(robotweax_srt PROPERTIES
-            INSTALL_RPATH "@loader_path")
-    else()
-        set_target_properties(robotweax_srt PROPERTIES
-            INSTALL_RPATH "\$ORIGIN")
-    endif()
-endif()
-
-set_target_properties(robotweax_srt PROPERTIES
             WINDOWS_EXPORT_ALL_SYMBOLS OFF)
     elseif(APPLE)
         target_link_options(robotweax_srt PRIVATE
@@ -674,25 +645,8 @@ set_target_properties(robotweax_srt PROPERTIES
     endif()
 endif()
 
-set(ROBOTWEAX_SRT_USE_RELATIVE_RPATH OFF)
-if(BUILD_SHARED_LIBS
-        AND UNIX
-        AND NOT CMAKE_SKIP_RPATH
-        AND NOT CMAKE_SKIP_INSTALL_RPATH
-        AND "${CMAKE_INSTALL_RPATH}" STREQUAL "")
-    if(ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH STREQUAL "ON")
-        set(ROBOTWEAX_SRT_USE_RELATIVE_RPATH ON)
-    elseif(ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH STREQUAL "AUTO")
-        set(_robotweax_install_prefix "${CMAKE_INSTALL_PREFIX}")
-        cmake_path(NORMAL_PATH _robotweax_install_prefix)
-        string(REGEX REPLACE "/+$" "" _robotweax_install_prefix "${_robotweax_install_prefix}")
-        if(NOT _robotweax_install_prefix STREQUAL "/usr"
-                AND NOT (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD"
-                    AND _robotweax_install_prefix STREQUAL "/usr/local"))
-            set(ROBOTWEAX_SRT_USE_RELATIVE_RPATH ON)
-        endif()
-    endif()
-endif()
+include(cmake/InstallRelativeRpath.cmake)
+robotweax_srt_use_relative_rpath(ROBOTWEAX_SRT_USE_RELATIVE_RPATH)
 if(ROBOTWEAX_SRT_USE_RELATIVE_RPATH)
     if(APPLE)
         set_target_properties(robotweax_srt PROPERTIES
@@ -1824,7 +1778,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
     if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
         add_executable(robotweax_srt_mbedtls_provider_failures tests/mbedtls_provider_failures.cpp)
         target_compile_features(robotweax_srt_mbedtls_provider_failures PRIVATE cxx_std_20)
-        target_include_directories(robotweax_srt_mbedtls_provider_failures PRIVATE include)
+        target_include_directories(robotweax_srt_mbedtls_provider_failures PRIVATE include src)
         target_link_libraries(robotweax_srt_mbedtls_provider_failures PRIVATE MbedTLS::mbedcrypto Threads::Threads)
         add_test(NAME robotweax_srt_mbedtls_provider_failures COMMAND robotweax_srt_mbedtls_provider_failures)
     endif()
@@ -3389,6 +3343,11 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
     set_tests_properties(
         robotweax_srt_abi_baseline_tests
         PROPERTIES LABELS "abi;package")
+
+    add_test(NAME robotweax_srt_install_rpath_tests
+        COMMAND ${CMAKE_COMMAND} -P
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/package_consumer/install_rpath.cmake)
+    set_tests_properties(robotweax_srt_install_rpath_tests PROPERTIES LABELS "package")
 
     add_test(
         NAME robotweax_srt_package_consumer_tests

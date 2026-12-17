@@ -379,10 +379,10 @@ public:
 
     void unlock() noexcept
     {
-        {
-            std::lock_guard<std::mutex> guard(mutex_);
-            locked_ = false;
-        }
+        std::lock_guard<std::mutex> guard(mutex_);
+        locked_ = false;
+        // The next owner may destroy the mutex as soon as it releases it.
+        // Finish notifying before that owner can acquire the internal lock.
         unlocked_.notify_one();
     }
 
