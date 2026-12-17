@@ -137,6 +137,7 @@ template <typename Value>
         // Without the build option these report SRT_EINVOP in every state.
         || option == SRTO_ROBOTWEAX_PEERAUTH_POLICY
         || option == SRTO_ROBOTWEAX_PEERAUTH_KEY
+        || option == SRTO_ROBOTWEAX_PEERAUTH_SIGNER
         || option == SRTO_ROBOTWEAX_PEERAUTH_TRUSTED
         || option == SRTO_ROBOTWEAX_PEERAUTH_MAX_SETUP_PER_IP
         || option == SRTO_ROBOTWEAX_PEERAUTH_STALE_MS
@@ -742,8 +743,9 @@ int get_socket_option(
         return unsupported_option();
     case SRTO_ROBOTWEAX_PEERAUTH_PEER:
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-        if (socket.state == SRTS_CONNECTED && socket.runtime
-            && !socket.runtime->terminal() && socket.has_authenticated_peer)
+        if (socket.has_authenticated_peer
+            && (socket.state == SRTS_CONNECTED || socket.state == SRTS_BROKEN
+                || socket.state == SRTS_CLOSING))
             return write_value(value, value_size, socket.authenticated_peer);
 #endif
         return unsupported_option();
@@ -792,6 +794,7 @@ int get_socket_option(
         return unsupported_option();
 #endif
     case SRTO_ROBOTWEAX_PEERAUTH_KEY:
+    case SRTO_ROBOTWEAX_PEERAUTH_SIGNER:
         return unsupported_option();
     case SRTO_ROBOTWEAX_ACP1_REQUIRED:
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
@@ -828,8 +831,13 @@ int get_socket_option(
     }
 }
 
-static int set_socket_option_value(SocketRecord& socket, SRT_SOCKOPT option,
-    const void* value, int value_size) noexcept
+static int set_socket_option_value(
+    SocketRecord& socket, SRT_SOCKOPT option, const void* value, int value_size
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    ,
+    std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced_signer
+#endif
+    ) noexcept
 {
     if ((value == nullptr && value_size != 0)
         || value_size < 0) {
@@ -1956,8 +1964,39 @@ static int set_socket_option_value(SocketRecord& socket, SRT_SOCKOPT option,
         const auto bytes = std::span {static_cast<const std::byte*>(value),
             static_cast<std::size_t>(value_size)};
         const auto error = option == SRTO_ROBOTWEAX_PEERAUTH_KEY
-            ? socket.native_options.set_peer_authentication_key(bytes)
+            ? socket.native_options.set_peer_authentication_key(
+                  bytes, displaced_signer)
             : socket.native_options.set_peer_authentication_trusted(bytes);
+        return error == Error::none       ? 0
+            : error == Error::unsupported ? unsupported_option()
+                                          : invalid_parameter();
+#else
+        return unsupported_option();
+#endif
+    }
+    case SRTO_ROBOTWEAX_PEERAUTH_SIGNER: {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
+            return unsupported_option();
+        if (value == nullptr
+            || value_size
+                != static_cast<int>(sizeof(ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1)))
+            return invalid_parameter();
+        ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1 parsed {};
+        std::memcpy(&parsed, value, sizeof(parsed));
+        if (parsed.abi_version != ROBOTWEAX_SRT_PEERAUTH_SIGNER_VERSION
+            || parsed.struct_size != sizeof(parsed) || parsed.flags != 0U
+            || parsed.reserved0 != 0U || parsed.sign == nullptr)
+            return invalid_parameter();
+        std::shared_ptr<const PeerAuthenticationExternalSigner> signer;
+        const auto created = PeerAuthenticationExternalSigner::create(
+            std::as_bytes(std::span<const std::uint8_t, 64>(parsed.public_key)),
+            parsed.sign, parsed.release, parsed.user_data, signer);
+        if (created != Error::none || signer == nullptr)
+            return created == Error::unsupported ? unsupported_option()
+                                                 : invalid_parameter();
+        const auto error = socket.native_options.set_peer_authentication_signer(
+            std::move(signer), displaced_signer);
         return error == Error::none       ? 0
             : error == Error::unsupported ? unsupported_option()
                                           : invalid_parameter();
@@ -2138,9 +2177,18 @@ static int set_socket_option_value(SocketRecord& socket, SRT_SOCKOPT option,
 int set_socket_option(SocketRecord& socket, SRT_SOCKOPT option,
     const void* value, int value_size) noexcept
 {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    // Destroy any replaced external signer strictly outside option_mutex and
+    // socket.mutex so user release callbacks never run under internal locks.
+    std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_signer;
+#endif
     std::lock_guard option_lock(socket.option_mutex);
-    const int result =
-        set_socket_option_value(socket, option, value, value_size);
+    const int result = set_socket_option_value(socket, option, value, value_size
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        ,
+        &displaced_signer
+#endif
+    );
     if (result != 0) {
         return result;
     }

@@ -59,12 +59,27 @@ public:
         std::span<const std::byte> payload, Time now) noexcept;
     [[nodiscard]] Error prepare_response(std::span<const std::byte> offer,
         std::uint8_t local_key_length, Record& output, Time now) noexcept;
+    [[nodiscard]] bool using_external_signer() const noexcept
+    {
+        return exchange_.using_external_signer();
+    }
     [[nodiscard]] Error seal_response(
         std::span<std::byte> payload, Time now) noexcept;
+    [[nodiscard]] Error begin_external_response(std::span<std::byte> payload,
+        std::span<std::byte, 160> message_out, std::size_t& message_size_out,
+        Time now) noexcept;
+    [[nodiscard]] Error finish_external_response(std::span<std::byte> payload,
+        std::span<const std::byte, 64> signature, Time now) noexcept;
     [[nodiscard]] Error prepare_confirmation(
         std::span<const std::byte> response, Record& output, Time now) noexcept;
     [[nodiscard]] Error seal_confirmation(
         std::span<std::byte> payload, Time now) noexcept;
+    [[nodiscard]] Error begin_external_confirmation(
+        std::span<std::byte> payload, std::span<std::byte, 160> message_out,
+        std::size_t& message_size_out, Time now) noexcept;
+    [[nodiscard]] Error finish_external_confirmation(
+        std::span<std::byte> payload, std::span<const std::byte, 64> signature,
+        Time now) noexcept;
     [[nodiscard]] Error accept_confirmation(
         std::span<const std::byte> payload, Time now) noexcept;
 

@@ -35,6 +35,9 @@ const char* error_text(int code) noexcept
         return "Connection setup failure: aborted for security reasons";
     case SRT_ESCLOSED:
         return "Connection setup failure: socket closed during operation";
+    case ROBOTWEAX_SRT_ESIGNER:
+        return "Connection setup failure: external peer-authentication signer "
+               "failed";
     case SRT_ECONNFAIL: return "";
     case SRT_ECONNLOST: return "Connection was broken";
     case SRT_ENOCONN: return "Connection does not exist";

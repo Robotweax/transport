@@ -580,6 +580,9 @@ void ListenerConnectionSetupActor::close() noexcept
             return;
         }
         close_requested_ = true;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        cancel_external_sign_locked();
+#endif
         if (!started_) {
             if (active_thread_ == std::thread::id {}) {
                 active_thread_ = std::this_thread::get_id();
@@ -605,6 +608,9 @@ void ListenerConnectionSetupActor::stop() noexcept
 {
     std::unique_lock lock(mutex_);
     close_requested_ = true;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    cancel_external_sign_locked();
+#endif
     if (terminal_ && active_thread_ == std::thread::id {}) {
         return;
     }
@@ -848,17 +854,42 @@ void ListenerConnectionSetupActor::run() noexcept
         bool close_requested = false;
         bool blocked = false;
         bool initialize_actor = false;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        std::optional<ExternalSignOutcome> sign_outcome;
+#endif
         {
             std::lock_guard lock(mutex_);
             pending_ = false;
             close_requested = close_requested_;
             blocked = result_pending_;
             initialize_actor = !initialized_;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            if (!close_requested && !blocked && !initialize_actor
+                && completed_sign_.has_value()) {
+                sign_outcome = std::move(completed_sign_);
+                completed_sign_.reset();
+                completed_sign_task_.reset();
+                active_sign_.reset();
+                peer_signing_in_flight_.store(false, std::memory_order_release);
+            }
+#endif
         }
         if (close_requested) {
             finish_closed();
         } else if (!blocked && initialize_actor) {
             initialize();
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        } else if (sign_outcome.has_value()) {
+            const auto failure = sign_outcome->status == ExternalSignStatus::ok
+                ? PeerAuthenticationHandshake::SignerFailure::none
+                : sign_outcome->status == ExternalSignStatus::timeout
+                ? PeerAuthenticationHandshake::SignerFailure::timeout
+                : PeerAuthenticationHandshake::SignerFailure::failed;
+            handle_peer_result(
+                peer_authentication_->complete_external_sign(failure,
+                    sign_outcome->signature, std::chrono::steady_clock::now()),
+                false);
+#endif
         } else if (!blocked) {
             drain_source();
         }
@@ -961,6 +992,20 @@ void ListenerConnectionSetupActor::process_source_event(
         return;
     case ListenerConnectionSetupSourceEventKind::overall_timeout:
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        if (peer_authentication_
+            && peer_authentication_->awaiting_external_sign()) {
+            {
+                std::lock_guard lock(mutex_);
+                cancel_external_sign_locked();
+            }
+            const std::array<std::byte, 64> empty_sig {};
+            handle_peer_result(
+                peer_authentication_->complete_external_sign(
+                    PeerAuthenticationHandshake::SignerFailure::timeout,
+                    empty_sig, std::chrono::steady_clock::now()),
+                false);
+            return;
+        }
         if (peer_authentication_)
             peer_authentication_->abort();
 #endif
@@ -1106,10 +1151,111 @@ void ListenerConnectionSetupActor::process_inbox() noexcept
 }
 
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+void ListenerConnectionSetupActor::external_sign_ready(
+    const std::shared_ptr<void>& context,
+    const std::shared_ptr<ExternalSignTask>& task,
+    const ExternalSignOutcome& outcome) noexcept
+{
+    if (context == nullptr) {
+        return;
+    }
+    static_cast<ListenerConnectionSetupActor*>(context.get())
+        ->on_external_sign_complete(task, outcome);
+}
+
+void ListenerConnectionSetupActor::on_external_sign_complete(
+    const std::shared_ptr<ExternalSignTask>& task,
+    const ExternalSignOutcome& outcome) noexcept
+{
+    {
+        std::lock_guard lock(mutex_);
+        if (terminal_ || close_requested_ || task == nullptr
+            || task->cancelled.load(std::memory_order_acquire)
+            || (active_sign_ != nullptr && active_sign_ != task)) {
+            return;
+        }
+        completed_sign_task_ = task;
+        completed_sign_ = outcome;
+    }
+    (void)request_run();
+}
+
+void ListenerConnectionSetupActor::cancel_external_sign_locked() noexcept
+{
+    if (active_sign_ != nullptr) {
+        active_sign_->cancel();
+        active_sign_.reset();
+    }
+    if (completed_sign_task_ != nullptr) {
+        completed_sign_task_->cancel();
+        completed_sign_task_.reset();
+    }
+    completed_sign_.reset();
+    peer_signing_in_flight_.store(false, std::memory_order_release);
+}
+
 void ListenerConnectionSetupActor::handle_peer_result(
     PeerAuthenticationHandshake::Result result, bool acknowledge_inbox,
     const ControlHeader* control, std::size_t inbound_wire_bytes) noexcept
 {
+    if (result.pending_sign && !result.failed) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= peer_deadline_) {
+            const std::array<std::byte, 64> empty_sig {};
+            handle_peer_result(
+                peer_authentication_->complete_external_sign(
+                    PeerAuthenticationHandshake::SignerFailure::timeout,
+                    empty_sig, now),
+                acknowledge_inbox, control, inbound_wire_bytes);
+            return;
+        }
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                peer_deadline_ - now)
+                .count();
+        const auto timeout_ms = static_cast<std::uint32_t>(
+            std::clamp<std::int64_t>(remaining > 0 ? remaining : 1, 1,
+                static_cast<std::int64_t>(
+                    std::numeric_limits<std::uint32_t>::max())));
+        auto signer = peer_authentication_->external_signer();
+        peer_signing_in_flight_.store(true, std::memory_order_release);
+        auto task = submit_external_peer_auth_sign(std::move(signer),
+            std::span {result.sign_message}.first(result.sign_message_size),
+            timeout_ms, &ListenerConnectionSetupActor::external_sign_ready,
+            shared_from_this());
+        if (task == nullptr) {
+            peer_signing_in_flight_.store(false, std::memory_order_release);
+            const std::array<std::byte, 64> empty_sig {};
+            handle_peer_result(
+                peer_authentication_->complete_external_sign(
+                    PeerAuthenticationHandshake::SignerFailure::failed,
+                    empty_sig, std::chrono::steady_clock::now()),
+                acknowledge_inbox, control, inbound_wire_bytes);
+            return;
+        }
+        {
+            std::lock_guard lock(mutex_);
+            if (terminal_ || close_requested_) {
+                task->cancel();
+                peer_signing_in_flight_.store(false, std::memory_order_release);
+                return;
+            }
+            if (completed_sign_task_ != task) {
+                active_sign_ = std::move(task);
+            }
+        }
+        if (acknowledge_inbox) {
+            std::shared_ptr<ListenerConnectionSetupEventSource> source;
+            {
+                std::lock_guard lock(mutex_);
+                source = source_;
+            }
+            if (source) {
+                source->acknowledge_inbox();
+            }
+        }
+        return;
+    }
     ListenerConnectionSetupActorResult output;
     output.kind = ListenerConnectionSetupActorResultKind::setup;
     output.failure = ListenerConnectionSetupDispatchStatus::completed;
@@ -1147,8 +1293,14 @@ void ListenerConnectionSetupActor::handle_peer_result(
     }
     if (result.failed) {
         output.setup.outcome = ListenerConnectionSetupOutcome::rejected;
-        output.setup.rejection_reason =
-            result.bad_secret ? SRT_REJ_BADSECRET : SRT_REJ_UNSECURE;
+        output.setup.rejection_reason = result.signer_failure
+                == PeerAuthenticationHandshake::SignerFailure::timeout
+            ? ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT
+            : result.signer_failure
+                == PeerAuthenticationHandshake::SignerFailure::failed
+            ? ROBOTWEAX_SRT_REJ_SIGNER_FAILED
+            : result.bad_secret ? SRT_REJ_BADSECRET
+                                : SRT_REJ_UNSECURE;
         (void)steps_.dispatch(
             {.kind = ListenerConnectionSetupEventKind::start});
         output.setup.hsv5_actions =
@@ -1377,6 +1529,9 @@ void ListenerConnectionSetupActor::finish(
             return;
         }
         terminal_ = true;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        cancel_external_sign_locked();
+#endif
         failure_ =
             terminal.kind == ListenerConnectionSetupActorResultKind::failure
             ? terminal.failure

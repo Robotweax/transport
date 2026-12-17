@@ -571,6 +571,42 @@ replaces the ordinary label with its AG1 counterpart:
 Wire signing contexts and `RWSRT-*` protocol labels retain the historical
 `Robotweax SRT` naming for wire compatibility with released `0.4.0` binaries.
 
+### Signing-context registry and long-term key usage
+
+The long-term P-256 identity key (`SRTO_ROBOTWEAX_PEERAUTH_KEY` or
+`SRTO_ROBOTWEAX_PEERAUTH_SIGNER`) is used **exclusively for ECDSA
+P-256/SHA-256 signing** (and deriving its 32-byte `SHA-256(public_key)` key
+identifier). It is **never** used for ECDH or key agreement: ECDH is performed
+solely with freshly generated per-attempt ephemeral P-256 keys (`ephemeral_`),
+which are erased immediately after computing the shared secret `Z`. No ECDH
+callback is therefore required for hardware-backed identity keys.
+
+Every message that Robotweax Transport signs with the long-term P-256 identity
+key uses the RFC 8446 section 4.4.3 framing:
+
+```text
+64 bytes of 0x20 || context_ascii || 0x00 || 32-byte SHA-256 transcript hash
+```
+
+The complete registry of signing contexts signed with the long-term P-256 key
+is:
+
+| Context string (exact ASCII) | Context length | Total signed bytes | Profile and flight |
+| --- | --- | --- | --- |
+| `Robotweax SRT peer authentication 1, listener` | 45 | 142 | Ordinary unicast (`0x00`, `0x01`, `0x03`) and public `GROUP_BOUND` Broadcast/Backup (`0x05`, `0x07`), listener M2 |
+| `Robotweax SRT peer authentication 1, caller` | 43 | 140 | Ordinary unicast (`0x00`, `0x01`, `0x03`) and public `GROUP_BOUND` Broadcast/Backup (`0x05`, `0x07`), caller M3 |
+| `Robotweax SRT AG1 peer authentication 1, listener` | 49 | 146 | Private experimental AG1 profile only, listener M2 |
+| `Robotweax SRT AG1 peer authentication 1, caller` | 47 | 144 | Private experimental AG1 profile only, caller M3 |
+
+**Non-collision guarantee:** every Robotweax Transport long-term-key signing
+context begins with `"Robotweax SRT "` after the 64-byte `0x20` prefix.
+Robotweax Transport commits that **no current or future signing context or
+signed message prefix will ever start with or collide with
+`"Robotweax platform"` or `"rwx."`** (neither at byte 0 nor after the 64-byte
+`0x20` prefix). Applications that share the same hardware P-256 key for
+platform proofs or control-plane requests under `"Robotweax platform"` or
+`"rwx."` labels are guaranteed domain separation from Transport signatures.
+
 **Canonical signatures.** For every ECDSA signature `(r, s)`, `(r, n - s)`
 verifies as well, where `n` is the P-256 group order. The wire carries only the
 form with `s <= floor(n / 2)`: `low-S` replaces a larger `s` with `n - s` after
@@ -666,6 +702,9 @@ predefined reasons, or `reason` directly for application codes `>= 2000`):
 | Proof timeout (caller does not deliver M3 within listener proof wait) | `SRT_ESECFAIL` (`1004`) if `1011` arrives, else `SRT_ENOSERVER` (`1001`) at `SRTO_CONNTIMEO` | `SRT_REJ_UNSECURE` (`11`) or `SRT_REJ_TIMEOUT` (`16`) | `1011` (`SRT_REJ_UNSECURE` = `11`, subject to `3x` pre-proof byte budget) | Transient loss/latency or caller aborted before M3 |
 | Forged M3 / invalid caller signature (after 4 failed M3 attempts) | `SRT_ESECFAIL` | `SRT_REJ_UNSECURE` (`11`) | `1011` (`SRT_REJ_UNSECURE` = `11`) | Invalid caller proof signature |
 | Listener accept queue full (peer-auth after verified M3, or non-peer-auth CONCLUSION) | `SRT_ECONNREJ` | `SRT_REJ_BACKLOG` (`5`) | `1005` (`SRT_REJ_BACKLOG` = `5`, bounded by outbound rejection budget) | **Retry with backoff using the same credentials**; never means authentication failed |
+| Local external signer failure or invalid/non-verifying signature | `ROBOTWEAX_SRT_ESIGNER` (`1064`) | `ROBOTWEAX_SRT_REJ_SIGNER_FAILED` (`64`) | `1011` (`SRT_REJ_UNSECURE` = `11`, listener proof wait expires when caller never sends M3) | Local hardware/KMS signer failed or produced an invalid signature; never falls back |
+| Local external signer timeout (callback returned `ROBOTWEAX_SRT_SIGNER_TIMEOUT` or exceeded handshake timeout) | `ROBOTWEAX_SRT_ESIGNER` (`1064`) | `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT` (`65`) | `1011` (`SRT_REJ_UNSECURE` = `11`, listener proof wait expires when caller never sends M3) | Local signer timed out (for example hardware prompt expired); never falls back |
+| Remote listener external signer failure or timeout | `SRT_ECONNREJ` (`1002`) | `ROBOTWEAX_SRT_REJ_SIGNER_FAILED` (`64`) or `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT` (`65`) | `1064` (`SIGNER_FAILED` = `64`) or `1065` (`SIGNER_TIMEOUT` = `65`) | Listener's external signer failed or timed out before emitting M2; never falls back |
 | Application `srt_listen_callback` refusal | `SRT_ECONNREJ` | `SRT_REJ_PEER` (`2`) or application code (`>= 2000`) | `1002` (`2`) or application code (`>= 2000`) | Application-level refusal |
 
 A valid caller signature with a wrong tag therefore needs the caller's
@@ -1048,16 +1087,19 @@ without the [build option](#build-option), whatever the socket's state:
 | Option | Contract |
 | --- | --- |
 | `SRTO_ROBOTWEAX_PEERAUTH_POLICY` (`0x0100001d`) | PRE `int32_t`, default OFF: OFF or REQUIRED; inherited by accepted sockets; a listen callback may override it on the provisional child |
-| `SRTO_ROBOTWEAX_PEERAUTH_KEY` (`0x0100001e`) | PRE, write-only: the local identity private key, a 32-byte big-endian P-256 scalar; erased on close |
+| `SRTO_ROBOTWEAX_PEERAUTH_KEY` (`0x0100001e`) | PRE, write-only: the local identity private key, a 32-byte big-endian P-256 scalar; setting replaces any previously configured `SRTO_ROBOTWEAX_PEERAUTH_SIGNER`; erased on close |
+| `SRTO_ROBOTWEAX_PEERAUTH_SIGNER` (`0x0100002e`) | PRE, write-only: `ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1` external ECDSA P-256/SHA-256 signer callback plus 64-byte raw `X \|\| Y` public key; no private scalar is required, copied, or stored; setting replaces any prior `SRTO_ROBOTWEAX_PEERAUTH_KEY`; supported on callers, listeners, group handles, and provisional children in `srt_listen_callback` |
 | `SRTO_ROBOTWEAX_PEERAUTH_TRUSTED` (`0x0100001f`) | PRE: one to sixteen pinned peer public keys, 64 bytes each, concatenated; setting replaces the set; a listen callback may replace it on the provisional child; on a listener provisional child in `PASSWORDLESS` or `COMPAT_NO_ACP1`, must contain strictly `1` key (`pin_count == 1`), while callers keep `1..16` pins in all modes |
 | `SRTO_ROBOTWEAX_PEERAUTH_OFFERED` (`0x01000020`) | Read-only in a listen callback: the 32-byte key identifier the caller claims, not yet authenticated |
-| `SRTO_ROBOTWEAX_PEERAUTH_PEER` (`0x01000021`) | Read-only on a connected socket or listener group mirror: the 64-byte public key the peer authenticated with. On a caller group handle, query per member socket (group-level query returns the key only when connected members unanimously share one key, or `SRT_EINVOP` while distinct pinned keys coexist during hitless relay key rollover) |
+| `SRTO_ROBOTWEAX_PEERAUTH_PEER` (`0x01000021`) | Read-only on a connected/accepted socket or listener group mirror: the 64-byte public key the peer authenticated with; remains readable for the socket's life (`SRTS_CONNECTED`, `SRTS_BROKEN`, `SRTS_CLOSING`) until `SRTS_CLOSED` (`SRT_EINVSOCK`). On a caller group handle, query per member socket (group-level query returns the key only when connected members unanimously share one key, or `SRT_EINVOP` while distinct pinned keys coexist during hitless relay key rollover) |
 | `SRTO_ROBOTWEAX_PEERAUTH_MAX_SETUP_PER_IP` (`0x01000023`) | PRE `int32_t` (`1..64`, default `2`): per-source concurrent pending peer-authentication setup cap |
-| `SRTO_ROBOTWEAX_PEERAUTH_MODE` (`0x01000026`) | PRE `int32_t`: fixed default `ROBOTWEAX_SRT_PEERAUTH_MODE_HYBRID_PSK` (`0`) or explicit `ROBOTWEAX_SRT_PEERAUTH_MODE_PASSWORDLESS` (`1`); validated atomically at connect/listen/end-of-callback in either setting order; `PASSWORDLESS` requires an empty passphrase, `COMPAT_NO_ACP1 == false`, and `pin_count == 1` on listener provisional children |
+| `SRTO_ROBOTWEAX_PEERAUTH_MODE` (`0x01000026`) | PRE `int32_t`: fixed default `ROBOTWEAX_SRT_PEERAUTH_MODE_HYBRID_PSK` (`0`) or explicit `ROBOTWEAX_SRT_PEERAUTH_MODE_PASSWORDLESS` (`1`); validated atomically at connect/listen/end-of-callback in either setting order; `PASSWORDLESS` requires an empty passphrase, `COMPAT_NO_ACP1 == false`, and `pin_count == 1` on listener provisional children; stays readable on accepted sockets and listener group mirrors for the socket's life until `SRTS_CLOSED` |
 | `SRTO_ROBOTWEAX_PEERAUTH_OFFERED_FLAGS` (`0x01000027`) | Read-only `uint32_t` in a listen callback: the caller's unauthenticated `0x7f16` `Flags` claim |
 | `SRTO_ROBOTWEAX_PEERAUTH_COMPAT_NO_ACP1` (`0x01000028`) | PRE boolean (default `false`): opt-out to `0.4.0` wire compatibility (`Flags = 0x00`) in `HYBRID_PSK` mode only; rejected at `srt_listen()` and never inherited by provisional children (settable only on provisional children with `pin_count == 1`, or on callers before `srt_connect()`) |
 | `SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT` (`0x01000029`) | PRE `int32_t`, 1,000–30,000 ms (default 30,000). Caller deadline for a valid authenticated Full ACK after initial group key exchange. |
 | `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS` (`0x0100002a`) | Read-only `ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1` on `SRT_GTYPE_BACKUP` group handles (`SRT_EINVOP` elsewhere): reports `zero_loss_failover_covered`, `last_discard_reason` (`NONE`, `RING_EVICTION`, `SOLE_SURVIVOR_AHEAD`, `STORAGE_FAILURE`), `replay_confirmed_position`, `replay_abandoned_position`, and discarded packet/range counters. |
+| `SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS` (`0x0100002c`) | Read-only cumulative `ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1` on listener sockets (`SRT_EINVOP` on writes and group handles); no clear-on-read. Available with and without peer authentication. |
+| `SRTO_ROBOTWEAX_PEERAUTH_STALE_MS` (`0x0100002d`) | PRE `int32_t`, `0` (automatic, equal to the listener's effective proof wait) or `1000..60000` ms (`>=` effective proof wait at `srt_listen()`). Minimum stale age before an unverified peer-auth setup becomes eligible for eviction. |
 
 REQUIRED without a private key, with an empty pinned set or without AES-GCM
 fails connect or listen with `SRT_ESECFAIL`. A malformed key or a public key that is not on the
@@ -1091,6 +1133,93 @@ A key is rotated by pinning the old and new keys together for a transition
 period. A key is revoked by removing it from the set, which does not close
 existing connections. Private keys must come from a cryptographic random
 generator and be stored like any other long-term secret.
+
+### External signer for hardware-backed P-256 keys
+
+Deployments whose long-term P-256 key lives in hardware or an OS keystore
+(Secure Enclave, StrongBox/Android Keystore, Windows CNG, PKCS#11, or HSM) can
+register an external signer via `SRTO_ROBOTWEAX_PEERAUTH_SIGNER` (`0x0100002e`)
+instead of `SRTO_ROBOTWEAX_PEERAUTH_KEY`:
+
+```c
+ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1 signer = {0};
+signer.abi_version = ROBOTWEAX_SRT_PEERAUTH_SIGNER_VERSION;
+signer.struct_size = sizeof(signer);
+signer.flags = 0;
+memcpy(signer.public_key, own_public_key_64, 64);
+signer.sign = my_hardware_sign_callback;
+signer.release = my_optional_release_callback; /* may be NULL */
+signer.user_data = my_context;
+srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_SIGNER, &signer, sizeof(signer));
+```
+
+Contract guarantees:
+
+- **No private scalar in Transport memory:** Transport validates `public_key`
+  on P-256 and computes its 32-byte `SHA-256(public_key)` identifier during
+  `srt_setsockflag`. No scalar is required, copied, or stored. Setting
+  `SRTO_ROBOTWEAX_PEERAUTH_SIGNER` erases any prior scalar set by
+  `SRTO_ROBOTWEAX_PEERAUTH_KEY`, and setting `SRTO_ROBOTWEAX_PEERAUTH_KEY`
+  releases any prior external signer.
+- **Exact wire parity:** Transport passes the exact RFC 8446 section 4.4.3
+  message bytes (142 bytes for listener M2, 140 bytes for caller M3; see
+  [Signing-context registry and long-term key usage](#signing-context-registry-and-long-term-key-usage))
+  to `sign`, canonicalizes the returned 64-byte raw big-endian `r || s`
+  signature to low-S, and self-verifies it against `public_key` before
+  transmitting. Connections using an external signer interoperate transparently
+  both ways with scalar-key peers and released `0.5.1` peers.
+- **Blocking callbacks off internal locks and off the protocol worker pool:**
+  `sign` is invoked on a dedicated bounded signer thread (at most 64 concurrent
+  signer calls process-wide) outside all internal locks and off the 4-worker
+  `RuntimeWorkExecutor`, so slow hardware prompts cannot starve other
+  connections or handshakes. `timeout_ms` carries the remaining handshake
+  budget. If the handshake deadline expires or the socket is closed while
+  `sign` is blocked, Transport aborts immediately without waiting on the
+  callback; if provided, `release(user_data)` is called once outside internal
+  locks only after the socket, any derived handshakes, and every in-flight
+  `sign` call have finished (and is never called if `srt_setsockflag` fails).
+- **Fail-closed error and reject codes:** A non-zero callback return, an
+  invalid or non-verifying signature, or a signer timeout never falls back to
+  compat mode, unauthenticated SRT, or passphrase-only mode. On the signing
+  caller, `srt_getlasterror()` returns `ROBOTWEAX_SRT_ESIGNER` (`1064`) and
+  `srt_getrejectreason()` returns `ROBOTWEAX_SRT_REJ_SIGNER_FAILED` (`64`) or
+  `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT` (`65`). On a listener whose external
+  signer fails or times out, the listener emits wire rejection `1064` or `1065`
+  (logged as `SIGNER_FAILED` / `SIGNER_TIMEOUT`), which the caller sees as
+  `SRT_ECONNREJ` with `ROBOTWEAX_SRT_REJ_SIGNER_FAILED` (`64`) or
+  `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT` (`65`).
+- **Role coverage:** Supported on callers, listeners, group handles, and
+  provisional accepted children configured inside `srt_listen_callback()`. On a
+  listener, `sign` is invoked only after `SRTO_ROBOTWEAX_PEERAUTH_TRUSTED`
+  accepts the caller's claimed key identifier, so untrusted floods cannot
+  trigger hardware signing.
+
+### Accepted socket reporting and listener own-key cardinality
+
+- **Peer key and mode lifetime:** After every successful peer-authenticated
+  `srt_accept()`, the accepted socket has `SRTO_ROBOTWEAX_PEERAUTH_PEER`
+  (`0x01000021`, 64-byte raw `X || Y` public key) and
+  `SRTO_ROBOTWEAX_PEERAUTH_MODE` (`0x01000026`, `HYBRID_PSK` = `0` or
+  `PASSWORDLESS` = `1`) set to the authenticated peer key and negotiated mode
+  (including overrides applied on the provisional child in
+  `srt_listen_callback()`). Both options remain readable for the entire life of
+  the socket — across `SRTS_CONNECTED`, `SRTS_BROKEN` (after peer disconnect or
+  idle timeout), and `SRTS_CLOSING` (asynchronous linger) — until the socket
+  reaches `SRTS_CLOSED`, where `srt_getsockflag()` returns `SRT_EINVSOCK`. On
+  accepted listener group mirrors (`GROUP_BOUND`), `SRTO_ROBOTWEAX_PEERAUTH_PEER`,
+  `SRTO_ROBOTWEAX_PEERAUTH_MODE`, and `SRTO_ROBOTWEAX_PEERAUTH_POLICY` likewise
+  reflect the negotiated child's authenticated peer key, mode, and policy until
+  the group handle is closed.
+- **Single own key per listener socket:** A listener socket holds at most
+  **one** own identity key at a time (either one scalar set by
+  `SRTO_ROBOTWEAX_PEERAUTH_KEY` or one external signer set by
+  `SRTO_ROBOTWEAX_PEERAUTH_SIGNER`; setting either replaces the previous key
+  and is immutable once listening). When an application needs a single listener
+  to serve multiple own identities (for example during listener key rotation or
+  per-tenant identity selection), it selects the own key or external signer on
+  the provisional child socket inside `srt_listen_callback()`, so every
+  accepted connection is always authenticated with either the single key set on
+  the listener socket or the specific key the callback configured on that child.
 
 ## Alternatives considered
 

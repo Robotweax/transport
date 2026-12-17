@@ -6,6 +6,7 @@
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "compat/group_prepared_admission.hpp"
 #include "compat/handshake_flight_assembler.hpp"
+#include "compat/peer_authentication_signer.hpp"
 #include "compat/peer_credentials.hpp"
 #include "peer_authentication.hpp"
 #endif
@@ -251,6 +252,9 @@ struct ListenerGroupAdmission {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     bool peer_auth_group_bound = false;
     std::array<std::byte, 32> peer_auth_key_id {};
+    bool peer_auth_policy_set = false;
+    bool peer_auth_required = false;
+    PeerAuthenticationMode peer_auth_mode = PeerAuthenticationMode::hybrid_psk;
     bool deferred = false;
     bool group_bound_committed = false;
 #endif
@@ -332,6 +336,9 @@ struct ListenerGroupAdmission {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                            .peer_auth_group_bound = peer_auth_group_bound,
                            .peer_auth_key_id = peer_auth_key_id,
+                           .peer_auth_policy_set = peer_auth_policy_set,
+                           .peer_auth_required = peer_auth_required,
+                           .peer_auth_mode = peer_auth_mode,
 #endif
                        })) {
             return false;
@@ -3080,6 +3087,9 @@ public:
                 return;
             }
             close_requested_ = true;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            cancel_external_sign_locked();
+#endif
         }
         request_run();
     }
@@ -3214,10 +3224,22 @@ private:
         }
         for (;;) {
             bool close_requested = false;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            std::optional<ExternalSignOutcome> sign_outcome;
+#endif
             {
                 std::lock_guard lock(state_mutex_);
                 pending_ = false;
                 close_requested = close_requested_;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+                if (!close_requested && initialized_
+                    && completed_sign_.has_value()) {
+                    sign_outcome = std::move(completed_sign_);
+                    completed_sign_.reset();
+                    completed_sign_task_.reset();
+                    active_sign_.reset();
+                }
+#endif
             }
             if (close_requested) {
                 if (establishment_.has_value()) {
@@ -3226,6 +3248,18 @@ private:
                 finish(fail_connect(*socket_, SRT_ESCLOSED, 0));
             } else if (!initialized_) {
                 initialize();
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            } else if (sign_outcome.has_value()) {
+                const auto failure =
+                    sign_outcome->status == ExternalSignStatus::ok
+                    ? PeerAuthenticationHandshake::SignerFailure::none
+                    : sign_outcome->status == ExternalSignStatus::timeout
+                    ? PeerAuthenticationHandshake::SignerFailure::timeout
+                    : PeerAuthenticationHandshake::SignerFailure::failed;
+                (void)handle_peer_result(
+                    peer_handshake_->complete_external_sign(
+                        failure, sign_outcome->signature, Clock::now()));
+#endif
             } else {
                 drain_events();
             }
@@ -3390,6 +3424,18 @@ private:
                 finish(fail_connect(*socket_, SRT_ESCLOSED));
                 return false;
             case CallerHandshakeSourceEventKind::overall_timeout:
+                if (peer_handshake_
+                    && peer_handshake_->awaiting_external_sign()) {
+                    {
+                        std::lock_guard lock(state_mutex_);
+                        cancel_external_sign_locked();
+                    }
+                    const std::array<std::byte, 64> empty_sig {};
+                    return handle_peer_result(
+                        peer_handshake_->complete_external_sign(
+                            PeerAuthenticationHandshake::SignerFailure::timeout,
+                            empty_sig, Clock::now()));
+                }
                 finish(fail_connect(*socket_, SRT_ENOSERVER));
                 return false;
             case CallerHandshakeSourceEventKind::retry_timer:
@@ -3505,19 +3551,22 @@ private:
             const auto arrival_microseconds = microseconds_since(origin_);
             const auto result = peer_handshake_->receive(bytes, Clock::now());
             // Capture transport metadata only from the authenticated response
-            // that caused us to emit our confirmation.
-            if (result.size != 0) {
+            // that caused us to emit our confirmation (or begin external
+            // signing of our confirmation after M2 verification succeeded).
+            bool capture_peer_response = result.pending_sign;
+            if (!capture_peer_response && result.size != 0) {
                 const auto sent =
                     decode_handshake_datagram(result.outgoing[0].view());
-                if (sent
+                capture_peer_response = sent
                     && sent.message.packet.request
-                        == HandshakeRequest::agreement) {
-                    const auto response = decode_handshake_datagram(bytes);
-                    if (response) {
-                        peer_response_ = response.message;
-                        peer_timestamp_ = response.control.timestamp;
-                        peer_arrival_microseconds_ = arrival_microseconds;
-                    }
+                        == HandshakeRequest::agreement;
+            }
+            if (capture_peer_response) {
+                const auto response = decode_handshake_datagram(bytes);
+                if (response) {
+                    peer_response_ = response.message;
+                    peer_timestamp_ = response.control.timestamp;
+                    peer_arrival_microseconds_ = arrival_microseconds;
                 }
             }
             return handle_peer_result(result);
@@ -3583,13 +3632,105 @@ private:
     }
 
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    static void external_sign_ready(const std::shared_ptr<void>& context,
+        const std::shared_ptr<ExternalSignTask>& task,
+        const ExternalSignOutcome& outcome) noexcept
+    {
+        if (context == nullptr) {
+            return;
+        }
+        static_cast<AsyncCallerHandshakeActor*>(context.get())
+            ->on_external_sign_complete(task, outcome);
+    }
+
+    void on_external_sign_complete(
+        const std::shared_ptr<ExternalSignTask>& task,
+        const ExternalSignOutcome& outcome) noexcept
+    {
+        {
+            std::lock_guard lock(state_mutex_);
+            if (completed_ || finishing_ || close_requested_ || task == nullptr
+                || task->cancelled.load(std::memory_order_acquire)
+                || (active_sign_ != nullptr && active_sign_ != task)) {
+                return;
+            }
+            completed_sign_task_ = task;
+            completed_sign_ = outcome;
+        }
+        request_run();
+    }
+
+    void cancel_external_sign_locked() noexcept
+    {
+        if (active_sign_ != nullptr) {
+            active_sign_->cancel();
+            active_sign_.reset();
+        }
+        if (completed_sign_task_ != nullptr) {
+            completed_sign_task_->cancel();
+            completed_sign_task_.reset();
+        }
+        completed_sign_.reset();
+    }
+
     bool handle_peer_result(
         const PeerAuthenticationHandshake::Result& result) noexcept
     {
+        if (result.pending_sign && !result.failed) {
+            const auto now = Clock::now();
+            if (now >= overall_deadline_) {
+                const std::array<std::byte, 64> empty_sig {};
+                return handle_peer_result(
+                    peer_handshake_->complete_external_sign(
+                        PeerAuthenticationHandshake::SignerFailure::timeout,
+                        empty_sig, now));
+            }
+            const auto remaining =
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    overall_deadline_ - now)
+                    .count();
+            const auto timeout_ms = static_cast<std::uint32_t>(
+                std::clamp<std::int64_t>(remaining > 0 ? remaining : 1, 1,
+                    static_cast<std::int64_t>(
+                        std::numeric_limits<std::uint32_t>::max())));
+            auto signer = peer_handshake_->external_signer();
+            auto task = submit_external_peer_auth_sign(std::move(signer),
+                std::span {result.sign_message}.first(result.sign_message_size),
+                timeout_ms, &AsyncCallerHandshakeActor::external_sign_ready,
+                shared_from_this());
+            if (task == nullptr) {
+                const std::array<std::byte, 64> empty_sig {};
+                return handle_peer_result(
+                    peer_handshake_->complete_external_sign(
+                        PeerAuthenticationHandshake::SignerFailure::failed,
+                        empty_sig, Clock::now()));
+            }
+            {
+                std::lock_guard lock(state_mutex_);
+                if (completed_ || finishing_ || close_requested_) {
+                    task->cancel();
+                    return false;
+                }
+                if (completed_sign_task_ != task) {
+                    active_sign_ = std::move(task);
+                }
+            }
+            return true;
+        }
         if (result.failed) {
-            // A listener's own reason (stream refused, backlog, application
-            // code) is reported as SRT_ECONNREJ. UNSECURE, BADSECRET, and any
-            // local proof failure stay a security failure (SRT_ESECFAIL).
+            if (result.signer_failure
+                != PeerAuthenticationHandshake::SignerFailure::none) {
+                const int reason = result.signer_failure
+                        == PeerAuthenticationHandshake::SignerFailure::timeout
+                    ? ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT
+                    : ROBOTWEAX_SRT_REJ_SIGNER_FAILED;
+                finish(
+                    fail_connect(*socket_, ROBOTWEAX_SRT_ESIGNER, 0, reason));
+                return false;
+            }
+            // A listener's own reason (stream refused, backlog, remote signer
+            // failure, application code) is reported as SRT_ECONNREJ. UNSECURE,
+            // BADSECRET, and any local proof failure stay SRT_ESECFAIL.
             const bool security_failure = result.rejection_reason < 0
                 || result.rejection_reason == SRT_REJ_UNSECURE
                 || result.rejection_reason == SRT_REJ_BADSECRET;
@@ -3691,6 +3832,8 @@ private:
         auto crypto = peer_handshake_->release_crypto(now);
         if (!crypto)
             return fail_connect(*socket_, SRT_ESECFAIL, 0, SRT_REJ_UNSECURE);
+        std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_sock;
+        std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_setup;
         {
             std::lock_guard lock(socket_->mutex);
             if (socket_->state != SRTS_CONNECTING)
@@ -3702,15 +3845,18 @@ private:
 #endif
             socket_->receiver_key_state = CryptoState::secured;
             // A connected socket never signs or derives from passphrase again.
-            socket_->native_options.forget_peer_authentication_key();
+            socket_->native_options.forget_peer_authentication_key(
+                &displaced_sock);
             socket_->native_options.forget_passphrase();
-            setup_.options.forget_peer_authentication_key();
+            setup_.options.forget_peer_authentication_key(&displaced_setup);
             setup_.options.forget_passphrase();
             socket_->authenticated_peer = authenticated_peer;
             socket_->has_authenticated_peer = true;
             socket_->peer_connection_initial_sequence =
                 protocol->peer_initial_sequence().value();
         }
+        displaced_sock.reset();
+        displaced_setup.reset();
         if (!finish_connect(*socket_, SRTS_CONNECTING, peer_,
                 peer_handshake_->peer_socket_id(),
                 peer_response_.packet.maximum_transmission_unit, *protocol))
@@ -3841,21 +3987,28 @@ private:
                 return;
             }
             finishing_ = true;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            cancel_external_sign_locked();
+#endif
         }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (peer_handshake_)
             peer_handshake_->abort();
         if (peer_mode_ && result != 0) {
             std::shared_ptr<ConnectionRuntime> abandoned_runtime;
+            std::shared_ptr<const PeerAuthenticationExternalSigner>
+                displaced_signer;
             {
                 std::lock_guard lock(socket_->mutex);
                 abandoned_runtime = std::move(socket_->runtime);
                 socket_->crypto.reset();
                 socket_->has_authenticated_peer = false;
                 socket_->authenticated_peer = {};
-                socket_->native_options.forget_peer_authentication_key();
+                socket_->native_options.forget_peer_authentication_key(
+                    &displaced_signer);
                 socket_->native_options.forget_passphrase();
             }
+            displaced_signer.reset();
             if (abandoned_runtime)
                 abandoned_runtime->close();
         }
@@ -3952,6 +4105,9 @@ private:
     Clock::time_point peer_connect_start_ {};
     std::shared_ptr<RuntimeWorkExecutor> peer_executor_;
     std::unique_ptr<PeerAuthenticationHandshake> peer_handshake_;
+    std::shared_ptr<ExternalSignTask> active_sign_;
+    std::shared_ptr<ExternalSignTask> completed_sign_task_;
+    std::optional<ExternalSignOutcome> completed_sign_;
     std::vector<DatagramEnvelope> peer_early_data_;
     HandshakeMessage peer_response_ {};
     PacketTimestamp peer_timestamp_ {};
@@ -6444,12 +6600,22 @@ ListenerRuntime::evaluate_concurrent_admission_locked(
             if (entry_penalized) {
                 ++penalized_unverified_count;
             }
-            // Never evict an entry that has not exceeded its own effective
-            // proof-wait / stale age. M2 retransmissions and duplicate M1s do
-            // not advance this anchor.
+            // Never evict an entry that is actively running the listener's own
+            // external signer (only reached after trusted caller key-ID check),
+            // or that has not exceeded its own effective proof-wait / stale
+            // age. M2 retransmissions and duplicate M1s do not advance this
+            // anchor.
+            const bool signing_in_flight =
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+                active.actor != nullptr
+                && active.actor->peer_signing_in_flight();
+#else
+                false;
+#endif
             const Clock::time_point anchor =
                 entry->m2_sent ? entry->m2_sent_at : entry->created_at;
-            if (now >= anchor && (now - anchor) >= entry->stale_eviction_age) {
+            if (!signing_in_flight && now >= anchor
+                && (now - anchor) >= entry->stale_eviction_age) {
                 if (same_source
                     && (oldest_same_source_expired == active_setups_.size()
                         || anchor < oldest_same_source_time)) {
@@ -7241,6 +7407,11 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         } else if (is_group_bound) {
             group_admission.peer_auth_group_bound = true;
             group_admission.peer_auth_key_id = offered.key_identifier;
+            group_admission.peer_auth_policy_set = true;
+            group_admission.peer_auth_required =
+                native_options.peer_authentication_required();
+            group_admission.peer_auth_mode =
+                native_options.peer_authentication_mode();
             group_admission.deferred = deferred_group_bound;
             setup_context->peer_auth_group_bound = true;
             if (deferred_group_bound) {
@@ -7726,17 +7897,29 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         // signs or derives from passphrase again, so drop both secrets now.
         native_options.forget_peer_authentication_key();
         native_options.forget_passphrase();
-        std::lock_guard lock(accepted->mutex);
-        accepted->native_options.forget_peer_authentication_key();
-        accepted->native_options.forget_passphrase();
+        std::shared_ptr<const PeerAuthenticationExternalSigner>
+            displaced_signer;
+        {
+            std::lock_guard lock(accepted->mutex);
+            accepted->native_options.forget_peer_authentication_key(
+                &displaced_signer);
+            accepted->native_options.forget_passphrase();
+        }
+        displaced_signer.reset();
     } else if (policy_rejected) {
         // A policy-rejected child never completes authentication; drop copied
         // listener secrets right away instead of waiting for socket close.
         native_options.forget_peer_authentication_key();
         native_options.forget_passphrase();
-        std::lock_guard lock(accepted->mutex);
-        accepted->native_options.forget_peer_authentication_key();
-        accepted->native_options.forget_passphrase();
+        std::shared_ptr<const PeerAuthenticationExternalSigner>
+            displaced_signer;
+        {
+            std::lock_guard lock(accepted->mutex);
+            accepted->native_options.forget_peer_authentication_key(
+                &displaced_signer);
+            accepted->native_options.forget_passphrase();
+        }
+        displaced_signer.reset();
     }
 #endif
     const bool concurrent_auth_setup =

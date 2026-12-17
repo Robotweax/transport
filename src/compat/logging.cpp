@@ -272,12 +272,17 @@ void emit_handshake_rejection(bool listener, std::uint32_t socket_id,
     };
     static_assert(names.size() == SRT_REJ_E_SIZE);
     const char* name = reason >= SRT_REJC_PREDEFINED ? "APPLICATION"
+        : reason == ROBOTWEAX_SRT_REJ_SIGNER_FAILED  ? "SIGNER_FAILED"
+        : reason == ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT ? "SIGNER_TIMEOUT"
         : reason >= 0 && static_cast<std::size_t>(reason) < names.size()
         ? names[static_cast<std::size_t>(reason)]
         : "UNKNOWN";
     const int wire_reason = reason >= SRT_REJC_PREDEFINED ? reason
-        : reason >= 0 && reason < SRT_REJ_E_SIZE          ? 1000 + reason
-                                                          : 1000;
+        : reason == ROBOTWEAX_SRT_REJ_SIGNER_FAILED
+            || reason == ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT
+            || (reason >= 0 && reason < SRT_REJ_E_SIZE)
+        ? 1000 + reason
+        : 1000;
     std::array<char, 96> endpoint {};
     if (peer.is_ipv4()) {
         std::snprintf(endpoint.data(), endpoint.size(), "%u.%u.%u.%u:%u",

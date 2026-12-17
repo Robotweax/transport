@@ -1030,6 +1030,12 @@ const char* srt_rejectreason_str(int id)
     if (id >= SRT_REJC_PREDEFINED) {
         return "Application-defined rejection reason";
     }
+    if (id == ROBOTWEAX_SRT_REJ_SIGNER_FAILED) {
+        return "External peer-authentication signer failure";
+    }
+    if (id == ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT) {
+        return "External peer-authentication signer timeout";
+    }
     if (id < 0 || id >= SRT_REJ_E_SIZE) {
         return srt_rejectreason_msg[SRT_REJ_UNKNOWN];
     }

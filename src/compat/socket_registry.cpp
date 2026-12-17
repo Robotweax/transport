@@ -10,6 +10,7 @@
 #endif
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "compat/ag1_observer.hpp"
+#include "compat/peer_authentication_signer.hpp"
 #endif
 #include "compat/thread_name.hpp"
 #include "compat/process_owned.hpp"
@@ -132,9 +133,18 @@ void finish_close(DeferredClose close) noexcept
         }
     }
     bool retire_now = true;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_signer;
+#endif
     if (close.record != nullptr) {
         std::lock_guard lock(close.record->mutex);
         close.record->state = SRTS_CLOSED;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        close.record->native_options.clear_peer_authentication(
+            &displaced_signer);
+        close.record->has_authenticated_peer = false;
+        close.record->authenticated_peer = {};
+#endif
         if (close.record->callback_retire_deferred) {
             const bool break_active = close.record->break_callback
                 && close.record->break_callback->pending_or_running();
@@ -730,16 +740,23 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
     {
         // Setup workers have been cancelled/joined (or this is their own
         // terminal callback). Established runtimes own their crypto state;
-        // asynchronous linger does not need the configured passphrase.
-        std::lock_guard lock(record->mutex);
+        // asynchronous linger does not need the configured passphrase or
+        // private key / signer, while authenticated peer metadata and mode
+        // remain readable until SRTS_CLOSED.
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-        record->native_options.clear_peer_authentication();
-        record->has_authenticated_peer = false;
-        record->authenticated_peer = {};
-        record->has_incoming_peer_authentication = false;
-        record->incoming_peer_authentication = {};
+        std::shared_ptr<const PeerAuthenticationExternalSigner>
+            displaced_signer;
 #endif
-        (void)record->native_options.set_passphrase({});
+        {
+            std::lock_guard lock(record->mutex);
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            record->native_options.forget_peer_authentication_key(
+                &displaced_signer);
+            record->has_incoming_peer_authentication = false;
+            record->incoming_peer_authentication = {};
+#endif
+            (void)record->native_options.set_passphrase({});
+        }
     }
     if (honor_linger
         && runtime != nullptr && synchronous_linger
@@ -814,6 +831,9 @@ SocketRegistry::SocketRegistry()
     prepare_runtime_scheduler_service();
     prepare_runtime_work_executor_service();
     prepare_connect_callback_executor();
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    prepare_external_peer_auth_signer_pool();
+#endif
     epoll_initialize();
     (void)GroupRegistry::instance();
 }
@@ -1264,6 +1284,9 @@ void finish_runtime_cleanup() noexcept
     lifecycle.changed.notify_all();
     if (retired_callbacks)
         retired_callbacks->stop();
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    retire_external_peer_auth_signer_pool();
+#endif
 }
 } // namespace
 

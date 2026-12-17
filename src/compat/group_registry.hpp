@@ -597,6 +597,10 @@ public:
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         bool peer_auth_group_bound = false;
         std::array<std::byte, 32> peer_auth_key_id {};
+        bool peer_auth_policy_set = false;
+        bool peer_auth_required = false;
+        PeerAuthenticationMode peer_auth_mode =
+            PeerAuthenticationMode::hybrid_psk;
 #endif
     };
     // Finds or creates the dispatch sender group a Listener admits a

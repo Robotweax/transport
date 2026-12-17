@@ -107,6 +107,58 @@ struct SocketOptionResult {
 };
 
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+// Immutable external P-256 ECDSA signer handle. Stores only the validated
+// 64-byte public key, its 32-byte SHA-256 key identifier, and the caller's
+// signing/release callbacks; no private scalar ever enters Transport memory.
+class PeerAuthenticationExternalSigner {
+public:
+    using SignCallback = int (*)(void*, const std::uint8_t*, std::size_t,
+        std::uint8_t*, std::size_t, std::uint32_t);
+    using ReleaseCallback = void (*)(void*);
+
+    [[nodiscard]] static Error create(std::span<const std::byte, 64> public_key,
+        SignCallback sign, ReleaseCallback release, void* user_data,
+        std::shared_ptr<const PeerAuthenticationExternalSigner>&
+            output) noexcept;
+
+    ~PeerAuthenticationExternalSigner();
+    PeerAuthenticationExternalSigner(
+        const PeerAuthenticationExternalSigner&) = delete;
+    PeerAuthenticationExternalSigner& operator=(
+        const PeerAuthenticationExternalSigner&) = delete;
+
+    [[nodiscard]] std::span<const std::byte, 64> public_key() const noexcept
+    {
+        return public_key_;
+    }
+    [[nodiscard]] std::span<const std::byte, 32> key_identifier() const noexcept
+    {
+        return key_identifier_;
+    }
+    [[nodiscard]] int invoke_sign(std::span<const std::byte> message,
+        std::span<std::byte, 64> signature,
+        std::uint32_t timeout_ms) const noexcept;
+
+private:
+    PeerAuthenticationExternalSigner(
+        const std::array<std::byte, 64>& public_key,
+        const std::array<std::byte, 32>& key_identifier, SignCallback sign,
+        ReleaseCallback release, void* user_data) noexcept
+        : public_key_(public_key)
+        , key_identifier_(key_identifier)
+        , sign_(sign)
+        , release_(release)
+        , user_data_(user_data)
+    {
+    }
+
+    std::array<std::byte, 64> public_key_ {};
+    std::array<std::byte, 32> key_identifier_ {};
+    SignCallback sign_ = nullptr;
+    ReleaseCallback release_ = nullptr;
+    void* user_data_ = nullptr;
+};
+
 // Owns PRE configuration secrets. Copying is needed for accepted children;
 // assignment and destruction erase the destination's previous private scalar.
 class PeerAuthenticationCredentials {
@@ -117,13 +169,29 @@ public:
     PeerAuthenticationCredentials& operator=(
         const PeerAuthenticationCredentials&) noexcept;
     ~PeerAuthenticationCredentials();
-    [[nodiscard]] Error set_identity(std::span<const std::byte> key) noexcept;
+    [[nodiscard]] Error set_identity(std::span<const std::byte> key,
+        std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced =
+            nullptr) noexcept;
+    [[nodiscard]] Error set_external_signer(
+        std::shared_ptr<const PeerAuthenticationExternalSigner> signer,
+        std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced =
+            nullptr) noexcept;
     [[nodiscard]] Error set_trusted(std::span<const std::byte> keys) noexcept;
     [[nodiscard]] Error configure(peer_authentication::Exchange& exchange,
         std::uint8_t expected_flags = 0) const noexcept;
     [[nodiscard]] bool complete() const noexcept
     {
-        return has_identity_ && trusted_size_ != 0;
+        return (has_identity_ || external_signer_ != nullptr)
+            && trusted_size_ != 0;
+    }
+    [[nodiscard]] bool has_external_signer() const noexcept
+    {
+        return external_signer_ != nullptr;
+    }
+    [[nodiscard]] std::shared_ptr<const PeerAuthenticationExternalSigner>
+    external_signer() const noexcept
+    {
+        return external_signer_;
     }
     [[nodiscard]] std::size_t trusted_count() const noexcept
     {
@@ -136,13 +204,19 @@ public:
     // True when the SHA-256 identifier names a pinned key. No public-key work.
     [[nodiscard]] bool trusts(
         std::span<const std::byte, 32> identifier) const noexcept;
-    // Erases only the private scalar. A connected socket never signs again,
-    // so its owner drops the scalar once admission has consumed it.
-    void forget_identity() noexcept;
-    void clear() noexcept;
+    // Erases only the private scalar and releases the external signer handle.
+    // A connected socket never signs again, so its owner drops the identity
+    // once admission has consumed it.
+    void forget_identity(
+        std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced =
+            nullptr) noexcept;
+    void clear(
+        std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced =
+            nullptr) noexcept;
 
 private:
     std::array<std::byte, 32> identity_ {};
+    std::shared_ptr<const PeerAuthenticationExternalSigner> external_signer_;
     std::array<std::byte, 16 * 64> trusted_ {};
     std::array<std::array<std::byte, 32>, 16> trusted_identifiers_ {};
     std::size_t trusted_size_ = 0;
@@ -222,9 +296,34 @@ public:
         bool listener_provisional_child, bool ag1 = false,
         bool group_bound = false) const noexcept;
     [[nodiscard]] Error set_peer_authentication_key(
-        std::span<const std::byte> key) noexcept
+        std::span<const std::byte> key,
+        std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced =
+            nullptr) noexcept
     {
-        return peer_authentication_credentials_.set_identity(key);
+        return peer_authentication_credentials_.set_identity(key, displaced);
+    }
+    [[nodiscard]] Error set_peer_authentication_signer(
+        std::shared_ptr<const PeerAuthenticationExternalSigner> signer,
+        std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced =
+            nullptr) noexcept
+    {
+        return peer_authentication_credentials_.set_external_signer(
+            std::move(signer), displaced);
+    }
+    [[nodiscard]] bool has_peer_authentication_signer() const noexcept
+    {
+        return peer_authentication_credentials_.has_external_signer();
+    }
+    [[nodiscard]] std::shared_ptr<const PeerAuthenticationExternalSigner>
+    peer_authentication_signer() const noexcept
+    {
+        return peer_authentication_credentials_.external_signer();
+    }
+    void set_peer_authentication_reporting(
+        bool required, PeerAuthenticationMode mode) noexcept
+    {
+        peer_authentication_required_ = required;
+        peer_authentication_mode_ = mode;
     }
     [[nodiscard]] Error set_peer_authentication_trusted(
         std::span<const std::byte> keys) noexcept
@@ -244,16 +343,20 @@ public:
     {
         return peer_authentication_credentials_.trusts(identifier);
     }
-    void forget_peer_authentication_key() noexcept
+    void forget_peer_authentication_key(
+        std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced =
+            nullptr) noexcept
     {
-        peer_authentication_credentials_.forget_identity();
+        peer_authentication_credentials_.forget_identity(displaced);
     }
-    void clear_peer_authentication() noexcept
+    void clear_peer_authentication(
+        std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced =
+            nullptr) noexcept
     {
         peer_authentication_required_ = false;
         peer_authentication_mode_ = PeerAuthenticationMode::hybrid_psk;
         peer_authentication_compat_no_acp1_ = false;
-        peer_authentication_credentials_.clear();
+        peer_authentication_credentials_.clear(displaced);
     }
 #endif
     [[nodiscard]] Error set_passphrase(

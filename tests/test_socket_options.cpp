@@ -969,8 +969,9 @@ TEST(socket_options_peer_authentication_is_unavailable_by_default)
     const auto socket = srt_create_socket();
     REQUIRE(socket != SRT_INVALID_SOCK);
     for (auto option : {SRTO_ROBOTWEAX_PEERAUTH_POLICY,
-             SRTO_ROBOTWEAX_PEERAUTH_KEY, SRTO_ROBOTWEAX_PEERAUTH_TRUSTED,
-             SRTO_ROBOTWEAX_PEERAUTH_OFFERED, SRTO_ROBOTWEAX_PEERAUTH_PEER}) {
+             SRTO_ROBOTWEAX_PEERAUTH_KEY, SRTO_ROBOTWEAX_PEERAUTH_SIGNER,
+             SRTO_ROBOTWEAX_PEERAUTH_TRUSTED, SRTO_ROBOTWEAX_PEERAUTH_OFFERED,
+             SRTO_ROBOTWEAX_PEERAUTH_PEER, SRTO_ROBOTWEAX_PEERAUTH_STALE_MS}) {
         int value = 1, size = sizeof(value);
         REQUIRE_EQ(srt_setsockflag(socket, option, &value, size), SRT_ERROR);
         REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);

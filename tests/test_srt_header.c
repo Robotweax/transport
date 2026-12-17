@@ -284,6 +284,23 @@ int main(void)
     if (strcmp(srt_rejectreason_str(SRT_REJ_TIMEOUT),
             "Connection timeout") != 0)
         return 14;
+    if (strcmp(srt_rejectreason_str(ROBOTWEAX_SRT_REJ_SIGNER_FAILED),
+            "External peer-authentication signer failure")
+        != 0)
+        return 17;
+    if (strcmp(srt_rejectreason_str(ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT),
+            "External peer-authentication signer timeout")
+        != 0)
+        return 18;
+    {
+        ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1 signer = {0};
+        signer.abi_version = ROBOTWEAX_SRT_PEERAUTH_SIGNER_VERSION;
+        signer.struct_size = (uint32_t)sizeof(signer);
+        if (signer.abi_version != 1u
+            || SRTO_ROBOTWEAX_PEERAUTH_SIGNER != 0x0100002e
+            || ROBOTWEAX_SRT_ESIGNER != 1064)
+            return 19;
+    }
 
     {
         struct sockaddr_in local = {0};
