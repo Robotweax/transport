@@ -21,7 +21,7 @@ on:
         required: false
         default: ''
       require_signed:
-        description: 'Fail if the target release does not carry PQC release signatures'
+        description: 'Require signatures even for drafts and releases through v0.5.1'
         type: boolean
         default: false
 
@@ -73,13 +73,13 @@ jobs:
         run: |
           set -euo pipefail
           tag=${EVENT_TAG:-$INPUT_TAG}
-          args=(--repo "$GH_REPO")
+          args=()
           if [[ -n "$tag" ]]; then
             args+=(--tag "$tag")
           fi
           if [[ "$REQUIRE_SIGNED" == true ]]; then
             args+=(--require-signed)
           fi
-          output=$(python3 tools/sign_github_release.py verify "${args[@]}")
+          output=$(python3 tools/sign_github_release.py --repo "$GH_REPO" verify "${args[@]}")
           echo "$output"
           echo "$output" >> "$GITHUB_STEP_SUMMARY"

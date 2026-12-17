@@ -41,6 +41,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import sign_release_manifest as pqc  # noqa: E402
 
 DEFAULT_REPO = "Robotweax/transport"
+LAST_UNSIGNED_RELEASE = (0, 5, 1)
 DEFAULT_GITHUB_SHA256SUMS_NAME = "SHA256SUMS-all"
 TAG_RE = re.compile(r"^v([0-9]+\.[0-9]+\.[0-9]+)$")
 CHECKSUM_LINE_RE = re.compile(r"^([0-9a-fA-F]{64}) [ *](.+)$")
@@ -444,6 +445,9 @@ def cmd_sign_release(
             "releases so the Windows 2-line SHA256SUMS asset is preserved untouched"
         )
 
+    if not upload and out_dir is None:
+        raise ValueError("sign requires --out-dir when --upload is omitted")
+
     mldsa_key = keys_dir / "release-mldsa87.key.pem"
     validate_private_key(mldsa_key)
     slhdsa_key: pathlib.Path | None = None
@@ -578,7 +582,8 @@ def cmd_verify_release(
 ) -> str:
     """Download a GitHub release and verify its PQC manifest and signatures."""
     effective_tag = tag or resolve_latest_tag(gh_bin, repo)
-    if not TAG_RE.fullmatch(effective_tag):
+    match = TAG_RE.fullmatch(effective_tag)
+    if not match:
         raise ValueError(f"invalid release tag: {effective_tag!r} (expected vX.Y.Z)")
 
     release, assets = fetch_release_and_assets(gh_bin, repo, effective_tag)
@@ -587,7 +592,8 @@ def cmd_verify_release(
 
     asset_names = {str(a["name"]) for a in assets}
     if "RELEASE_SIGNATURE_MANIFEST.json" not in asset_names:
-        if require_signed:
+        version = tuple(map(int, match.group(1).split(".")))
+        if require_signed or (not release.get("isDraft") and version > LAST_UNSIGNED_RELEASE):
             raise RuntimeError(
                 f"release {effective_tag} has no RELEASE_SIGNATURE_MANIFEST.json"
             )
@@ -674,7 +680,7 @@ def main(argv: list[str] | None = None) -> int:
     sg.add_argument(
         "--out-dir",
         type=pathlib.Path,
-        help="Optional empty directory to retain downloaded and signed release files locally",
+        help="Empty directory for downloaded and signed files (required without --upload)",
     )
 
     vf = sub.add_parser(
@@ -685,7 +691,7 @@ def main(argv: list[str] | None = None) -> int:
     vf.add_argument(
         "--require-signed",
         action="store_true",
-        help="Fail closed if the release has no RELEASE_SIGNATURE_MANIFEST.json",
+        help="Require signatures even for drafts and releases through v0.5.1",
     )
     vf.add_argument(
         "--allow-mldsa-only",

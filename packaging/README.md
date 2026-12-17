@@ -185,7 +185,13 @@ fingerprints recorded in [SECURITY.md](../SECURITY.md) and
 offline and must never be stored in GitHub Actions secrets or uploaded to CI
 runners. `.github/workflows/verify-release-signatures.yml` audits the committed
 public keys, runs ephemeral-key contract tests, and verifies PQC signatures on
-published releases automatically.
+published releases automatically. Published releases after `v0.5.1` require
+a signature manifest. Use `--require-signed` to enforce the same rule for
+drafts and earlier releases.
+
+To sign locally without uploading, replace `--upload` below with
+`--out-dir /path/to/empty-directory`. The directory retains the downloaded
+assets and all generated manifests and signatures.
 
 ```sh
 # 1. Maintainer: download a Draft release, verify existing CI checksums and tag

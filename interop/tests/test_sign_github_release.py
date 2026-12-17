@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import tempfile
 import unittest
@@ -82,6 +83,54 @@ class ChecksumAndGuardrailTests(unittest.TestCase):
             bad_assets = [dict(assets[0], digest="sha256:" + ("0" * 64))]
             with self.assertRaisesRegex(RuntimeError, "GitHub digest mismatch"):
                 rel_signer.verify_github_asset_digests(root, bad_assets)
+
+    def test_workflow_verify_command_parses(self) -> None:
+        workflow = ROOT / ".github/workflows/verify-release-signatures.yml"
+        command = next(
+            line.strip() for line in workflow.read_text().splitlines()
+            if "output=$(python3 tools/sign_github_release.py" in line
+        )
+        argv = shlex.split(command.removeprefix("output=$(").removesuffix(")"))[2:]
+        self.assertEqual(argv[-1], "${args[@]}")
+        argv[-1:] = ["--tag", "v0.5.2", "--require-signed"]
+        argv = ["test/repo" if arg == "$GH_REPO" else arg for arg in argv]
+        with patch.object(rel_signer.pqc, "find_openssl", return_value="openssl"), patch.object(
+            rel_signer, "find_gh", return_value="gh"
+        ), patch.object(rel_signer, "cmd_verify_release", return_value="verified:v0.5.2") as verify:
+            with patch("builtins.print"):
+                self.assertEqual(rel_signer.main(argv), 0)
+        self.assertEqual(verify.call_args.kwargs["repo"], "test/repo")
+        self.assertEqual(verify.call_args.kwargs["tag"], "v0.5.2")
+        self.assertTrue(verify.call_args.kwargs["require_signed"])
+
+    def test_unsigned_published_release_cutoff(self) -> None:
+        def verify(tag: str | None, require_signed: bool = False) -> str:
+            return rel_signer.cmd_verify_release(
+                repo="test/repo", tag=tag, pub_keys_dir=ROOT / "keys",
+                openssl_bin="openssl", gh_bin="gh", require_signed=require_signed,
+            )
+
+        with patch.object(
+            rel_signer, "fetch_release_and_assets", return_value=({"isDraft": False}, [])
+        ), patch.object(rel_signer, "resolve_latest_tag", return_value="v0.5.2"):
+            for tag in ("v0.4.0", "v0.5.1"):
+                self.assertEqual(verify(tag), f"skipped:{tag}")
+                with self.assertRaisesRegex(RuntimeError, "RELEASE_SIGNATURE_MANIFEST"):
+                    verify(tag, require_signed=True)
+            for tag in ("v0.5.2", "v0.5.10", "v0.6.0", "v1.0.0", None):
+                with self.subTest(tag=tag), self.assertRaisesRegex(
+                    RuntimeError, "RELEASE_SIGNATURE_MANIFEST"
+                ):
+                    verify(tag)
+
+    def test_local_sign_requires_output_directory(self) -> None:
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
+            with self.assertRaisesRegex(ValueError, "--out-dir"):
+                rel_signer.cmd_sign_release(
+                    repo_root=ROOT, repo="test/repo", tag="v0.5.2",
+                    keys_dir=Path("/nonexistent"), pub_keys_dir=ROOT / "keys",
+                    openssl_bin="openssl", gh_bin="gh",
+                )
 
     def test_sign_refuses_to_run_inside_github_actions(self) -> None:
         with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}, clear=False):
@@ -247,6 +296,19 @@ class PqcGitHubReleaseWorkflowTests(unittest.TestCase):
                         gh_bin="gh",
                         require_signed=True,
                     )
+
+                local_dir = base / "local"
+                local = rel_signer.cmd_sign_release(
+                    repo_root=ROOT, repo="Robotweax/transport", tag="v0.5.2",
+                    keys_dir=offline_keys, pub_keys_dir=pub_keys,
+                    openssl_bin=self.openssl, gh_bin="gh", out_dir=local_dir,
+                    expected_commit=commit_sha, expected_object=tag_obj_sha,
+                )
+                self.assertEqual(len(local), 5)
+                for path in local:
+                    self.assertEqual(path.parent, local_dir)
+                    self.assertTrue(path.is_file())
+                    self.assertFalse((remote_store / path.name).exists())
 
                 # Sign offline and upload additive PQC assets.
                 uploaded = rel_signer.cmd_sign_release(
