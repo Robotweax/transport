@@ -42,12 +42,14 @@ PYTHON_TOOLING_FILES = {
     "tools/run_proverif.py",
     "tools/verify_release_tag.py",
     "tools/sign_release_manifest.py",
+    "tools/sign_github_release.py",
     "interop/tests/test_build_proverif.py",
     "interop/tests/test_run_proverif.py",
     "interop/tests/test_rendezvous_mutant.py",
     "interop/tests/test_macos_ci_batches.py",
     "interop/tests/test_release_tag.py",
     "interop/tests/test_sign_release_manifest.py",
+    "interop/tests/test_sign_github_release.py",
     "tools/tests/test_action_pins.py",
 }
 # The macOS batch driver is only executed by the macOS Release and Debug test
@@ -87,6 +89,7 @@ STANDALONE_WORKFLOW_FILES = {
     ".github/workflows/packaging.yml",
     ".github/workflows/release-integrations.yml",
     ".github/workflows/timing-diagnostics.yml",
+    ".github/workflows/verify-release-signatures.yml",
     ".github/workflows/windows-sdk.yml",
 }
 # Only known package inputs bypass the broad build-system fallback. New files
@@ -1128,9 +1131,14 @@ def classify(
             change_set.python = True
             change_set.documentation = True
             continue
-        if path.startswith("packaging/") or path in STANDALONE_WORKFLOW_FILES:
-            # Standalone workflows and immutable release recipes run their own
-            # path-scoped workflows plus Python workflow/action-pin contracts.
+        if (
+            path.startswith("packaging/")
+            or path.startswith("keys/")
+            or path in STANDALONE_WORKFLOW_FILES
+        ):
+            # Standalone workflows, published release public keys, and immutable
+            # release recipes run their own path-scoped workflows plus Python
+            # workflow/action-pin contracts.
             change_set.code = True
             change_set.python = True
             continue

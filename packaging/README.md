@@ -168,30 +168,44 @@ bottles are relocatable.
 ## Offline post-quantum release manifest signing
 
 Release artifact directories can be signed offline with
-`tools/sign_release_manifest.py`, which wraps OpenSSL `>= 3.5` to produce
-canonical `SHA256SUMS` and `SHA384SUMS` manifests, a primary FIPS 204
-`ML-DSA-87` detached signature (`SHA384SUMS.mldsa87.sig`), an optional backup
-FIPS 205 `SLH-DSA-SHA2-256f` detached signature (`SHA384SUMS.slhdsa256f.sig`),
-and `RELEASE_SIGNATURE_MANIFEST.json`. Signatures bind the explicit domain
-header `Robotweax Release Manifest Signature v1\n` ahead of `SHA384SUMS`.
+`tools/sign_release_manifest.py` (or end-to-end against a GitHub Draft release
+with `tools/sign_github_release.py`), wrapping OpenSSL `>= 3.5` to produce a
+canonical SHA-256 manifest (`SHA256SUMS-all` on GitHub releases so the Windows
+2-line `SHA256SUMS` asset remains untouched, or `SHA256SUMS` by default),
+`SHA384SUMS`, a primary FIPS 204 `ML-DSA-87` detached signature
+(`SHA384SUMS.mldsa87.sig`), a backup FIPS 205 `SLH-DSA-SHA2-256f` detached
+signature (`SHA384SUMS.slhdsa256f.sig`), and `RELEASE_SIGNATURE_MANIFEST.json`.
+Signatures bind the explicit domain header
+`Robotweax Release Manifest Signature v1\n` ahead of `SHA384SUMS`.
 
-Private signing keys must remain strictly offline and must never be stored in
-GitHub Actions secrets or uploaded to CI runners. CI runs only ephemeral-key
-contract tests (`interop/tests/test_sign_release_manifest.py`).
+The published public keys live in `keys/release-mldsa87.pub.pem` and
+`keys/release-slhdsa256f.pub.pem`, with their PEM and SPKI DER SHA-256
+fingerprints recorded in [SECURITY.md](../SECURITY.md) and
+[keys/README.md](../keys/README.md). Private signing keys must remain strictly
+offline and must never be stored in GitHub Actions secrets or uploaded to CI
+runners. `.github/workflows/verify-release-signatures.yml` audits the committed
+public keys, runs ephemeral-key contract tests, and verifies PQC signatures on
+published releases automatically. Published releases after `v0.5.1` require
+a signature manifest. Use `--require-signed` to enforce the same rule for
+drafts and earlier releases.
+
+To sign locally without uploading, replace `--upload` below with
+`--out-dir /path/to/empty-directory`. The directory retains the downloaded
+assets and all generated manifests and signatures.
 
 ```sh
-# 1. Generate offline signing keys (keep *.key.pem offline; publish *.pub.pem)
-python3 tools/sign_release_manifest.py keygen --out-dir /offline/release-keys --enable-slh-dsa
+# 1. Maintainer: download a Draft release, verify existing CI checksums and tag
+#    provenance, sign offline, verify against keys/*.pub.pem, and upload PQC files
+python3 tools/sign_github_release.py sign \
+  --tag v0.5.2 \
+  --keys-dir /offline/release-keys \
+  --upload
 
-# 2. Sign a downloaded release artifact directory offline
-python3 tools/sign_release_manifest.py sign \
-  --release-dir /path/to/release-artifacts \
-  --mldsa-key /offline/release-keys/release-mldsa87.key.pem \
-  --slhdsa-key /offline/release-keys/release-slhdsa256f.key.pem
+# 2. Verify a published release directly via gh (or a local downloaded directory)
+python3 tools/sign_github_release.py verify --tag v0.5.2 --require-signed
 
-# 3. Verify downloaded release artifacts with the published public key(s)
 python3 tools/sign_release_manifest.py verify \
-  --release-dir /path/to/release-artifacts \
-  --mldsa-pub release-mldsa87.pub.pem \
-  --slhdsa-pub release-slhdsa256f.pub.pem
+  --release-dir /path/to/downloaded-release-assets \
+  --mldsa-pub keys/release-mldsa87.pub.pem \
+  --slhdsa-pub keys/release-slhdsa256f.pub.pem
 ```

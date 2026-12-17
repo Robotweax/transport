@@ -406,7 +406,11 @@ class CiChangeClassifierTests(unittest.TestCase):
             "tools/check_dco.py",
             "interop/tests/test_dco.py",
             "tools/sign_release_manifest.py",
+            "tools/sign_github_release.py",
             "interop/tests/test_sign_release_manifest.py",
+            "interop/tests/test_sign_github_release.py",
+            "keys/release-mldsa87.pub.pem",
+            ".github/workflows/verify-release-signatures.yml",
         ):
             with self.subTest(path=path):
                 result = ci_changes.classify([path])
