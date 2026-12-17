@@ -1505,7 +1505,7 @@ TEST(peer_auth_public_reject_code_matrix_caller_and_listener)
             target_addr = loopback_address(fep.endpoint.port, 1);
             const IpEndpoint l_ep =
                 IpEndpoint::loopback(ntohs(listen_addr.sin_port));
-            relay_thread = std::thread([&] {
+            relay_thread = std::thread([&, l_ep] {
                 IpEndpoint c_ep {};
                 bool have_c = false;
                 std::array<std::byte, 2048> buf {};
@@ -1598,6 +1598,10 @@ void run_multi_source_flood_fairness_acceptance(std::size_t flood_source_count,
     // default SRTO_ROBOTWEAX_PEERAUTH_MAX_SETUP_PER_IP = 2.
     configure_peer_auth(
         listener.handle, listener_kp, caller_kp, false, test_passphrase, 3'000);
+    const bool blocking = false;
+    REQUIRE_EQ(srt_setsockflag(
+                   listener.handle, SRTO_RCVSYN, &blocking, sizeof(blocking)),
+        0);
     const auto bind_addr = loopback_address(0, 1);
     REQUIRE_EQ(
         srt_bind(listener.handle, reinterpret_cast<const sockaddr*>(&bind_addr),
@@ -1609,34 +1613,9 @@ void run_multi_source_flood_fairness_acceptance(std::size_t flood_source_count,
     const IpEndpoint listener_ep =
         IpEndpoint::loopback(ntohs(listen_addr.sin_port));
 
-    // Continuously accept and immediately close completed honest connections.
-    std::atomic<int> accepted_count {0};
-    std::atomic<bool> stop_acceptor {false};
-    std::thread acceptor([&] {
-        while (!stop_acceptor.load(std::memory_order_acquire)) {
-            const SRTSOCKET child =
-                srt_accept(listener.handle, nullptr, nullptr);
-            if (child == SRT_INVALID_SOCK) {
-                break;
-            }
-            accepted_count.fetch_add(1, std::memory_order_release);
-            (void)srt_close(child);
-        }
-    });
-    struct AcceptorGuard {
-        SocketCloser& listener;
-        std::atomic<bool>& stop;
-        std::thread& th;
-        ~AcceptorGuard()
-        {
-            stop.store(true, std::memory_order_release);
-            listener.reset();
-            if (th.joinable()) {
-                th.join();
-            }
-        }
-    } acceptor_guard {listener, stop_acceptor, acceptor};
-
+    // The listener may publish a child before the caller finishes connecting.
+    // Accept and close it only after the caller has completed the handshake.
+    int accepted_count = 0;
     DelayProxy proxy(listener_ep);
     const auto proxy_addr = proxy.front_address();
 
@@ -1680,13 +1659,19 @@ void run_multi_source_flood_fairness_acceptance(std::size_t flood_source_count,
                 if (rc == 0) {
                     REQUIRE(m1_m3.has_value());
                     m1_to_m3_samples.push_back(*m1_m3);
-                    const int expected_accepted = total_honest_connects + 1;
+                    SocketCloser child;
                     const auto accept_deadline = Clock::now() + seconds {2};
-                    while (accepted_count.load(std::memory_order_acquire)
-                            < expected_accepted
-                        && Clock::now() < accept_deadline) {
+                    do {
+                        child.handle =
+                            srt_accept(listener.handle, nullptr, nullptr);
+                        if (child.handle != SRT_INVALID_SOCK) {
+                            break;
+                        }
+                        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EASYNCRCV);
                         std::this_thread::sleep_for(milliseconds {2});
-                    }
+                    } while (Clock::now() < accept_deadline);
+                    REQUIRE(child.handle != SRT_INVALID_SOCK);
+                    ++accepted_count;
                     connected = true;
                     break;
                 }
@@ -1750,8 +1735,10 @@ void run_multi_source_flood_fairness_acceptance(std::size_t flood_source_count,
     REQUIRE(total_drops > 0U);
     REQUIRE(st.pending_setups_high_water > 0U);
     REQUIRE(flood.m1_sent.load() >= flood_source_count * 10U);
-    REQUIRE_EQ(
-        accepted_count.load(std::memory_order_acquire), total_honest_connects);
+    REQUIRE_EQ(accepted_count, total_honest_connects);
+    SocketCloser extra {srt_accept(listener.handle, nullptr, nullptr)};
+    REQUIRE_EQ(extra.handle, SRT_INVALID_SOCK);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EASYNCRCV);
 }
 
 } // namespace

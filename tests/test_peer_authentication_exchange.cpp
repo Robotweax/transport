@@ -3244,8 +3244,6 @@ TEST(parallel_listener_setup_configurable_per_ip_quota_and_rss_budget)
         }
     } cleanup;
 
-    const auto listener = srt_create_socket();
-    REQUIRE(listener != SRT_INVALID_SOCK);
     struct SocketGuard {
         SRTSOCKET s = SRT_INVALID_SOCK;
         ~SocketGuard()
@@ -3254,7 +3252,13 @@ TEST(parallel_listener_setup_configurable_per_ip_quota_and_rss_budget)
                 (void)srt_close(s);
             }
         }
-    } guard {listener};
+    };
+    SocketGuard guards[3];
+    for (auto& guard : guards) {
+        guard.s = srt_create_socket();
+        REQUIRE(guard.s != SRT_INVALID_SOCK);
+    }
+    const auto listener = guards[0].s;
 
     // Default per-IP quota is 2; bounds are 1..64.
     std::int32_t quota = 0;
@@ -3286,58 +3290,67 @@ TEST(parallel_listener_setup_configurable_per_ip_quota_and_rss_budget)
         0);
     REQUIRE_EQ(quota, 64);
 
-    constexpr std::string_view password = "packet adapter test passphrase";
-    const int gcm = 2;
-    const int key_length = 16;
-    const int enabled = 1;
-    const int conntimeo = 6000;
-    REQUIRE_EQ(srt_setsockflag(listener, SRTO_PASSPHRASE, password.data(),
-                   static_cast<int>(password.size())),
-        0);
-    REQUIRE_EQ(
-        srt_setsockflag(listener, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)), 0);
-    REQUIRE_EQ(srt_setsockflag(
-                   listener, SRTO_PBKEYLEN, &key_length, sizeof(key_length)),
-        0);
-    REQUIRE_EQ(srt_setsockflag(listener, SRTO_ROBOTWEAX_SESSIONAUTH, &enabled,
-                   sizeof(enabled)),
-        0);
-    REQUIRE_EQ(srt_setsockflag(listener, SRTO_ROBOTWEAX_PEERAUTH_POLICY,
-                   &enabled, sizeof(enabled)),
-        0);
-    REQUIRE_EQ(srt_setsockflag(
-                   listener, SRTO_ROBOTWEAX_PEERAUTH_KEY, scalar(2).data(), 32),
-        0);
-    REQUIRE_EQ(srt_setsockflag(listener, SRTO_ROBOTWEAX_PEERAUTH_TRUSTED,
-                   public_key(1).data(), 64),
-        0);
-    REQUIRE_EQ(srt_setsockflag(
-                   listener, SRTO_CONNTIMEO, &conntimeo, sizeof(conntimeo)),
-        0);
+    const auto listen_on_loopback = [&](SRTSOCKET handle) {
+        if (handle != listener) {
+            REQUIRE_EQ(srt_setsockflag(handle,
+                           SRTO_ROBOTWEAX_PEERAUTH_MAX_SETUP_PER_IP, &max_quota,
+                           sizeof(max_quota)),
+                0);
+        }
+        constexpr std::string_view password = "packet adapter test passphrase";
+        const int gcm = 2;
+        const int key_length = 16;
+        const int enabled = 1;
+        const int conntimeo = 6000;
+        REQUIRE_EQ(srt_setsockflag(handle, SRTO_PASSPHRASE, password.data(),
+                       static_cast<int>(password.size())),
+            0);
+        REQUIRE_EQ(
+            srt_setsockflag(handle, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)), 0);
+        REQUIRE_EQ(srt_setsockflag(
+                       handle, SRTO_PBKEYLEN, &key_length, sizeof(key_length)),
+            0);
+        REQUIRE_EQ(srt_setsockflag(handle, SRTO_ROBOTWEAX_SESSIONAUTH, &enabled,
+                       sizeof(enabled)),
+            0);
+        REQUIRE_EQ(srt_setsockflag(handle, SRTO_ROBOTWEAX_PEERAUTH_POLICY,
+                       &enabled, sizeof(enabled)),
+            0);
+        REQUIRE_EQ(srt_setsockflag(handle, SRTO_ROBOTWEAX_PEERAUTH_KEY,
+                       scalar(2).data(), 32),
+            0);
+        REQUIRE_EQ(srt_setsockflag(handle, SRTO_ROBOTWEAX_PEERAUTH_TRUSTED,
+                       public_key(1).data(), 64),
+            0);
+        REQUIRE_EQ(srt_setsockflag(
+                       handle, SRTO_CONNTIMEO, &conntimeo, sizeof(conntimeo)),
+            0);
 
-    sockaddr_in address {};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    REQUIRE_EQ(srt_bind(listener, reinterpret_cast<const sockaddr*>(&address),
-                   sizeof(address)),
-        0);
-    REQUIRE_EQ(srt_listen(listener, 64), 0);
-    int addr_size = sizeof(address);
-    REQUIRE_EQ(srt_getsockname(
-                   listener, reinterpret_cast<sockaddr*>(&address), &addr_size),
-        0);
-    const IpEndpoint destination =
-        IpEndpoint::loopback(ntohs(address.sin_port));
+        sockaddr_in address {};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        REQUIRE_EQ(srt_bind(handle, reinterpret_cast<const sockaddr*>(&address),
+                       sizeof(address)),
+            0);
+        REQUIRE_EQ(srt_listen(handle, 64), 0);
+        int addr_size = sizeof(address);
+        REQUIRE_EQ(srt_getsockname(handle,
+                       reinterpret_cast<sockaddr*>(&address), &addr_size),
+            0);
+        return IpEndpoint::loopback(ntohs(address.sin_port));
+    };
 
-    // Open 64 concurrent pending silent setups (32 burst + 16 + 16 respecting
-    // the per-source crypto admission token bucket while staying inside the
-    // 3 s proof wait) and verify process RSS growth stays <= 16 MiB.
+    // Preserve the 64-setup process RSS measurement without asking one
+    // listener to exceed its 24-slot single-source limit.
+    const std::array destinations {listen_on_loopback(guards[0].s),
+        listen_on_loopback(guards[1].s), listen_on_loopback(guards[2].s)};
     const std::size_t rss_before = current_rss_bytes();
     std::vector<UdpSocket> silent_sockets(64);
     for (auto& udp : silent_sockets) {
         REQUIRE_EQ(udp.bind(IpEndpoint::loopback(0)), Error::none);
     }
-    const auto open_silent_batch = [&](std::size_t begin, std::size_t end) {
+    const auto open_silent_batch = [&](IpEndpoint destination,
+                                       std::size_t begin, std::size_t end) {
         std::array<std::byte, 1500> wire {};
         for (std::size_t i = begin; i < end; ++i) {
             auto options = peer_handshake_options(true);
@@ -3378,33 +3391,42 @@ TEST(parallel_listener_setup_configurable_per_ip_quota_and_rss_budget)
         }
     };
 
-    open_silent_batch(0, 32);
-    std::this_thread::sleep_for(milliseconds {1100});
-    open_silent_batch(32, 48);
-    std::this_thread::sleep_for(milliseconds {1100});
-    open_silent_batch(48, 64);
+    open_silent_batch(destinations[0], 0, 24);
+    open_silent_batch(destinations[1], 24, 48);
+    open_silent_batch(destinations[2], 48, 64);
+
+    std::uint64_t pending = 0;
+    for (const auto& guard : guards) {
+        ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1 stats {};
+        int size = static_cast<int>(sizeof(stats));
+        REQUIRE_EQ(srt_getsockflag(guard.s,
+                       SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS, &stats, &size),
+            0);
+        REQUIRE(stats.pending_setups_current <= 24U);
+        pending += stats.pending_setups_current;
+    }
+    REQUIRE_EQ(pending, 64U);
 
     const std::size_t rss_after = current_rss_bytes();
-    // AddressSanitizer retains freed transient allocations in quarantine, so
-    // enforce the strict 16 MiB process RSS budget on non-ASan builds.
-#if defined(__SANITIZE_ADDRESS__)
-    constexpr bool asan_enabled = true;
+    // ASan quarantine and TSan shadow memory contribute to process RSS.
+    // Keep the 64-setup check above active in instrumented builds.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    constexpr bool instrumented = true;
 #elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-    constexpr bool asan_enabled = true;
+    constexpr bool instrumented =
+        __has_feature(address_sanitizer) || __has_feature(thread_sanitizer);
 #else
-    constexpr bool asan_enabled = false;
+    constexpr bool instrumented = false;
 #endif
-#else
-    constexpr bool asan_enabled = false;
-#endif
-    if (!asan_enabled && rss_before != 0U && rss_after > rss_before) {
+    if (!instrumented && rss_before != 0U && rss_after > rss_before) {
         constexpr std::size_t budget_bytes = 16U * 1024U * 1024U;
         REQUIRE(rss_after - rss_before <= budget_bytes);
     }
 
-    REQUIRE_EQ(srt_close(guard.s), 0);
-    guard.s = SRT_INVALID_SOCK;
+    for (auto& guard : guards) {
+        REQUIRE_EQ(srt_close(guard.s), 0);
+        guard.s = SRT_INVALID_SOCK;
+    }
 }
 
 TEST(parallel_listener_setup_flight_assembler_and_credentials_seams)
@@ -13585,7 +13607,7 @@ TEST(peer_auth_in_memory_listener_stale_eviction_not_defeated_by_m2_retries)
 
     // With conntimeo = 2000 ms (proof_wait = 1000 ms), M2 retries / dup M1 /
     // bad M3 / early DATA must not extend silent1's stale age past 1000 ms,
-    // while silent2 (admitted 350 ms later) stays protected inside its own
+    // while silent2 (admitted 600 ms later) stays protected inside its own
     // proof wait when silent1 is evicted/reaped.
     InMemoryPeerAuthListener harness(2000, 2);
 
@@ -13622,9 +13644,9 @@ TEST(peer_auth_in_memory_listener_stale_eviction_not_defeated_by_m2_retries)
     REQUIRE(open_caller_to_m2(21001, silent1, m1_1, m2_1));
     const auto silent1_admitted_at = Clock::now();
 
-    // Admit silent2 350 ms after silent1 so silent1 passes its 1000 ms proof
+    // Admit silent2 600 ms after silent1 so silent1 passes its 1000 ms proof
     // wait while silent2 is still well inside its own 1000 ms proof wait.
-    std::this_thread::sleep_until(silent1_admitted_at + 350ms);
+    std::this_thread::sleep_until(silent1_admitted_at + 600ms);
 
     auto opts2 = peer_handshake_options(true);
     auto cfg2 = peer_handshake_configuration(true, opts2);
@@ -13644,11 +13666,11 @@ TEST(peer_auth_in_memory_listener_stale_eviction_not_defeated_by_m2_retries)
         REQUIRE(!open_caller_to_m2(21003, blocked, m1_3, m2_3, 250ms));
     }
 
-    // At +600 ms (AFTER silent2 was admitted), inject duplicate M1 + invalid M3
+    // At +850 ms (AFTER silent2 was admitted), inject duplicate M1 + invalid M3
     // + early DATA to silent1 while multiple 250 ms M2 retry ticks also fire.
     // If any of these refreshed silent1's last_progress, silent1 would appear
     // newer than silent2 and stale eviction would evict silent2 instead!
-    std::this_thread::sleep_until(silent1_admitted_at + 600ms);
+    std::this_thread::sleep_until(silent1_admitted_at + 850ms);
     const auto decoded_m2_1 = decode_handshake_datagram(m2_1);
     REQUIRE(decoded_m2_1);
     const std::uint32_t child1_id = decoded_m2_1.message.packet.socket_id;
@@ -13681,13 +13703,44 @@ TEST(peer_auth_in_memory_listener_stale_eviction_not_defeated_by_m2_retries)
             IpEndpoint::loopback(21001));
     }
 
-    // Sleep until silent1 (~1080 ms old) has passed its 1000 ms proof wait
-    // while silent2 (~730 ms old) is still inside its own 1000 ms proof wait.
-    std::this_thread::sleep_until(silent1_admitted_at + 1080ms);
-    REQUIRE(Clock::now() - silent1_admitted_at < 1250ms);
+    // Observe the actual timeout instead of racing the listener retry tick.
+    // The failed-proof cooldown permits only one pending setup from this
+    // source. Complete the protected second setup before retrying admission.
+    const auto expiry_limit = silent1_admitted_at + 1400ms;
+    ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1 stats {};
+    do {
+        int size = static_cast<int>(sizeof(stats));
+        REQUIRE_EQ(srt_getsockflag(harness.listener,
+                       SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS, &stats, &size),
+            0);
+        if (stats.evictions_stale == 1U && stats.pending_setups_current == 1U)
+            break;
+        std::this_thread::sleep_for(2ms);
+    } while (Clock::now() < expiry_limit);
+    REQUIRE_EQ(stats.evictions_stale, 1U);
+    REQUIRE_EQ(stats.pending_setups_current, 1U);
 
-    // Honest caller from the SAME /32 source must evict the OLDER entry
-    // (silent1) while preserving silent2!
+    // Complete silent2 from its original M2, without a new M1.
+    const IpEndpoint peer2 = IpEndpoint::loopback(21002);
+    std::size_t cursor2 = harness.wire.packet_count();
+    const auto step2 = silent2.receive(m2_2, Clock::now());
+    REQUIRE(!step2.failed);
+    REQUIRE_EQ(step2.size, 2U);
+    harness.inject(step2.outgoing[0].view(), peer2);
+    harness.inject(step2.outgoing[1].view(), peer2);
+    while (!silent2.ready(Clock::now())) {
+        std::vector<std::byte> pkt;
+        REQUIRE(harness.wire.wait_for_peer(peer2, cursor2, pkt, 3000ms));
+        const auto next = silent2.receive(pkt, Clock::now());
+        REQUIRE(!next.failed);
+        for (std::size_t i = 0; i < next.size; ++i) {
+            harness.inject(next.outgoing[i].view(), peer2);
+        }
+    }
+    const SRTSOCKET silent2_accepted = harness.wait_accept(3000ms);
+    REQUIRE(silent2_accepted != SRT_INVALID_SOCK);
+
+    // A verified peer clears the cooldown for subsequent connections.
     auto honest_opts = peer_handshake_options(true);
     auto honest_cfg = peer_handshake_configuration(true, honest_opts);
     honest_cfg.local_socket_id = 4104U;
@@ -13714,10 +13767,9 @@ TEST(peer_auth_in_memory_listener_stale_eviction_not_defeated_by_m2_retries)
     }
     const SRTSOCKET honest_accepted = harness.wait_accept(3000ms);
     REQUIRE(honest_accepted != SRT_INVALID_SOCK);
-    REQUIRE(Clock::now() - silent1_admitted_at < 2800ms);
+    REQUIRE(silent2_accepted != honest_accepted);
 
-    // 1. Verify silent1 WAS evicted: delivering silent1's valid M3 + KMREQ on
-    //    its original child route elicits no reply and no accept.
+    // The first setup's original route must no longer accept a late proof.
     {
         const IpEndpoint peer1 = IpEndpoint::loopback(21001);
         std::size_t cursor1 = harness.wire.packet_count();
@@ -13729,28 +13781,6 @@ TEST(peer_auth_in_memory_listener_stale_eviction_not_defeated_by_m2_retries)
         REQUIRE_EQ(
             srt_accept(harness.listener, nullptr, nullptr), SRT_INVALID_SOCK);
     }
-
-    // 2. Complete silent2's EXISTING handshake (from m2_2, without sending a
-    //    new M1!) to prove stale eviction removed silent1 rather than silent2!
-    const IpEndpoint peer2 = IpEndpoint::loopback(21002);
-    std::size_t cursor2 = harness.wire.packet_count();
-    const auto step2 = silent2.receive(m2_2, Clock::now());
-    REQUIRE(!step2.failed);
-    REQUIRE_EQ(step2.size, 2U);
-    harness.inject(step2.outgoing[0].view(), peer2);
-    harness.inject(step2.outgoing[1].view(), peer2);
-    while (!silent2.ready(Clock::now())) {
-        std::vector<std::byte> pkt;
-        REQUIRE(harness.wire.wait_for_peer(peer2, cursor2, pkt, 3000ms));
-        const auto next = silent2.receive(pkt, Clock::now());
-        REQUIRE(!next.failed);
-        for (std::size_t i = 0; i < next.size; ++i) {
-            harness.inject(next.outgoing[i].view(), peer2);
-        }
-    }
-    const SRTSOCKET silent2_accepted = harness.wait_accept(3000ms);
-    REQUIRE(silent2_accepted != SRT_INVALID_SOCK);
-    REQUIRE(silent2_accepted != honest_accepted);
 }
 
 TEST(
