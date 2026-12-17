@@ -1,9 +1,9 @@
 # Debian, Ubuntu, Fedora and Enterprise Linux package prototypes
 
-These distribution recipes build the immutable Robotweax Transport 0.5.0 source
-revision `7a28a3907029e8032f53400458412099c30da7e8`, not the repository
+These distribution recipes build the immutable Robotweax Transport 0.5.1 source
+revision `19bfd88947279626664122adbc4671884231cd4b`, not the repository
 checkout. The source archive SHA-256 is
-`3c0038a60e4d1369cc8de90b0376df5a21538885ab8abad9db341cc033550bd1`.
+`8d115cb39a068805ce68386b714742d24b61df75ef4a0fc48249b4703ec2cd18`.
 The CI workflow verifies this hash before starting a container.
 
 `qualify-deb.sh` builds `librobotweax-srt0.5` and `librobotweax-srt-dev` on
@@ -28,8 +28,8 @@ bootstraps a minimal trixie root filesystem with `mmdebstrap` from
 APT's `Signed-By` option. That 2012 key has only SHA-1
 self-signatures, which Debian 13's `sqv` verifier rejects, so the bootstrap
 verifies with `gpgv`; Raspberry Pi OS itself trusts the same key. Binary Debian packages carry a per-release version,
-for example `0.5.0-1~ubuntu26.04` or `0.5.0-1~debian13`; the source upload keeps
-`0.5.0-1`. RPMs are told apart by their `%{?dist}` tag (`.fc44`, `.el9`, `.el10`). Both install Robotweax-specific library, headers,
+for example `0.5.1-1~ubuntu26.04` or `0.5.1-1~debian13`; the source upload keeps
+`0.5.1-1`. RPMs are told apart by their `%{?dist}` tag (`.fc44`, `.el9`, `.el10`). Both install Robotweax-specific library, headers,
 CMake target and pkg-config metadata; they leave the existing Haivision SRT
 package in place. The qualification scripts build packages, install and run
 Robotweax consumers before and after installing Haivision, then remove
@@ -37,7 +37,7 @@ Robotweax and rerun the Haivision consumer.
 
 The source package targets the Ubuntu `resolute` series. With `SOURCE_PACKAGE=1`
 (set in CI for Ubuntu 26.04 amd64 only) the test also creates an
-unsigned `robotweax-srt_0.5.0-1_source.changes`, `.dsc`, packaging diff
+unsigned `robotweax-srt_0.5.1-1_source.changes`, `.dsc`, packaging diff
 and the original tarball. Lintian checks the source package, and extraction
 checks that the original tarball is byte-for-byte the pinned upstream archive.
 The Fedora test creates an SRPM, checks its MIT license metadata and extracts

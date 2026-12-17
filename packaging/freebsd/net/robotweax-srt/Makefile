@@ -1,6 +1,5 @@
 PORTNAME=	robotweax-srt
-DISTVERSIONPREFIX=	v
-DISTVERSION=	0.5.0
+DISTVERSION=	0.5.1
 CATEGORIES=	net
 
 MAINTAINER=	freebsd-ports@robotweax.ai
@@ -14,6 +13,7 @@ USES=		cmake compiler:c++20-lang ssl
 USE_GITHUB=	yes
 GH_ACCOUNT=	Robotweax
 GH_PROJECT=	transport
+GH_TAGNAME=	19bfd88947279626664122adbc4671884231cd4b
 USE_LDCONFIG=	yes
 
 CMAKE_ARGS=	-DROBOTWEAX_SRT_INSTALL_LAYOUT=namespaced \

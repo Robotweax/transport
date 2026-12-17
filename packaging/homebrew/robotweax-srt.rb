@@ -1,9 +1,9 @@
 class RobotweaxSrt < Formula
   desc "Robotweax Transport"
   homepage "https://github.com/Robotweax/transport"
-  url "https://github.com/Robotweax/transport/archive/7a28a3907029e8032f53400458412099c30da7e8.tar.gz"
-  version "0.5.0"
-  sha256 "3c0038a60e4d1369cc8de90b0376df5a21538885ab8abad9db341cc033550bd1"
+  url "https://github.com/Robotweax/transport/archive/19bfd88947279626664122adbc4671884231cd4b.tar.gz"
+  version "0.5.1"
+  sha256 "8d115cb39a068805ce68386b714742d24b61df75ef4a0fc48249b4703ec2cd18"
   license "MIT"
 
   depends_on "cmake" => :build

@@ -1,10 +1,10 @@
 Name:           robotweax-srt
-Version:        0.5.0
+Version:        0.5.1
 Release:        1%{?dist}
 Summary:        Robotweax Transport library
 License:        MIT
 URL:            https://github.com/Robotweax/transport
-Source0:        https://github.com/Robotweax/transport/archive/7a28a3907029e8032f53400458412099c30da7e8.tar.gz
+Source0:        https://github.com/Robotweax/transport/archive/19bfd88947279626664122adbc4671884231cd4b.tar.gz
 BuildRequires:  cmake
 BuildRequires:  gcc-c++
 BuildRequires:  openssl-devel >= 3.0
@@ -24,7 +24,7 @@ Headers, CMake target and pkg-config metadata for Robotweax Transport.
 Consumers explicitly select this provider at build time.
 
 %prep
-%autosetup -n transport-7a28a3907029e8032f53400458412099c30da7e8
+%autosetup -n transport-19bfd88947279626664122adbc4671884231cd4b
 
 %build
 %cmake \
@@ -55,6 +55,9 @@ Consumers explicitly select this provider at build time.
 %{_datadir}/robotweax_srt/abi/
 
 %changelog
+* Thu Dec 17 2026 Robotweax GmbH <srtpioneer@proton.me> - 0.5.1-1
+- Package Robotweax Transport 0.5.1 from the frozen source commit preserving SONAME 0.5
+
 * Tue Dec 15 2026 Robotweax GmbH <srtpioneer@proton.me> - 0.5.0-1
 - Package Robotweax Transport 0.5.0 from the frozen source commit with SONAME 0.5 and default-ON security extensions
 

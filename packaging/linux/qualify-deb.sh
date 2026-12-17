@@ -4,7 +4,7 @@
 # upload; CI does that once, on the primary Ubuntu target.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-echo "3c0038a60e4d1369cc8de90b0376df5a21538885ab8abad9db341cc033550bd1  /source.tar.gz" | sha256sum --check -
+echo "8d115cb39a068805ce68386b714742d24b61df75ef4a0fc48249b4703ec2cd18  /source.tar.gz" | sha256sum --check -
 
 # Distribution mirrors (Raspbian in particular) drop connections now and then.
 echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80robotweax-retries
@@ -12,20 +12,20 @@ apt-get update
 apt-get install -y --no-install-recommends build-essential cmake debhelper dpkg-dev lintian libssl-dev pkgconf
 mkdir -p /build /out
 cd /build
-cp /source.tar.gz robotweax-srt_0.5.0.orig.tar.gz
+cp /source.tar.gz robotweax-srt_0.5.1.orig.tar.gz
 tar -xf /source.tar.gz
-mv transport-7a28a3907029e8032f53400458412099c30da7e8 robotweax-srt-0.5.0
-cp -R /work/packaging/debian robotweax-srt-0.5.0/debian
-cd robotweax-srt-0.5.0
+mv transport-19bfd88947279626664122adbc4671884231cd4b robotweax-srt-0.5.1
+cp -R /work/packaging/debian robotweax-srt-0.5.1/debian
+cd robotweax-srt-0.5.1
 
 if [[ "${SOURCE_PACKAGE:-0}" == 1 ]]; then
   dpkg-buildpackage -S -us -uc
   cd /build
-  dpkg-source -x robotweax-srt_0.5.0-1.dsc /build/source-reextract
-  cmp robotweax-srt_0.5.0.orig.tar.gz /source.tar.gz
-  lintian --tag-display-limit 0 robotweax-srt_0.5.0-1.dsc
+  dpkg-source -x robotweax-srt_0.5.1-1.dsc /build/source-reextract
+  cmp robotweax-srt_0.5.1.orig.tar.gz /source.tar.gz
+  lintian --tag-display-limit 0 robotweax-srt_0.5.1-1.dsc
   cp /build/*.dsc /build/*_source.changes /build/*_source.buildinfo /build/*.debian.tar.xz /build/*.orig.tar.gz /out/
-  cd robotweax-srt-0.5.0
+  cd robotweax-srt-0.5.1
 fi
 
 # Each distribution release gets its own binary version, so packages built for
@@ -38,7 +38,7 @@ if [[ "$ID" == raspbian ]]; then
   # these packages support Raspberry Pi 2 and newer, not Pi 1 or Pi Zero (v1).
   export DEB_CFLAGS_APPEND="-march=armv7-a+fp" DEB_CXXFLAGS_APPEND="-march=armv7-a+fp"
 fi
-binary_version="0.5.0-1~${ID}${VERSION_ID}"
+binary_version="0.5.1-1~${ID}${VERSION_ID}"
 maintainer=$(sed -n 's/^ -- \(.*>\)  .*/\1/p' debian/changelog | head -n 1)
 {
   printf 'robotweax-srt (%s) %s; urgency=medium\n\n' "$binary_version" "${VERSION_CODENAME:-unstable}"
@@ -56,7 +56,7 @@ dpkg-deb --ctrl-tarfile "${runtime_deb[0]}" | tar -xOf - ./shlibs > /build/robot
 grep -Eq '^librobotweax-srt 0[.]5 librobotweax-srt0[.]5([[:space:]]|$)' /build/robotweax-shlibs
 
 apt-get install -y "${runtime_deb[0]}" "${dev_deb[0]}"
-test "$(pkg-config --modversion robotweax-srt)" = 0.5.0
+test "$(pkg-config --modversion robotweax-srt)" = 0.5.1
 cmake -S /work/packaging/tests -B /build/standalone -DTEST_HAIVISION=OFF -DCMAKE_BUILD_TYPE=Release
 cmake --build /build/standalone
 ctest --test-dir /build/standalone --output-on-failure
