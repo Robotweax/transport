@@ -1016,7 +1016,9 @@ int GroupRegistry::get_io_option(
     if (option == SRTO_ROBOTWEAX_NPD_POLICY
         || option == SRTO_ROBOTWEAX_NPD_STATS
         || option == SRTO_ROBOTWEAX_DONTFRAG
-        || option == SRTO_ROBOTWEAX_PMTU_STATS) {
+        || option == SRTO_ROBOTWEAX_PMTU_STATS
+        || option == SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS
+        || option == SRTO_ROBOTWEAX_PEERAUTH_STALE_MS) {
         set_last_error(SRT_EINVOP);
         return SRT_ERROR;
     }
@@ -1359,6 +1361,8 @@ int GroupRegistry::set_io_option(SRTSOCKET group, SRT_SOCKOPT option,
         || option == SRTO_ROBOTWEAX_NPD_POLICY
         || option == SRTO_ROBOTWEAX_DONTFRAG
         || option == SRTO_ROBOTWEAX_PMTU_STATS
+        || option == SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS
+        || option == SRTO_ROBOTWEAX_PEERAUTH_STALE_MS
         || option == SRTO_ROBOTWEAX_ACP1_ACTIVE
         || option == SRTO_ROBOTWEAX_PATHID
         || option == SRTO_ROBOTWEAX_PEER_IDENTITY

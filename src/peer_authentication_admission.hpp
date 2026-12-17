@@ -96,6 +96,10 @@ public:
     {
         return state_ == State::failed;
     }
+    [[nodiscard]] bool bad_secret() const noexcept
+    {
+        return bad_secret_;
+    }
     [[nodiscard]] bool receiver_key_secured() const noexcept
     {
         return crypto_ && crypto_->receiver_state() == CryptoState::secured;
@@ -185,6 +189,7 @@ private:
     std::array<std::byte, 64> peer_ {};
     std::optional<std::uint8_t> agreed_flags_;
     bool acp1_controls_ = false;
+    bool bad_secret_ = false;
 };
 
 } // namespace robotweax::srt::peer_authentication

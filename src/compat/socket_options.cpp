@@ -1,7 +1,8 @@
 #include "compat/socket_registry.hpp"
 
-#include "compat/error_state.hpp"
 #include "compat/buffer_size.hpp"
+#include "compat/connection.hpp"
+#include "compat/error_state.hpp"
 #include "compat/readiness.hpp"
 #include "compat/socket_io.hpp"
 
@@ -138,6 +139,7 @@ template <typename Value>
         || option == SRTO_ROBOTWEAX_PEERAUTH_KEY
         || option == SRTO_ROBOTWEAX_PEERAUTH_TRUSTED
         || option == SRTO_ROBOTWEAX_PEERAUTH_MAX_SETUP_PER_IP
+        || option == SRTO_ROBOTWEAX_PEERAUTH_STALE_MS
         || option == SRTO_ROBOTWEAX_PEERAUTH_MODE
         || option == SRTO_ROBOTWEAX_PEERAUTH_COMPAT_NO_ACP1
         || option == SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT
@@ -221,6 +223,25 @@ int get_socket_option(
         return 0;
     }
 #endif
+    if (option == SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS) {
+        std::shared_ptr<ListenerRuntime> listener_runtime;
+        {
+            std::lock_guard lock(socket.mutex);
+            if (socket.state == SRTS_CLOSED) {
+                set_last_error(SRT_EINVSOCK);
+                return SRT_ERROR;
+            }
+            listener_runtime = socket.listener_runtime;
+        }
+        ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1 stats {};
+        if (listener_runtime != nullptr) {
+            stats = listener_runtime->admission_stats();
+        } else {
+            stats.abi_version = ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_VERSION;
+            stats.struct_size = static_cast<std::uint32_t>(sizeof(stats));
+        }
+        return write_value(value, value_size, stats);
+    }
     if (option == SRTO_EVENT || option == SRTO_SNDDATA
 #if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
         || option == SRTO_ROBOTWEAX_SERVICE_STATS
@@ -730,6 +751,13 @@ int get_socket_option(
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         return write_value(
             value, value_size, options.peer_auth_max_setup_per_ip);
+#else
+        return unsupported_option();
+#endif
+    case SRTO_ROBOTWEAX_PEERAUTH_STALE_MS:
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        return write_value(
+            value, value_size, options.peer_auth_stale_milliseconds);
 #else
         return unsupported_option();
 #endif
@@ -2007,6 +2035,22 @@ static int set_socket_option_value(SocketRecord& socket, SRT_SOCKOPT option,
         return unsupported_option();
 #endif
     }
+    case SRTO_ROBOTWEAX_PEERAUTH_STALE_MS: {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED) {
+            return unsupported_option();
+        }
+        std::int32_t parsed = 0;
+        if (!read_value(value, value_size, parsed)
+            || (parsed != 0 && (parsed < 1'000 || parsed > 60'000))) {
+            return invalid_parameter();
+        }
+        options.peer_auth_stale_milliseconds = parsed;
+        return 0;
+#else
+        return unsupported_option();
+#endif
+    }
     case SRTO_ROBOTWEAX_ACP1_REQUIRED: {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
         bool parsed = false;
@@ -2079,6 +2123,7 @@ static int set_socket_option_value(SocketRecord& socket, SRT_SOCKOPT option,
     case SRTO_ROBOTWEAX_PEER_HANDSHAKE:
     case SRTO_ROBOTWEAX_NPD_STATS:
     case SRTO_ROBOTWEAX_PMTU_STATS:
+    case SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS:
     case SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS:
     case SRTO_ROBOTWEAX_PEER_IDENTITY:
     case SRTO_KMSTATE:

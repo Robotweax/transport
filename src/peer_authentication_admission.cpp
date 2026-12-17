@@ -104,8 +104,10 @@ Error Admission::configure(const SocketOptions& options, Time deadline,
 }
 Error Admission::proof_result(Error error) noexcept
 {
-    if (exchange_.failed())
+    if (exchange_.failed()) {
+        bad_secret_ = bad_secret_ || exchange_.bad_secret();
         abort();
+    }
     return error;
 }
 Error Admission::prepare_offer(

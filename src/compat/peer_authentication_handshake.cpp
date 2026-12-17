@@ -61,6 +61,10 @@ bool PeerAuthenticationHandshake::active(Time now) noexcept
     if (now >= deadline_
         || (!caller_ && state_ == State::proofs && now >= proof_deadline_)
         || (!caller_ && state_ == State::keys && now >= km_deadline_)) {
+        if (!caller_ && state_ == State::proofs
+            && (now >= proof_deadline_ || now >= deadline_)) {
+            proof_timed_out_ = true;
+        }
         abort();
         return false;
     }
@@ -74,6 +78,8 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::finish(
         && (state_ == State::keys || state_ == State::ready
             || state_ == State::released);
     result.private_changed_m1_refused = changed_m1_refused_;
+    result.bad_secret = bad_secret_;
+    result.proof_timed_out = proof_timed_out_;
     result.failed = state_ == State::failed;
     return result;
 }
@@ -502,6 +508,7 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::receive(
             key_packet.control.subtype == authenticated_key_response_subtype,
             key_packet.payload, response, written, now);
         if (admission_.failed()) {
+            bad_secret_ = bad_secret_ || admission_.bad_secret();
             fail(result, result.error);
             return finish(result);
         }
@@ -573,11 +580,12 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::receive(
         // record is dropped.
         // On a caller, require the learned syn_cookie once induction completes
         // (State::proofs and later). Once M2 is verified (State::keys), drop
-        // any non-UNSECURE or wrong-cookie packet (preventing attacker-chosen
+        // any non-allowed or wrong-cookie packet (preventing attacker-chosen
         // SRT_ECONNREJ spoofing) and drop ALL unauthenticated packets once
         // authenticated KM progress begins or State::ready is reached; before
-        // authenticated KM progress, a cookie-matched SRT_REJ_UNSECURE still
-        // fails promptly as SRT_ESECFAIL (wrong passphrase / late proof).
+        // authenticated KM progress, a cookie-matched SRT_REJ_UNSECURE,
+        // SRT_REJ_BADSECRET (HYBRID_PSK wrong passphrase), or SRT_REJ_BACKLOG
+        // (listener accept queue full) fails promptly with its wire code.
         if (caller_) {
             if (state_ == State::ready) {
                 result.error = Error::authentication_failure;
@@ -594,7 +602,9 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::receive(
             if (state_ == State::keys) {
                 if (admission_.receiver_key_secured()
                     || admission_.sender_key_ready()
-                    || request != 1'000 + SRT_REJ_UNSECURE) {
+                    || (request != 1'000 + SRT_REJ_UNSECURE
+                        && request != 1'000 + SRT_REJ_BADSECRET
+                        && request != 1'000 + SRT_REJ_BACKLOG)) {
                     result.error = Error::authentication_failure;
                     return finish(result);
                 }
@@ -758,6 +768,7 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::receive(
             return finish(result);
         }
         if (admission_.failed()) {
+            bad_secret_ = bad_secret_ || admission_.bad_secret();
             fail(result, result.error);
             return finish(result);
         }

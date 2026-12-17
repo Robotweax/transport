@@ -356,6 +356,18 @@ typedef enum SRT_SOCKOPT {
     SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS = 0x0100002a,
     /** Local read-only ROBOTWEAX_SRT_SERVICE_STATS for a service filter. */
     SRTO_ROBOTWEAX_SERVICE_STATS = 0x0100002b,
+    /** Read-only cumulative ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1 snapshot
+     * on a listener socket; no clear-on-read. Reports current and peak pending
+     * setups, evictions by reason, silent drops by reason, and explicit
+     * SRT_REJ_BACKLOG rejections sent. Returns SRT_EINVOP on group handles. */
+    SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS = 0x0100002c,
+    /** PRE int32_t, 0 (default: automatic, equal to the listener's effective
+     * proof wait) or 1000..60000 ms (must be >= the listener's effective proof
+     * wait at listen/admission time). Sets the minimum stale age before an
+     * unverified peer-auth setup becomes eligible for eviction. Available only
+     * when built with ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH; returns
+     * SRT_EINVOP otherwise. */
+    SRTO_ROBOTWEAX_PEERAUTH_STALE_MS = 0x0100002d,
 #ifdef ENABLE_AEAD_API_PREVIEW
     SRTO_CRYPTOMODE = 62,
 #endif
@@ -412,6 +424,49 @@ typedef struct ROBOTWEAX_SRT_PmtuStatsV1_ {
     uint32_t last_refused_bytes;
     uint32_t last_system_error;
 } ROBOTWEAX_SRT_PMTU_STATS_V1;
+
+#define ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_VERSION 1u
+
+/* Read-only cumulative listener admission, flood-eviction, and backlog
+ * snapshot; no clear-on-read. Supply at least sizeof(V1); success writes
+ * exactly sizeof(V1) with abi_version=1 and struct_size=sizeof(V1).
+ *
+ * pending_setups_current: pending setups currently tracked by the listener.
+ * pending_setups_high_water: highest pending_setups_current observed.
+ * evictions_stale: unverified setups removed upon exceeding their effective
+ *   stale/proof-wait age without completing proof verification.
+ * evictions_source_cap: expired unverified setups evicted to admit a new
+ *   setup from the same normalized source at its per-source cap.
+ * evictions_table_full: expired unverified setups evicted under global
+ *   pending-table or penalized-source quota pressure to admit another source.
+ * drops_source_cap: claims silently dropped because the source is at its
+ *   per-source cap with no expired entry eligible for eviction.
+ * drops_table_full: claims silently dropped because the global pending
+ *   table or penalized-source quota is full with no evictable entry.
+ * drops_admission_budget: claims silently dropped because the pre-crypto
+ *   or group-overflow admission token bucket was exhausted.
+ * drops_backlog_full: callers dropped without an explicit SRT_REJ_BACKLOG
+ *   because the accept queue was full and the outbound backlog-rejection
+ *   budget was exhausted (or a late post-completion backlog race occurred).
+ * drops_duplicate: duplicate claims matching an active pending setup.
+ * backlog_rejections_sent: explicit SRT_REJ_BACKLOG (5, wire 1005)
+ *   rejections sent when the listener accept queue was full.
+ */
+typedef struct ROBOTWEAX_SRT_ListenerAdmissionStatsV1_ {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    uint64_t pending_setups_current;
+    uint64_t pending_setups_high_water;
+    uint64_t evictions_stale;
+    uint64_t evictions_source_cap;
+    uint64_t evictions_table_full;
+    uint64_t drops_source_cap;
+    uint64_t drops_table_full;
+    uint64_t drops_admission_budget;
+    uint64_t drops_backlog_full;
+    uint64_t drops_duplicate;
+    uint64_t backlog_rejections_sent;
+} ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1;
 
 /** Copied by srt_getsockflag/SRTO_ROBOTWEAX_PEER_HANDSHAKE; no initialization
  * required. Supply at least sizeof(V1); success writes exactly sizeof(V1).

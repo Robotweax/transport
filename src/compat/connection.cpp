@@ -1877,6 +1877,16 @@ int listen_socket(std::shared_ptr<SocketRecord> socket, int backlog,
             return fail(SRT_EINVOP);
 #endif
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        if (socket->public_options.peer_auth_stale_milliseconds > 0) {
+            const auto min_stale_ms =
+                PeerAuthenticationHandshake::listener_proof_wait(
+                    std::chrono::milliseconds {
+                        socket->public_options.connection_timeout_milliseconds})
+                    .count();
+            if (socket->public_options.peer_auth_stale_milliseconds
+                < min_stale_ms)
+                return fail(SRT_EINVPARAM);
+        }
         if (socket->group_admission_watch
             && (!socket->listen_callback
                 || !socket->public_options.group_connect))
@@ -3577,17 +3587,20 @@ private:
         const PeerAuthenticationHandshake::Result& result) noexcept
     {
         if (result.failed) {
-            // A listener's own reason (stream refused, application code) is
-            // reported as the legacy handshake reports it. UNSECURE, and any
-            // local proof failure, stay a security failure.
-            const bool peer_reason = result.rejection_reason >= 0
-                && result.rejection_reason != SRT_REJ_UNSECURE;
+            // A listener's own reason (stream refused, backlog, application
+            // code) is reported as SRT_ECONNREJ. UNSECURE, BADSECRET, and any
+            // local proof failure stay a security failure (SRT_ESECFAIL).
+            const bool security_failure = result.rejection_reason < 0
+                || result.rejection_reason == SRT_REJ_UNSECURE
+                || result.rejection_reason == SRT_REJ_BADSECRET;
+            const int reason = result.rejection_reason >= 0
+                ? result.rejection_reason
+                : SRT_REJ_UNSECURE;
             finish(Clock::now() >= overall_deadline_
                     ? fail_connect(*socket_, SRT_ENOSERVER)
-                    : peer_reason ? fail_connect(*socket_, SRT_ECONNREJ, 0,
-                                        result.rejection_reason)
-                                  : fail_connect(*socket_, SRT_ESECFAIL, 0,
-                                        SRT_REJ_UNSECURE));
+                    : security_failure
+                    ? fail_connect(*socket_, SRT_ESECFAIL, 0, reason)
+                    : fail_connect(*socket_, SRT_ECONNREJ, 0, reason));
             return false;
         }
         for (std::size_t i = 0; i < result.size; ++i) {
@@ -6221,7 +6234,12 @@ struct ListenerRuntime::SetupContext {
     }
 #endif
     IpEndpoint normalized_source {};
+    Clock::time_point created_at {};
+    Clock::time_point m2_sent_at {};
     Clock::time_point last_progress {};
+    std::chrono::milliseconds stale_eviction_age {1'500};
+    bool m2_sent = false;
+    bool peer_auth_backlog_checked = false;
     bool peer_auth_concurrent = false;
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     std::optional<robotweax_srt_private_ag1_selection_v1> live_ag1_selection;
@@ -6257,6 +6275,325 @@ void ListenerRuntime::set_front_unauthenticated_bytes_sent_for_testing(
     }
 }
 #endif
+
+namespace {
+
+[[nodiscard]] IpEndpoint normalize_admission_source(IpEndpoint source) noexcept
+{
+    source.port = 0;
+    if (source.is_ipv4_mapped_ipv6()) {
+        IpEndpoint v4 {};
+        std::copy_n(source.address.begin() + 12, 4, v4.address.begin());
+        return v4;
+    }
+    if (source.is_ipv6()) {
+        std::fill(
+            source.address.begin() + 8, source.address.end(), std::uint8_t {0});
+    }
+    return source;
+}
+
+} // namespace
+
+ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1
+ListenerRuntime::admission_stats() const noexcept
+{
+    std::lock_guard lock(mutex_);
+    ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1 snapshot = admission_stats_;
+    snapshot.abi_version = ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_VERSION;
+    snapshot.struct_size = static_cast<std::uint32_t>(sizeof(snapshot));
+    snapshot.pending_setups_current =
+        static_cast<std::uint64_t>(active_setups_.size());
+    return snapshot;
+}
+
+bool ListenerRuntime::is_penalized_source_locked(const IpEndpoint& normalized,
+    std::chrono::steady_clock::time_point now) const noexcept
+{
+    for (const auto& entry : failed_proof_sources_) {
+        if (entry.used && entry.source == normalized
+            && now < entry.expires_at) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ListenerRuntime::note_failed_proof_source_locked(
+    const IpEndpoint& normalized,
+    std::chrono::steady_clock::time_point now) noexcept
+{
+    FailedProofSourceEntry* target = nullptr;
+    for (auto& entry : failed_proof_sources_) {
+        if (entry.used && entry.source == normalized) {
+            entry.expires_at = now + failed_proof_cooldown;
+            return;
+        }
+        if (!entry.used) {
+            target = &entry;
+        } else if (target == nullptr
+            || (target->used
+                && (entry.expires_at <= now
+                    || entry.expires_at < target->expires_at))) {
+            target = &entry;
+        }
+    }
+    if (target != nullptr) {
+        *target = FailedProofSourceEntry {
+            .source = normalized,
+            .expires_at = now + failed_proof_cooldown,
+            .used = true,
+        };
+    }
+}
+
+void ListenerRuntime::clear_failed_proof_source_locked(
+    const IpEndpoint& normalized) noexcept
+{
+    for (auto& entry : failed_proof_sources_) {
+        if (entry.used && entry.source == normalized) {
+            entry = {};
+            return;
+        }
+    }
+}
+
+void ListenerRuntime::record_drop_locked(AdmissionDropReason reason) noexcept
+{
+    switch (reason) {
+    case AdmissionDropReason::none:
+        return;
+    case AdmissionDropReason::duplicate:
+        ++admission_stats_.drops_duplicate;
+        return;
+    case AdmissionDropReason::source_cap:
+        ++admission_stats_.drops_source_cap;
+        return;
+    case AdmissionDropReason::table_full:
+        ++admission_stats_.drops_table_full;
+        return;
+    }
+}
+
+ListenerRuntime::ConcurrentAdmissionDecision
+ListenerRuntime::evaluate_concurrent_admission_locked(
+    const IpEndpoint& normalized, const IpEndpoint& peer,
+    std::uint32_t caller_socket_id, std::size_t per_source_limit,
+    std::chrono::steady_clock::time_point now) const noexcept
+{
+    ConcurrentAdmissionDecision decision {};
+    decision.evict_index = active_setups_.size();
+    decision.source_penalized = is_penalized_source_locked(normalized, now);
+
+    const auto is_proof_verified = [](const ActiveSetup& active) {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        return active.context != nullptr
+            && (active.context->peer_proof_verified.load(
+                    std::memory_order_acquire)
+                || (active.actor != nullptr
+                    && active.actor->peer_proof_verified()));
+#else
+        (void)active;
+        return false;
+#endif
+    };
+
+    bool has_serial = false;
+    bool duplicate_key = false;
+    std::size_t source_count = 0U;
+    std::size_t source_unverified = 0U;
+    std::size_t unverified_count = 0U;
+    std::size_t penalized_unverified_count = 0U;
+
+    std::size_t oldest_same_source_expired = active_setups_.size();
+    Clock::time_point oldest_same_source_time {};
+    std::size_t oldest_penalized_expired = active_setups_.size();
+    Clock::time_point oldest_penalized_time {};
+    std::size_t oldest_multi_slot_expired = active_setups_.size();
+    Clock::time_point oldest_multi_slot_time {};
+    std::size_t oldest_any_expired = active_setups_.size();
+    Clock::time_point oldest_any_time {};
+
+    for (std::size_t index = 0U; index < active_setups_.size(); ++index) {
+        const auto& active = active_setups_[index];
+        const auto& entry = active.context;
+        if (entry == nullptr) {
+            continue;
+        }
+        if (!entry->peer_auth_concurrent) {
+            has_serial = true;
+            break;
+        }
+        if (entry->initial.peer == peer
+            && entry->caller_socket_id == caller_socket_id) {
+            duplicate_key = true;
+            break;
+        }
+        const bool proof_verified = is_proof_verified(active);
+        const bool same_source = entry->normalized_source == normalized;
+        if (same_source) {
+            ++source_count;
+        }
+        if (!proof_verified) {
+            ++unverified_count;
+            if (same_source) {
+                ++source_unverified;
+            }
+            const bool entry_penalized =
+                is_penalized_source_locked(entry->normalized_source, now);
+            if (entry_penalized) {
+                ++penalized_unverified_count;
+            }
+            // Never evict an entry that has not exceeded its own effective
+            // proof-wait / stale age. M2 retransmissions and duplicate M1s do
+            // not advance this anchor.
+            const Clock::time_point anchor =
+                entry->m2_sent ? entry->m2_sent_at : entry->created_at;
+            if (now >= anchor && (now - anchor) >= entry->stale_eviction_age) {
+                if (same_source
+                    && (oldest_same_source_expired == active_setups_.size()
+                        || anchor < oldest_same_source_time)) {
+                    oldest_same_source_expired = index;
+                    oldest_same_source_time = anchor;
+                }
+                if (entry_penalized
+                    && (oldest_penalized_expired == active_setups_.size()
+                        || anchor < oldest_penalized_time)) {
+                    oldest_penalized_expired = index;
+                    oldest_penalized_time = anchor;
+                }
+                std::size_t entry_source_unverified = 0U;
+                for (const auto& peer_active : active_setups_) {
+                    if (peer_active.context != nullptr
+                        && peer_active.context->normalized_source
+                            == entry->normalized_source
+                        && !is_proof_verified(peer_active)) {
+                        ++entry_source_unverified;
+                    }
+                }
+                if (entry_source_unverified >= 2U
+                    && (oldest_multi_slot_expired == active_setups_.size()
+                        || anchor < oldest_multi_slot_time)) {
+                    oldest_multi_slot_expired = index;
+                    oldest_multi_slot_time = anchor;
+                }
+                if (oldest_any_expired == active_setups_.size()
+                    || anchor < oldest_any_time) {
+                    oldest_any_expired = index;
+                    oldest_any_time = anchor;
+                }
+            }
+        }
+    }
+
+    if (has_serial) {
+        decision.drop_reason = AdmissionDropReason::table_full;
+        return decision;
+    }
+    if (duplicate_key) {
+        decision.drop_reason = AdmissionDropReason::duplicate;
+        return decision;
+    }
+
+    const std::size_t effective_source_cap = decision.source_penalized
+        ? std::min<std::size_t>(per_source_limit, 1U)
+        : per_source_limit;
+    const bool multi_slot_blocked = source_unverified >= 1U
+        && unverified_count >= unverified_multi_slot_limit;
+
+    if (source_count >= effective_source_cap || multi_slot_blocked) {
+        if (oldest_same_source_expired < active_setups_.size()) {
+            decision.admit = true;
+            decision.evict_index = oldest_same_source_expired;
+            decision.eviction_reason = AdmissionEvictionReason::source_cap;
+            return decision;
+        }
+        decision.drop_reason = source_count >= effective_source_cap
+            ? AdmissionDropReason::source_cap
+            : AdmissionDropReason::table_full;
+        return decision;
+    }
+
+    if (decision.source_penalized
+        && penalized_unverified_count >= unverified_penalized_source_limit) {
+        if (oldest_penalized_expired < active_setups_.size()) {
+            decision.admit = true;
+            decision.evict_index = oldest_penalized_expired;
+            decision.eviction_reason = AdmissionEvictionReason::table_full;
+            return decision;
+        }
+        decision.drop_reason = AdmissionDropReason::table_full;
+        return decision;
+    }
+
+    if (active_setups_.size() >= maximum_concurrent_peer_auth_setups
+        || unverified_count >= maximum_unverified_peer_auth_setups) {
+        const std::size_t victim =
+            oldest_penalized_expired < active_setups_.size()
+            ? oldest_penalized_expired
+            : (oldest_multi_slot_expired < active_setups_.size()
+                      ? oldest_multi_slot_expired
+                      : oldest_any_expired);
+        if (victim < active_setups_.size()) {
+            decision.admit = true;
+            decision.evict_index = victim;
+            decision.eviction_reason = AdmissionEvictionReason::table_full;
+            return decision;
+        }
+        decision.drop_reason = AdmissionDropReason::table_full;
+        return decision;
+    }
+
+    decision.admit = true;
+    return decision;
+}
+
+void ListenerRuntime::send_backlog_rejection(SocketRecord& listener,
+    DatagramChannel& channel, IpEndpoint peer, std::uint32_t caller_socket_id,
+    std::uint32_t local_socket_id, std::uint32_t initial_sequence,
+    std::uint32_t mtu, std::uint32_t flow_window,
+    std::uint32_t validated_cookie,
+    std::chrono::steady_clock::time_point origin,
+    std::chrono::steady_clock::time_point now) noexcept
+{
+    bool allowed = false;
+    {
+        std::lock_guard lock(mutex_);
+        allowed = backlog_rejection_budget_.admit(peer, now);
+        if (!allowed) {
+            ++admission_stats_.drops_backlog_full;
+        }
+    }
+    if (!allowed) {
+        return;
+    }
+    HandshakeAction rejection {
+        .kind = HandshakeActionKind::send,
+    };
+    rejection.packet.version = handshake_version_5;
+    rejection.packet.initial_sequence = SequenceNumber {initial_sequence};
+    rejection.packet.maximum_transmission_unit =
+        std::max<std::uint32_t>(mtu, 76U);
+    rejection.packet.flow_window =
+        std::clamp<std::uint32_t>(flow_window, 32U, 0x3fff'ffffU);
+    rejection.packet.request =
+        static_cast<HandshakeRequest>(1'000 + SRT_REJ_BACKLOG);
+    rejection.packet.socket_id = local_socket_id;
+    rejection.packet.syn_cookie = validated_cookie;
+    const SendActionResult sent =
+        send_action(channel, peer, rejection, caller_socket_id, origin);
+    if (sent.status == SendActionStatus::sent) {
+        {
+            std::lock_guard lock(mutex_);
+            ++admission_stats_.backlog_rejections_sent;
+        }
+        log_listener_rejection(
+            listener, peer, caller_socket_id, SRT_REJ_BACKLOG);
+    } else {
+        std::lock_guard lock(mutex_);
+        ++admission_stats_.drops_backlog_full;
+    }
+}
 
 SRTSOCKET ListenerRuntime::start_admitted_socket(
     std::shared_ptr<SocketRecord> listener,
@@ -6355,20 +6692,35 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         initial.message.packet.initial_sequence.value();
     const Clock::time_point origin = Clock::now();
 
+    const IpEndpoint normalized_source =
+        normalize_admission_source(initial.peer);
     bool crypto_budget_charged = false;
-    const auto charge_crypto_budget = [&] {
+    const auto charge_crypto_budget = [&](bool penalized = false) {
         std::lock_guard lock(mutex_);
-        return crypto_budget_.admit(initial.peer, admitted_at);
+        if (crypto_budget_.admit(initial.peer, admitted_at, penalized)) {
+            return true;
+        }
+        ++admission_stats_.drops_admission_budget;
+        return false;
+    };
+    const auto reject_full_backlog = [&] {
+        send_backlog_rejection(*listener, *channel, initial.peer,
+            caller_socket_id, listener_socket_id, connection_sequence,
+            static_cast<std::uint32_t>(public_options.maximum_segment_size),
+            advertised_flow_window(native_options, public_options),
+            admission.validated_cookie, origin, admitted_at);
     };
 
-    const bool defer_accept_reservation =
+    const bool peer_auth_offer =
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-        (admission.conclusion.message.has_peer_authentication
-            && (native_options.peer_authentication_configured()
-                || private_profile_callback))
-        ||
+        admission.conclusion.message.has_peer_authentication
+        && (native_options.peer_authentication_configured()
+            || private_profile_callback);
+#else
+        false;
 #endif
-        (admission.conclusion.message.has_session_authentication
+    const bool defer_accept_reservation = peer_auth_offer
+        || (admission.conclusion.message.has_session_authentication
             && native_options.session_authentication());
 
     auto accept_reservation =
@@ -6376,24 +6728,56 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
     if (defer_accept_reservation) {
         if (accepts_.is_closed())
             return fail_accept(SRT_ESCLOSED);
+        if (!peer_auth_offer) {
+            const auto queue_snapshot = accepts_.snapshot();
+            if (queue_snapshot.size + queue_snapshot.reserved
+                >= queue_snapshot.capacity) {
+                const auto& conclusion = admission.conclusion.message;
+                const auto type = conclusion.has_group_membership
+                    ? compatible_group_type(conclusion.group_membership.type)
+                    : SRT_GTYPE_UNDEFINED;
+                const bool dispatch_candidate =
+                    public_options.multicast_group_set
+                    && conclusion.has_group_membership
+                    && type == ROBOTWEAX_SRT_GTYPE_MULTICAST;
+                const bool existing_bonding = public_options.group_connect
+                    && conclusion.has_group_membership
+                    && (type == SRT_GTYPE_BROADCAST || type == SRT_GTYPE_BACKUP)
+                    && GroupRegistry::instance().has_existing_mirror(
+                        static_cast<SRTSOCKET>(listener_socket_id),
+                        static_cast<SRTSOCKET>(
+                            conclusion.group_membership.group_id),
+                        type);
+                if (!dispatch_candidate && !existing_bonding) {
+                    reject_full_backlog();
+                    return fail_accept(SRT_EASYNCRCV);
+                }
+            }
+        }
     } else if (!accept_reservation) {
         const auto status = accept_reservation.acquire();
         if (status == ListenerAcceptReserveStatus::closed)
             return fail_accept(SRT_ESCLOSED);
         if (status == ListenerAcceptReserveStatus::full) {
-            if (private_profile_callback)
+            if (private_profile_callback) {
+                reject_full_backlog();
                 return fail_accept(SRT_EASYNCRCV);
+            }
             const auto& conclusion = admission.conclusion.message;
-            if (!conclusion.has_group_membership)
+            if (!conclusion.has_group_membership) {
+                reject_full_backlog();
                 return fail_accept(SRT_EASYNCRCV);
+            }
             const auto type =
                 compatible_group_type(conclusion.group_membership.type);
             const bool dispatch_candidate = public_options.multicast_group_set
                 && type == ROBOTWEAX_SRT_GTYPE_MULTICAST;
             const bool bonding_proposal = public_options.group_connect
                 && (type == SRT_GTYPE_BROADCAST || type == SRT_GTYPE_BACKUP);
-            if (!dispatch_candidate && !bonding_proposal)
+            if (!dispatch_candidate && !bonding_proposal) {
+                reject_full_backlog();
                 return fail_accept(SRT_EASYNCRCV);
+            }
             // Charge every unreserved proposal before the group registry is
             // consulted, so a proposal for an unknown group costs a token like
             // any other cookie-valid conclusion. A known peer group is not
@@ -6405,22 +6789,54 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                 crypto_budget_charged = true;
             } else {
                 std::lock_guard lock(mutex_);
-                if (!group_overflow_budget_.admit(initial.peer, admitted_at))
+                if (!group_overflow_budget_.admit(initial.peer, admitted_at)) {
+                    ++admission_stats_.drops_admission_budget;
                     return fail_accept(SRT_EASYNCRCV);
+                }
             }
             if (!dispatch_candidate
                 && !GroupRegistry::instance().has_existing_mirror(
                     static_cast<SRTSOCKET>(listener_socket_id),
                     static_cast<SRTSOCKET>(
                         conclusion.group_membership.group_id),
-                    type))
+                    type)) {
+                reject_full_backlog();
                 return fail_accept(SRT_EASYNCRCV);
+            }
         }
+    }
+
+    bool source_penalized = false;
+    if (peer_auth_offer) {
+        const std::size_t per_source_limit =
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            static_cast<std::size_t>(std::clamp<std::int32_t>(
+                public_options.peer_auth_max_setup_per_ip, 1,
+                static_cast<std::int32_t>(
+                    maximum_concurrent_peer_auth_setups)));
+#else
+            maximum_concurrent_peer_auth_setups_per_source;
+#endif
+        std::lock_guard lock(mutex_);
+        if (closed_) {
+            return fail_accept(SRT_ESCLOSED);
+        }
+        // Check cheap per-source and table caps before consuming global
+        // crypto_budget_ tokens so capped flood sources cannot starve clean
+        // callers out of the global admission rate limit.
+        const auto decision =
+            evaluate_concurrent_admission_locked(normalized_source,
+                initial.peer, caller_socket_id, per_source_limit, origin);
+        if (!decision.admit) {
+            record_drop_locked(decision.drop_reason);
+            return fail_accept(SRT_ENOBUF);
+        }
+        source_penalized = decision.source_penalized;
     }
 
     if ((native_options.encryption_enabled() || defer_accept_reservation)
         && !crypto_budget_charged) {
-        if (!charge_crypto_budget())
+        if (!charge_crypto_budget(source_penalized))
             return fail_accept(SRT_EASYNCRCV);
         crypto_budget_charged = true;
     }
@@ -6835,7 +7251,7 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         }
     }
     if (!policy_rejected && peer_enabled && !crypto_budget_charged
-        && !charge_crypto_budget())
+        && !charge_crypto_budget(source_penalized))
         return close_with_error(SRT_EASYNCRCV);
 #endif
     group_admission.enabled = public_options.group_connect;
@@ -7350,6 +7766,7 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                         conclusion.group_membership.group_id),
                     compatible_group_type(conclusion.group_membership.type));
             if (!dispatch_candidate && !existing_bonding) {
+                reject_full_backlog();
                 return close_with_error(SRT_EASYNCRCV);
             }
         }
@@ -7447,6 +7864,11 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         try {
             active_setups_.push_back(
                 {.context = setup_context, .actor = setup_actor});
+            const auto current =
+                static_cast<std::uint64_t>(active_setups_.size());
+            if (current > admission_stats_.pending_setups_high_water) {
+                admission_stats_.pending_setups_high_water = current;
+            }
             return true;
         } catch (...) {
             return false;
@@ -7458,18 +7880,26 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         listener_closed = closed_;
         if (!listener_closed) {
             if (concurrent_auth_setup) {
-                IpEndpoint normalized = initial.peer;
-                normalized.port = 0;
-                if (normalized.is_ipv4_mapped_ipv6()) {
-                    IpEndpoint v4;
-                    std::copy_n(
-                        normalized.address.begin() + 12, 4, v4.address.begin());
-                    normalized = v4;
-                } else if (normalized.is_ipv6()) {
-                    std::fill(normalized.address.begin() + 8,
-                        normalized.address.end(), std::uint8_t {0});
-                }
-                setup_context->normalized_source = normalized;
+                setup_context->normalized_source = normalized_source;
+                setup_context->created_at = origin;
+                setup_context->m2_sent_at = origin;
+                setup_context->m2_sent = false;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+                const auto proof_wait =
+                    PeerAuthenticationHandshake::listener_proof_wait(
+                        std::chrono::milliseconds {timeout_milliseconds});
+                const auto configured_stale =
+                    public_options.peer_auth_stale_milliseconds > 0
+                    ? std::chrono::milliseconds {public_options
+                              .peer_auth_stale_milliseconds}
+                    : proof_wait;
+                setup_context->stale_eviction_age =
+                    std::max(proof_wait, configured_stale);
+#else
+                setup_context->stale_eviction_age =
+                    std::chrono::milliseconds {std::clamp<std::int64_t>(
+                        timeout_milliseconds / 2, 1'000, 3'000)};
+#endif
                 setup_context->peer_auth_concurrent = true;
 
                 const std::size_t per_source_limit =
@@ -7481,141 +7911,38 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
 #else
                     maximum_concurrent_peer_auth_setups_per_source;
 #endif
-
-                bool has_serial = false;
-                bool duplicate_key = false;
-                std::size_t source_count = 0U;
-                std::size_t unverified_count = 0U;
-                std::size_t oldest_source_stale_index = active_setups_.size();
-                Clock::time_point oldest_source_stale_time {};
-                std::size_t oldest_multi_slot_stale_index =
-                    active_setups_.size();
-                Clock::time_point oldest_multi_slot_stale_time {};
-                std::size_t oldest_single_slot_stale_index =
-                    active_setups_.size();
-                Clock::time_point oldest_single_slot_stale_time {};
-                const auto is_proof_verified = [](const ActiveSetup& active) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-                    return active.context != nullptr
-                        && (active.context->peer_proof_verified.load(
-                                std::memory_order_acquire)
-                            || (active.actor != nullptr
-                                && active.actor->peer_proof_verified()));
-#else
-                    (void)active;
-                    return false;
-#endif
-                };
-                for (std::size_t index = 0U; index < active_setups_.size();
-                    ++index) {
-                    const auto& active = active_setups_[index];
-                    const auto& entry = active.context;
-                    if (entry == nullptr)
-                        continue;
-                    if (!entry->peer_auth_concurrent) {
-                        has_serial = true;
-                        break;
-                    }
-                    if (entry->initial.peer == initial.peer
-                        && entry->caller_socket_id == caller_socket_id) {
-                        duplicate_key = true;
-                        break;
-                    }
-                    const bool proof_verified = is_proof_verified(active);
-                    const bool same_source =
-                        entry->normalized_source == normalized;
-                    if (same_source) {
-                        ++source_count;
-                    }
-                    if (!proof_verified) {
-                        ++unverified_count;
-                        if (origin >= entry->last_progress) {
-                            const auto age = origin - entry->last_progress;
-                            if (same_source
-                                && age >= peer_auth_stale_eviction_age
-                                && (oldest_source_stale_index
-                                        == active_setups_.size()
-                                    || entry->last_progress
-                                        < oldest_source_stale_time)) {
-                                oldest_source_stale_index = index;
-                                oldest_source_stale_time = entry->last_progress;
-                            }
-                            std::size_t entry_source_unverified = 0U;
-                            for (const auto& peer_active : active_setups_) {
-                                if (peer_active.context != nullptr
-                                    && peer_active.context->normalized_source
-                                        == entry->normalized_source
-                                    && !is_proof_verified(peer_active)) {
-                                    ++entry_source_unverified;
-                                }
-                            }
-                            if (entry_source_unverified >= 2U) {
-                                if (age >= peer_auth_stale_eviction_age
-                                    && (oldest_multi_slot_stale_index
-                                            == active_setups_.size()
-                                        || entry->last_progress
-                                            < oldest_multi_slot_stale_time)) {
-                                    oldest_multi_slot_stale_index = index;
-                                    oldest_multi_slot_stale_time =
-                                        entry->last_progress;
-                                }
-                            } else if (age
-                                    >= peer_auth_single_slot_global_eviction_age
-                                && (oldest_single_slot_stale_index
-                                        == active_setups_.size()
-                                    || entry->last_progress
-                                        < oldest_single_slot_stale_time)) {
-                                oldest_single_slot_stale_index = index;
-                                oldest_single_slot_stale_time =
-                                    entry->last_progress;
-                            }
-                        }
-                    }
-                }
-                const std::size_t oldest_global_stale_index =
-                    oldest_multi_slot_stale_index < active_setups_.size()
-                    ? oldest_multi_slot_stale_index
-                    : oldest_single_slot_stale_index;
-                if (!has_serial && !duplicate_key) {
-                    if (source_count >= per_source_limit
-                        && oldest_source_stale_index < active_setups_.size()) {
-                        evicted_setup =
-                            active_setups_[oldest_source_stale_index].context;
-                        active_setups_.erase(active_setups_.begin()
-                            + static_cast<std::ptrdiff_t>(
-                                oldest_source_stale_index));
-                        --source_count;
-                        --unverified_count;
-                    } else if (source_count < per_source_limit
-                        && (active_setups_.size()
-                                >= maximum_concurrent_peer_auth_setups
-                            || unverified_count
-                                >= maximum_unverified_peer_auth_setups)
-                        && oldest_global_stale_index < active_setups_.size()) {
-                        evicted_setup =
-                            active_setups_[oldest_global_stale_index].context;
-                        if (evicted_setup->normalized_source == normalized) {
-                            --source_count;
-                        }
-                        active_setups_.erase(active_setups_.begin()
-                            + static_cast<std::ptrdiff_t>(
-                                oldest_global_stale_index));
-                        --unverified_count;
-                    }
-                }
-                if (has_serial || duplicate_key
-                    || active_setups_.size()
-                        >= maximum_concurrent_peer_auth_setups
-                    || unverified_count >= maximum_unverified_peer_auth_setups
-                    || source_count >= per_source_limit) {
-                    setup_refused = true;
-                } else if (!admit_setup()) {
+                const auto decision = evaluate_concurrent_admission_locked(
+                    normalized_source, initial.peer, caller_socket_id,
+                    per_source_limit, origin);
+                if (!decision.admit) {
+                    record_drop_locked(decision.drop_reason);
                     setup_refused = true;
                 } else {
-                    // Never pause handshake intake for concurrent auth setups:
-                    // excess arrivals at the cap are dropped cleanly so intake
-                    // continues processing completions and stale evictions.
-                    result_context = result_context_;
+                    if (decision.evict_index < active_setups_.size()) {
+                        evicted_setup =
+                            active_setups_[decision.evict_index].context;
+                        active_setups_.erase(active_setups_.begin()
+                            + static_cast<std::ptrdiff_t>(
+                                decision.evict_index));
+                        note_failed_proof_source_locked(
+                            evicted_setup->normalized_source, origin);
+                        if (decision.eviction_reason
+                            == AdmissionEvictionReason::source_cap) {
+                            ++admission_stats_.evictions_source_cap;
+                        } else if (decision.eviction_reason
+                            == AdmissionEvictionReason::table_full) {
+                            ++admission_stats_.evictions_table_full;
+                        }
+                    }
+                    if (!admit_setup()) {
+                        setup_refused = true;
+                    } else {
+                        // Never pause handshake intake for concurrent auth
+                        // setups: excess arrivals at the cap are dropped
+                        // cleanly so intake continues processing completions
+                        // and stale evictions.
+                        result_context = result_context_;
+                    }
                 }
             } else {
                 bool has_serial = false;
@@ -7636,9 +7963,12 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                 }
                 if (has_serial) {
                     listener_closed = true;
-                } else if (duplicate_key
-                    || active_setups_.size()
-                        >= maximum_concurrent_peer_auth_setups) {
+                } else if (duplicate_key) {
+                    ++admission_stats_.drops_duplicate;
+                    setup_refused = true;
+                } else if (active_setups_.size()
+                    >= maximum_concurrent_peer_auth_setups) {
+                    ++admission_stats_.drops_table_full;
                     setup_refused = true;
                 } else if (!admit_setup()) {
                     setup_refused = true;
@@ -8186,27 +8516,88 @@ bool ListenerRuntime::process_setup_result(
     bool proof_verified = false;
     {
         std::lock_guard lock(mutex_);
+        const auto now_step = Clock::now();
         if (result.peer_progress) {
-            context->last_progress = Clock::now();
+            context->last_progress = now_step;
         }
+        const bool was_verified =
+            context->peer_proof_verified.load(std::memory_order_acquire);
         if (result.peer_proof_verified
             || context->actor->peer_proof_verified()) {
             context->peer_proof_verified.store(true, std::memory_order_release);
-        } else if (result.unauthenticated_credit_bytes > 0U
-            && context->unauthenticated_offer_credits
-                < SetupContext::maximum_unauthenticated_offer_credits) {
-            context->unauthenticated_bytes_received +=
-                result.unauthenticated_credit_bytes;
-            ++context->unauthenticated_offer_credits;
+            if (!was_verified) {
+                clear_failed_proof_source_locked(context->normalized_source);
+            }
+        } else {
+            if (result.peer_datagram_count > 0U && !context->m2_sent) {
+                context->m2_sent = true;
+                context->m2_sent_at = now_step;
+            }
+            if (result.unauthenticated_credit_bytes > 0U
+                && context->unauthenticated_offer_credits
+                    < SetupContext::maximum_unauthenticated_offer_credits) {
+                context->unauthenticated_bytes_received +=
+                    result.unauthenticated_credit_bytes;
+                ++context->unauthenticated_offer_credits;
+            }
         }
         proof_verified =
             context->peer_proof_verified.load(std::memory_order_acquire);
+        if (result.peer_proof_timed_out
+            || (result.setup.outcome
+                    == ListenerConnectionSetupOutcome::timed_out
+                && context->peer_authentication != nullptr
+                && !proof_verified)) {
+            ++admission_stats_.evictions_stale;
+            note_failed_proof_source_locked(
+                context->normalized_source, now_step);
+        }
     }
     {
         std::lock_guard lock(context->accepted->mutex);
         if (context->accepted->peer_setup_fixture
             && context->accepted->state == SRTS_CONNECTING)
             *context->accepted->peer_setup_fixture = result.peer_observation;
+    }
+    if (proof_verified && context->peer_authentication != nullptr
+        && !context->peer_auth_backlog_checked) {
+        const bool is_live_ag1 =
+#ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
+            context->live_ag1_selection.has_value();
+#else
+            false;
+#endif
+        const bool is_deferred_group =
+            context->peer_auth_group_bound && context->group_admission.deferred;
+        const bool is_existing_published_group = context->peer_auth_group_bound
+            && !context->group_admission.deferred
+            && GroupRegistry::instance().is_group_accept_published(
+                context->group_admission.mirror.group,
+                context->group_admission.mirror.generation);
+        context->peer_auth_backlog_checked = true;
+        if (!is_live_ag1 && !is_deferred_group && !is_existing_published_group
+            && !static_cast<bool>(
+                context->group_admission.accept_reservation)) {
+            const auto status =
+                context->group_admission.accept_reservation.acquire();
+            if (status == ListenerAcceptReserveStatus::closed) {
+                return finish_setup_context(context, false, SRT_ESCLOSED);
+            }
+            if (status == ListenerAcceptReserveStatus::full
+                && !(context->peer_auth_group_bound
+                    && GroupRegistry::instance().is_group_accept_published(
+                        context->group_admission.mirror.group,
+                        context->group_admission.mirror.generation))) {
+                send_backlog_rejection(*context->listener, *context->channel,
+                    context->initial.peer, context->caller_socket_id,
+                    context->accepted->protocol_socket_id,
+                    context->initial.message.packet.initial_sequence.value(),
+                    context->initial.message.packet.maximum_transmission_unit,
+                    context->initial.message.packet.flow_window,
+                    context->validated_cookie, context->origin, Clock::now());
+                return finish_setup_context(context, false, SRT_ENOBUF);
+            }
+        }
     }
     for (std::size_t i = 0; i < result.peer_datagram_count; ++i) {
         const auto view = result.peer_datagrams[i].view();
@@ -8352,6 +8743,10 @@ bool ListenerRuntime::process_setup_result(
                         && !GroupRegistry::instance().is_group_accept_published(
                             context->group_admission.mirror.group,
                             context->group_admission.mirror.generation))) {
+                    if (status == ListenerAcceptReserveStatus::full) {
+                        std::lock_guard lock(mutex_);
+                        ++admission_stats_.drops_backlog_full;
+                    }
                     send_setup_shutdown(context->channel.get(),
                         context->initial.peer, context->caller_socket_id,
                         context->origin, context->crypto.get());
@@ -8382,6 +8777,10 @@ bool ListenerRuntime::process_setup_result(
             const auto status =
                 context->group_admission.accept_reservation.acquire();
             if (status != ListenerAcceptReserveStatus::reserved) {
+                if (status == ListenerAcceptReserveStatus::full) {
+                    std::lock_guard lock(mutex_);
+                    ++admission_stats_.drops_backlog_full;
+                }
                 send_setup_shutdown(context->channel.get(),
                     context->initial.peer, context->caller_socket_id,
                     context->origin, context->crypto.get());
@@ -8460,7 +8859,9 @@ bool ListenerRuntime::process_setup_result(
             if (!crypto)
                 return finish_setup_context(context, false, SRT_ESECFAIL);
             if (is_group_bound && !is_deferred) {
-                if (!GroupRegistry::instance().is_group_accept_published(
+                if (!static_cast<bool>(
+                        context->group_admission.accept_reservation)
+                    && !GroupRegistry::instance().is_group_accept_published(
                         context->group_admission.mirror.group,
                         context->group_admission.mirror.generation)) {
                     const auto status =
@@ -8472,6 +8873,10 @@ bool ListenerRuntime::process_setup_result(
                                     context->group_admission.mirror.group,
                                     context->group_admission.mirror
                                         .generation))) {
+                        if (status == ListenerAcceptReserveStatus::full) {
+                            std::lock_guard lock(mutex_);
+                            ++admission_stats_.drops_backlog_full;
+                        }
                         send_setup_shutdown(context->channel.get(),
                             context->initial.peer, context->caller_socket_id,
                             context->origin, crypto.get());
@@ -8546,10 +8951,16 @@ bool ListenerRuntime::process_setup_result(
                     context->group_admission.member_generation;
                 group_bound_cfg.prepared_member = deferred_prepared_member;
                 group_bound_cfg.initial_peer_key_request = initial_peer_request;
-            } else if (!is_ag1) {
+            } else if (!is_ag1
+                && !static_cast<bool>(
+                    context->group_admission.accept_reservation)) {
                 const auto status =
                     context->group_admission.accept_reservation.acquire();
                 if (status != ListenerAcceptReserveStatus::reserved) {
+                    if (status == ListenerAcceptReserveStatus::full) {
+                        std::lock_guard lock(mutex_);
+                        ++admission_stats_.drops_backlog_full;
+                    }
                     send_setup_shutdown(context->channel.get(),
                         context->initial.peer, context->caller_socket_id,
                         context->origin, crypto.get());
@@ -8743,7 +9154,7 @@ bool ListenerRuntime::process_setup_result(
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     const bool gate_action_budget =
         (context->peer_authentication != nullptr || context->policy_rejected)
-        && !proof_verified;
+        && !proof_verified && !result.peer_bad_secret;
     const auto allow_action_send =
         +[](std::size_t bytes, void* opaque) noexcept -> bool {
         auto* setup = static_cast<SetupContext*>(opaque);

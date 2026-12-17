@@ -5,6 +5,7 @@
 #include "compat/listener_admission_budget.hpp"
 #include "compat/socket_registry.hpp"
 
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -40,6 +41,8 @@ public:
     {
         return accepts_.set_capacity(capacity);
     }
+    [[nodiscard]] ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1
+    admission_stats() const noexcept;
 
 private:
     friend struct ListenerRuntimeTestAccess;
@@ -49,9 +52,52 @@ private:
         std::shared_ptr<SetupContext> context;
         std::shared_ptr<ListenerConnectionSetupActor> actor;
     };
+    struct FailedProofSourceEntry {
+        IpEndpoint source {};
+        std::chrono::steady_clock::time_point expires_at {};
+        bool used = false;
+    };
+    enum class AdmissionDropReason : std::uint8_t {
+        none,
+        duplicate,
+        source_cap,
+        table_full,
+    };
+    enum class AdmissionEvictionReason : std::uint8_t {
+        none,
+        source_cap,
+        table_full,
+    };
+    struct ConcurrentAdmissionDecision {
+        bool admit = false;
+        bool source_penalized = false;
+        std::size_t evict_index = 0U;
+        AdmissionEvictionReason eviction_reason = AdmissionEvictionReason::none;
+        AdmissionDropReason drop_reason = AdmissionDropReason::none;
+    };
 
     static void result_ready(void* context) noexcept;
     static void run_result_task(void* context) noexcept;
+
+    [[nodiscard]] bool is_penalized_source_locked(const IpEndpoint& normalized,
+        std::chrono::steady_clock::time_point now) const noexcept;
+    void note_failed_proof_source_locked(const IpEndpoint& normalized,
+        std::chrono::steady_clock::time_point now) noexcept;
+    void clear_failed_proof_source_locked(
+        const IpEndpoint& normalized) noexcept;
+    [[nodiscard]] ConcurrentAdmissionDecision
+    evaluate_concurrent_admission_locked(const IpEndpoint& normalized,
+        const IpEndpoint& peer, std::uint32_t caller_socket_id,
+        std::size_t per_source_limit,
+        std::chrono::steady_clock::time_point now) const noexcept;
+    void record_drop_locked(AdmissionDropReason reason) noexcept;
+    void send_backlog_rejection(SocketRecord& listener,
+        DatagramChannel& channel, IpEndpoint peer,
+        std::uint32_t caller_socket_id, std::uint32_t local_socket_id,
+        std::uint32_t initial_sequence, std::uint32_t mtu,
+        std::uint32_t flow_window, std::uint32_t validated_cookie,
+        std::chrono::steady_clock::time_point origin,
+        std::chrono::steady_clock::time_point now) noexcept;
 
     void request_result_work() noexcept;
     void drain_results() noexcept;
@@ -76,17 +122,22 @@ private:
 
     std::weak_ptr<SocketRecord> listener_;
     ListenerAcceptQueue accepts_;
-    ::robotweax::srt::compat::lks::Mutex<> mutex_;
+    mutable ::robotweax::srt::compat::lks::Mutex<> mutex_;
     ListenerAdmissionBudget crypto_budget_;
     ListenerAdmissionBudget group_overflow_budget_;
+    ListenerAdmissionBudget backlog_rejection_budget_;
+    ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1 admission_stats_ {};
     ::robotweax::srt::compat::lks::ConditionVariable result_idle_;
     static constexpr std::size_t maximum_concurrent_peer_auth_setups = 64U;
     static constexpr std::size_t maximum_unverified_peer_auth_setups = 48U;
+    static constexpr std::size_t unverified_multi_slot_limit = 24U;
+    static constexpr std::size_t unverified_penalized_source_limit = 24U;
     static constexpr std::size_t
         maximum_concurrent_peer_auth_setups_per_source = 2U;
-    static constexpr std::chrono::seconds peer_auth_stale_eviction_age {1};
-    static constexpr std::chrono::seconds
-        peer_auth_single_slot_global_eviction_age {3};
+    static constexpr std::size_t failed_proof_tracker_capacity = 256U;
+    static constexpr std::chrono::seconds failed_proof_cooldown {10};
+    std::array<FailedProofSourceEntry, failed_proof_tracker_capacity>
+        failed_proof_sources_ {};
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     void set_front_unauthenticated_bytes_sent_for_testing(
         std::size_t bytes) noexcept;

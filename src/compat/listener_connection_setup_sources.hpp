@@ -144,6 +144,8 @@ struct ListenerConnectionSetupActorResult {
     std::size_t unauthenticated_credit_bytes = 0;
     bool peer_progress = false;
     bool peer_proof_verified = false;
+    bool peer_bad_secret = false;
+    bool peer_proof_timed_out = false;
     std::vector<DatagramEnvelope> early_data {};
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     std::optional<PeerAuthenticationHandshake::PreparedProof>

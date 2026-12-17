@@ -959,7 +959,8 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             tests/test_peer_authentication_exchange.cpp
             tests/test_m2_gate1_crypto_replay.cpp
             tests/test_m2_group_bound_handshake.cpp
-            tests/test_m4_peerauth_flood_hardening.cpp)
+            tests/test_m4_peerauth_flood_hardening.cpp
+            tests/test_peerauth_flood_backlog_rejects.cpp)
         if(CMAKE_DL_LIBS)
             target_link_libraries(robotweax_srt_tests PRIVATE ${CMAKE_DL_LIBS})
         endif()
@@ -1260,13 +1261,22 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         add_test(NAME robotweax_srt_peer_auth_unit_tests
             COMMAND robotweax_srt_tests --include peer_auth_
                 --exclude peer_auth_public_ peer_auth_transport_
-                peer_auth_admission_ peer_auth_kmreq_ peer_auth_flood_)
+                peer_auth_admission_ peer_auth_kmreq_ peer_auth_flood_
+                peer_auth_fairness_)
         set_tests_properties(robotweax_srt_peer_auth_unit_tests
             PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
         add_test(NAME robotweax_srt_peer_auth_flood_tests
             COMMAND robotweax_srt_tests --include peer_auth_flood_)
         set_tests_properties(robotweax_srt_peer_auth_flood_tests
             PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
+        add_test(NAME robotweax_srt_peer_auth_fairness_24_tests
+            COMMAND robotweax_srt_tests --include peer_auth_fairness_24_)
+        set_tests_properties(robotweax_srt_peer_auth_fairness_24_tests
+            PROPERTIES TIMEOUT 180 LABELS "encryption;experimental;peerauth")
+        add_test(NAME robotweax_srt_peer_auth_fairness_40_tests
+            COMMAND robotweax_srt_tests --include peer_auth_fairness_40_)
+        set_tests_properties(robotweax_srt_peer_auth_fairness_40_tests
+            PROPERTIES TIMEOUT 120 LABELS "encryption;experimental;peerauth")
         add_test(NAME robotweax_srt_peer_auth_m2_gate1_tests
             COMMAND robotweax_srt_tests --include m2_gate1_)
         set_tests_properties(robotweax_srt_peer_auth_m2_gate1_tests
