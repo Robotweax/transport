@@ -239,6 +239,10 @@ public:
         return ag1_.has_value();
     }
     [[nodiscard]] bool failed() const noexcept;
+    [[nodiscard]] bool bad_secret() const noexcept
+    {
+        return bad_secret_;
+    }
     [[nodiscard]] std::span<const std::byte> cached(
         Message message) const noexcept;
     [[nodiscard]] std::span<const std::byte> peer_public_key() const noexcept;
@@ -305,6 +309,7 @@ private:
     Record offer_ {}, response_ {}, confirmation_ {};
     std::uint8_t expected_flags_ = 0;
     unsigned invalid_confirmations_ = 0;
+    bool bad_secret_ = false;
 };
 
 } // namespace robotweax::srt::peer_authentication

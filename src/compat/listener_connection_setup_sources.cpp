@@ -1130,6 +1130,8 @@ void ListenerConnectionSetupActor::handle_peer_result(
     output.peer_datagram_count = result.size;
     output.peer_progress = result.peer_progress;
     output.peer_proof_verified = result.peer_proof_verified;
+    output.peer_bad_secret = result.bad_secret;
+    output.peer_proof_timed_out = result.proof_timed_out;
     if (result.peer_proof_verified) {
         peer_proof_verified_.store(true, std::memory_order_release);
     }
@@ -1145,7 +1147,8 @@ void ListenerConnectionSetupActor::handle_peer_result(
     }
     if (result.failed) {
         output.setup.outcome = ListenerConnectionSetupOutcome::rejected;
-        output.setup.rejection_reason = 11; // uniform UNSECURE; no proof oracle
+        output.setup.rejection_reason =
+            result.bad_secret ? SRT_REJ_BADSECRET : SRT_REJ_UNSECURE;
         (void)steps_.dispatch(
             {.kind = ListenerConnectionSetupEventKind::start});
         output.setup.hsv5_actions =

@@ -68,6 +68,8 @@ public:
         bool duplicate_offer_accepted = false;
         bool private_m3_verified = false;
         bool private_changed_m1_refused = false;
+        bool bad_secret = false;
+        bool proof_timed_out = false;
         bool failed = false;
         // Set with failed on a caller when the peer sent an explicit
         // rejection. It is unauthenticated, as in the legacy handshake.
@@ -210,6 +212,8 @@ private:
     std::uint8_t key_length_ = 0;
     Handshake offer_header_ {};
     bool changed_m1_refused_ = false;
+    bool bad_secret_ = false;
+    bool proof_timed_out_ = false;
 };
 } // namespace robotweax::srt::compat
 #endif

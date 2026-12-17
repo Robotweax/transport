@@ -1540,9 +1540,10 @@ jobs:
         env:
           TSAN_OPTIONS: halt_on_error=1
         run: |
-          ./build/robotweax_srt_tests --include peer_auth_ --exclude peer_auth_public_ peer_auth_transport_ peer_auth_admission_ peer_auth_kmreq_ peer_auth_flood_
+          ./build/robotweax_srt_tests --include peer_auth_ --exclude peer_auth_public_ peer_auth_transport_ peer_auth_admission_ peer_auth_kmreq_ peer_auth_flood_ peer_auth_fairness_
           ./build/robotweax_srt_tests --include peer_auth_public_
           ./build/robotweax_srt_tests --include peer_auth_flood_
+          ./build/robotweax_srt_tests --include peer_auth_fairness_40_
           ./build/robotweax_srt_tests --include m2_gate1_
           ./build/robotweax_srt_tests --include m2_group_bound_
           ./build/robotweax_srt_tests --include acp1_ --exclude acp1_rendezvous acp1_groups acp1_group_rendezvous acp1_kmreq_long_horizon

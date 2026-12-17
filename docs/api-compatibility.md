@@ -549,13 +549,16 @@ reference providers do not need to export or implement it.
 ## Listener backlog and caller timeouts
 
 The listener backlog bounds queued application accepts plus in-flight accept
-reservations. An ordinary cookie-valid connection must reserve a slot before
-provisional socket creation or the listen callback. A full backlog silently
-drops its conclusion so the caller can retry. If saturation lasts through
-`SRTO_CONNTIMEO`, the caller observes a setup timeout, not a distinct backlog-full
-rejection. A retry can connect if the application drains an accept before that
-deadline. Applications should drain accepts promptly and apply their intended
-retry policy; the timeout alone does not distinguish saturation from packet loss.
+reservations. When the backlog is full, the listener normally rejects an
+ordinary connection at CONCLUSION admission. With peer authentication, it
+sends the rejection only after verifying M3 and before sending KMREQ.
+
+A caller that receives this rejection gets `SRT_ECONNREJ` from
+`srt_getlasterror()` and `SRT_REJ_BACKLOG` (`5`) from `srt_getrejectreason()`.
+Retry with backoff using the same credentials. Listener applications should
+drain accepts promptly. If the listener exhausts its rejection budget, it
+silently drops the request. A timeout at `SRTO_CONNTIMEO` alone cannot
+distinguish backlog saturation from packet loss.
 
 Additional members of an existing bonding group need no new application accept.
 At full backlog, an early, non-authorizing lookup must find a live mirror in the

@@ -1335,3 +1335,150 @@ TEST(srt_listen_applies_the_backlog_after_an_overlapping_start)
     REQUIRE_EQ(srt_close(listener), 0);
     REQUIRE_EQ(srt_cleanup(), 0);
 }
+
+TEST(listener_admission_full_backlog_sends_explicit_rej_backlog_and_recovers)
+{
+    const auto run_case = [](auto configure_crypto) {
+        REQUIRE_EQ(srt_startup(), 0);
+        struct SessionCleanup {
+            std::vector<SRTSOCKET> handles;
+            ~SessionCleanup()
+            {
+                for (const SRTSOCKET s : handles) {
+                    (void)srt_close(s);
+                }
+                (void)srt_cleanup();
+            }
+            SRTSOCKET track(SRTSOCKET s)
+            {
+                REQUIRE(s != SRT_INVALID_SOCK);
+                handles.push_back(s);
+                return s;
+            }
+        } cleanup;
+
+        const SRTSOCKET listener = cleanup.track(srt_create_socket());
+        configure_crypto(listener);
+
+        // Read-only stats option works before listen (zeroed) and rejects set.
+        ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1 stats {};
+        int stats_size = static_cast<int>(sizeof(stats));
+        REQUIRE_EQ(
+            srt_getsockflag(listener, SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS,
+                &stats, &stats_size),
+            0);
+        REQUIRE_EQ(stats_size, static_cast<int>(sizeof(stats)));
+        REQUIRE_EQ(
+            stats.abi_version, ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_VERSION);
+        REQUIRE_EQ(
+            stats.struct_size, static_cast<std::uint32_t>(sizeof(stats)));
+        REQUIRE_EQ(stats.backlog_rejections_sent, 0U);
+        REQUIRE_EQ(
+            srt_setsockflag(listener, SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS,
+                &stats, static_cast<int>(sizeof(stats))),
+            SRT_ERROR);
+        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
+
+        const SRTSOCKET group =
+            cleanup.track(srt_create_group(SRT_GTYPE_BROADCAST));
+        stats_size = static_cast<int>(sizeof(stats));
+        REQUIRE_EQ(
+            srt_getsockflag(group, SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS,
+                &stats, &stats_size),
+            SRT_ERROR);
+        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
+
+        sockaddr_in address {};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        REQUIRE_EQ(srt_bind(listener, reinterpret_cast<sockaddr*>(&address),
+                       sizeof(address)),
+            0);
+        int addr_len = static_cast<int>(sizeof(address));
+        REQUIRE_EQ(srt_getsockname(listener,
+                       reinterpret_cast<sockaddr*>(&address), &addr_len),
+            0);
+        REQUIRE_EQ(srt_listen(listener, 1), 0);
+
+        const auto listener_record = SocketRegistry::instance().find(listener);
+        REQUIRE(listener_record != nullptr);
+
+        // First caller occupies the 1-slot accept queue while application holds
+        // srt_accept().
+        const SRTSOCKET holder = cleanup.track(srt_create_socket());
+        configure_crypto(holder);
+        const int timeout_ms = 2'000;
+        REQUIRE_EQ(srt_setsockflag(
+                       holder, SRTO_CONNTIMEO, &timeout_ms, sizeof(timeout_ms)),
+            0);
+        REQUIRE_EQ(srt_connect(holder, reinterpret_cast<sockaddr*>(&address),
+                       sizeof(address)),
+            0);
+        const auto wait_deadline = std::chrono::steady_clock::now() + 2s;
+        while (listener_record->pending_accepts.load() != 1U
+            && std::chrono::steady_clock::now() < wait_deadline) {
+            std::this_thread::sleep_for(2ms);
+        }
+        REQUIRE_EQ(listener_record->pending_accepts.load(), 1U);
+
+        // Three more callers must each receive explicit SRT_REJ_BACKLOG (5)
+        // promptly (< 1 s) and never count as admitted.
+        for (int i = 0; i < 3; ++i) {
+            const SRTSOCKET caller = cleanup.track(srt_create_socket());
+            configure_crypto(caller);
+            REQUIRE_EQ(srt_setsockflag(caller, SRTO_CONNTIMEO, &timeout_ms,
+                           sizeof(timeout_ms)),
+                0);
+            const auto t0 = std::chrono::steady_clock::now();
+            REQUIRE_EQ(
+                srt_connect(caller, reinterpret_cast<sockaddr*>(&address),
+                    sizeof(address)),
+                SRT_ERROR);
+            REQUIRE(std::chrono::steady_clock::now() - t0 < 1s);
+            REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ECONNREJ);
+            REQUIRE_EQ(srt_getrejectreason(caller), SRT_REJ_BACKLOG);
+            REQUIRE_EQ(listener_record->pending_accepts.load(), 1U);
+        }
+
+        stats = {};
+        stats_size = static_cast<int>(sizeof(stats));
+        REQUIRE_EQ(
+            srt_getsockflag(listener, SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS,
+                &stats, &stats_size),
+            0);
+        REQUIRE(stats.backlog_rejections_sent >= 3U);
+        REQUIRE_EQ(stats.drops_backlog_full, 0U);
+
+        // Once the application resumes srt_accept(), all three callers succeed
+        // on retry.
+        const SRTSOCKET first_accepted =
+            cleanup.track(srt_accept(listener, nullptr, nullptr));
+        REQUIRE(first_accepted != SRT_INVALID_SOCK);
+        for (int i = 0; i < 3; ++i) {
+            const SRTSOCKET retry = cleanup.track(srt_create_socket());
+            configure_crypto(retry);
+            REQUIRE_EQ(srt_setsockflag(retry, SRTO_CONNTIMEO, &timeout_ms,
+                           sizeof(timeout_ms)),
+                0);
+            REQUIRE_EQ(srt_connect(retry, reinterpret_cast<sockaddr*>(&address),
+                           sizeof(address)),
+                0);
+            const SRTSOCKET accepted =
+                cleanup.track(srt_accept(listener, nullptr, nullptr));
+            REQUIRE(accepted != SRT_INVALID_SOCK);
+        }
+    };
+
+    run_case([](SRTSOCKET) { });
+#ifdef ENABLE_AEAD_API_PREVIEW
+    run_case([](SRTSOCKET sock) {
+        constexpr std::string_view secret = "backlog-a2-plain-gcm-passphrase";
+        REQUIRE_EQ(srt_setsockflag(sock, SRTO_PASSPHRASE, secret.data(),
+                       static_cast<int>(secret.size())),
+            0);
+        const int gcm = 2;
+        REQUIRE_EQ(
+            srt_setsockflag(sock, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)), 0);
+    });
+#endif
+}

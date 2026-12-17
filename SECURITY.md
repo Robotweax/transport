@@ -152,14 +152,20 @@ limit across multiple listeners.
 
 ### Listener accept capacity
 
-Ordinary connections reserve completed-accept capacity after cookie validation
-and before provisional socket creation or the application listen callback.
 Queued accepts and in-flight reservations share the configured backlog bound.
-Publication consumes a reservation; failure and close release it automatically.
-When capacity is unavailable, ordinary conclusions are dropped for caller retry.
-If the queue remains full for the caller's connection timeout, the caller reports
-a setup timeout; it receives no dedicated backlog-full rejection. Freeing a slot
-allows a subsequent retry to proceed within that same connection deadline.
+Publishing an accept consumes a reservation. Failure or close releases it.
+For ordinary connections without peer authentication, the listener checks
+capacity at CONCLUSION admission after cookie validation. For peer-authenticated
+connections, it checks capacity after verifying M3 and before sending KMREQ.
+
+When the queue is full, the listener sends `SRT_REJ_BACKLOG` (wire `1005`).
+Callers can retry with the same credentials after backing off. A dedicated
+budget limits these replies to a burst of 32 and 16 per second per source,
+and a burst of 128 and 64 per second across the listener. When either budget
+is exhausted, the listener silently drops the request and the caller may time
+out. The listener's `SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS` snapshot tracks
+explicit replies in `backlog_rejections_sent` and silent backlog drops in
+`drops_backlog_full`.
 
 Additional members of an existing group do not publish another accept. A
 cookie-valid bonding proposal may proceed without an accept reservation only

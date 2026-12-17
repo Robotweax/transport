@@ -610,7 +610,12 @@ keys.
 The order in step 3 is deliberate. A sender without the pinned caller key
 fails at the signature, so the passphrase-dependent comparison is never
 evaluated for it and its outcome cannot leak through timing or through the
-rejection reason. All failures in step 3 use one rejection reason.
+rejection reason. Every unauthenticated or signature failure returns
+`SRT_REJ_UNSECURE` (`11`, wire `1011`). Only after `sig_C` verifies against a
+pinned caller key in `HYBRID_PSK` mode does a confirmation-tag mismatch
+return `SRT_REJ_BADSECRET` (`10`, wire `1010`), so an authenticated peer can
+distinguish a wrong passphrase from a policy or identity refusal without
+giving unauthenticated senders a passphrase oracle.
 
 The Stream ID a listen callback reads at step 1 is not yet authenticated. It
 is authenticated, together with the rest of M1, when step 3 succeeds, which is
@@ -637,12 +642,31 @@ any byte of an exchange in progress is ignored.
   caller fail promptly against an OFF or stock listener; tolerating forged M2
   messages while honouring forged rejections would add nothing.
 
-A caller reports an explicit rejection the way the legacy handshake does:
-`SRT_ECONNREJ` with the listener's reason, so that a refused Stream ID or an
-application code from the listen callback is not mistaken for a failed proof.
-UNSECURE, a reply without the record that is not a rejection, and every local
-proof failure are reported as `SRT_ESECFAIL` with UNSECURE. The reason is
-unauthenticated in every case.
+A caller reports a listener-side non-security rejection the way the legacy
+handshake does: `SRT_ECONNREJ` with the listener's reason (for example
+`SRT_REJ_BACKLOG`, a refused Stream ID, or an application code from the listen
+callback), so operational refusals are not mistaken for a failed proof.
+`SRT_REJ_BADSECRET` (`10`, wrong passphrase in `HYBRID_PSK`), `SRT_REJ_UNSECURE`
+(`11`), a reply without the record that is not a rejection, and every local
+proof failure are reported as `SRT_ESECFAIL` with `SRT_REJ_BADSECRET` or
+`SRT_REJ_UNSECURE`. The reason is unauthenticated in every case.
+
+### Stable reject-code mapping (caller and listener)
+
+The table below is the stable mapping of peer-authentication and listener
+admission failures to `SRT_REJECT_REASON` values (wire code `1000 + reason` for
+predefined reasons, or `reason` directly for application codes `>= 2000`):
+
+| Failure condition | Caller `srt_getlasterror` | Caller `srt_getrejectreason` | Listener wire code & warning log reason | Retry / operator meaning |
+| --- | --- | --- | --- | --- |
+| Wrong passphrase (`HYBRID_PSK` default `0x01`, `HYBRID_PSK` + `COMPAT_NO_ACP1` `0x00`, standalone `SESSIONAUTH`/`ACP1`, or legacy AES-CTR/AES-GCM) | `SRT_ESECFAIL` (peer-auth / local crypto) or `SRT_ECONNREJ` (legacy wire reject) | `SRT_REJ_BADSECRET` (`10`) | `1010` (`SRT_REJ_BADSECRET` = `10`) | Wrong passphrase; do not retry blindly with the same secret |
+| Wrong listener pin (caller rejects listener key in M2) | `SRT_ESECFAIL` | `SRT_REJ_UNSECURE` (`11`) | `1011` (`SRT_REJ_UNSECURE` = `11`, emitted when listener proof wait expires) | Listener identity did not match caller's pinned set |
+| Untrusted caller key (M1 key identifier not in listener's pinned set) | `SRT_ESECFAIL` | `SRT_REJ_UNSECURE` (`11`) | `1011` (`SRT_REJ_UNSECURE` = `11`) | Caller identity is not pinned on the listener |
+| Policy or mode mismatch (PEERAUTH vs OFF in either direction, `HYBRID_PSK` vs `PASSWORDLESS`, ACP1 vs `COMPAT_NO_ACP1`, or unsupported profile) | `SRT_ESECFAIL` (PEERAUTH caller) or `SRT_ECONNREJ` (OFF caller) | `SRT_REJ_UNSECURE` (`11`) | `1011` (`SRT_REJ_UNSECURE` = `11`) | Incompatible peer-authentication policy or mode |
+| Proof timeout (caller does not deliver M3 within listener proof wait) | `SRT_ESECFAIL` (`1004`) if `1011` arrives, else `SRT_ENOSERVER` (`1001`) at `SRTO_CONNTIMEO` | `SRT_REJ_UNSECURE` (`11`) or `SRT_REJ_TIMEOUT` (`16`) | `1011` (`SRT_REJ_UNSECURE` = `11`, subject to `3x` pre-proof byte budget) | Transient loss/latency or caller aborted before M3 |
+| Forged M3 / invalid caller signature (after 4 failed M3 attempts) | `SRT_ESECFAIL` | `SRT_REJ_UNSECURE` (`11`) | `1011` (`SRT_REJ_UNSECURE` = `11`) | Invalid caller proof signature |
+| Listener accept queue full (peer-auth after verified M3, or non-peer-auth CONCLUSION) | `SRT_ECONNREJ` | `SRT_REJ_BACKLOG` (`5`) | `1005` (`SRT_REJ_BACKLOG` = `5`, bounded by outbound rejection budget) | **Retry with backoff using the same credentials**; never means authentication failed |
+| Application `srt_listen_callback` refusal | `SRT_ECONNREJ` | `SRT_REJ_PEER` (`2`) or application code (`>= 2000`) | `1002` (`2`) or application code (`>= 2000`) | Application-level refusal |
 
 A valid caller signature with a wrong tag therefore needs the caller's
 identity key. An M3 altered in transit, including one whose `s` was replaced by
@@ -825,10 +849,14 @@ Public-key work is placed after every cheaper check:
    comparison of hashes: an unknown identifier is rejected before the identity
    key is imported and with no public-key operation. Identifiers are public, so
    this stops scanners, not a determined attacker.
-4. The existing `ListenerAdmissionBudget` is charged before crypto setup, as it
-   is today for every cookie-valid conclusion including repeats: 32 tokens per
-   source address refilled at 16 per second, and 128 tokens overall refilled at
-   64 per second. Accept capacity is reserved before setup.
+4. Pre-budget table-cap and fairness checks run before charging the
+   `ListenerAdmissionBudget` so flood sources already at their cap cannot drain
+   global crypto tokens. Eligible cookie-valid conclusions then charge
+   `ListenerAdmissionBudget` before callback/crypto setup: 32 tokens per source
+   address refilled at 16 per second, and 128 tokens overall refilled at 64 per
+   second (with 32 global tokens reserved against recently-failed-proof sources).
+   Peer-authentication setups do not reserve an accept-queue slot until M3 has
+   verified.
 5. Only then does the listener import its identity key into a provider handle,
    validate the caller key share, generate one key pair, run one ECDH and
    produce one signature. The OpenSSL provider repeats the point check inside
@@ -859,33 +887,85 @@ rather than a single serial setup slot, while ordinary (non-peer-authentication)
 setups and builds without the option remain unchanged:
 
 - **Concurrent pending table.** A listener admits up to **64** concurrent
-  pending peer-authentication setups at a time, keyed by `(peer endpoint,
-  caller socket ID)`, and resumes listener inbox intake as soon as each child's
-  route and deadline are installed (pausing intake only while all 64 slots are
-  occupied). Setup inbox and early-data buffers allocate lazily so 64 pending
-  setups stay within a 16 MiB RSS budget. Each pending entry pins its validated
-  cookie, caps all pre-proof outbound bytes (M2 responses, M2 retries, and
-  pre-proof terminal rejection packets) at `3x` verified inbound offer bytes
-  (replenished by up to **3** byte-identical duplicate M1 retransmissions,
-  reserving **64** bytes of budget before M2 retries for a terminal rejection
-  datagram, and silently dropping excess outbound retries or rejections once the
-  budget is exhausted), and runs its own handshake state, timer, and terminal
-  cleanup path across success, rejection, timeout, cancellation, and listener
-  close.
-- **Configurable per-source cap and stale eviction.**
+  pending peer-authentication setups at a time (at most **48** unverified
+  pre-proof setups), keyed by `(peer endpoint, caller socket ID)`, and never
+  pauses stateless listener inbox intake for concurrent peer-authentication
+  setups (excess arrivals at a cap are dropped cleanly so intake keeps
+  processing cookies, completions, and expired-slot evictions). Setup inbox and
+  early-data buffers allocate lazily so 64 pending setups stay within a 16 MiB
+  RSS budget. Each pending entry pins its validated cookie, caps all pre-proof
+  outbound bytes (M2 responses, M2 retries, and pre-proof terminal rejection
+  packets) at `3x` verified inbound offer bytes (replenished by up to **3**
+  byte-identical duplicate M1 retransmissions, reserving **64** bytes of budget
+  before M2 retries for a terminal rejection datagram, and silently dropping
+  excess outbound retries or rejections once the budget is exhausted), and runs
+  its own handshake state, timer, and terminal cleanup path across success,
+  rejection, timeout, cancellation, and listener close.
+- **Proof-wait-protected eviction and configurable stale age.**
   `SRTO_ROBOTWEAX_PEERAUTH_MAX_SETUP_PER_IP` (PRE `int32_t`, default **2**,
   range **1..64**) caps concurrent pending peer-authentication setups per
   normalized source address (`/32` IPv4, `/64` IPv6, normalizing IPv4-mapped
-  IPv6 and ignoring port). Outbound M2 retransmission ticks, duplicate M1s, and
-  unverified packets do **not** count as progress for stale eviction: a silent
-  M1 claim therefore becomes eligible for eviction after 1 second rather than
-  holding a per-source slot across its full M2 retry and proof-wait lifetime.
-  When a source reaches its cap, the oldest unverified pre-proof entry from
-  that source with at least 1 second without progress is evicted through the
-  terminal cleanup path; entries that have already verified M3
-  (`peer_proof_verified`) are exempt from pre-proof stale eviction and are
-  governed instead by the post-proof key-exchange wait cap (`1..3` seconds).
-  Otherwise excess claims are dropped without sending a terminal rejection.
+  IPv6 and ignoring port). A setup that has sent M2 and is still within its
+  effective proof wait (`clamp(SRTO_CONNTIMEO / 2, 1000 ms, 3000 ms)`, default
+  **1.5 s**) is **never evicted** because of other sources' traffic (or its own
+  source's traffic). Outbound M2 retransmission ticks, duplicate M1s, and
+  unverified packets do **not** extend the proof-wait/stale anchor. Optional PRE
+  option `SRTO_ROBOTWEAX_PEERAUTH_STALE_MS` (`0x0100002d`, `int32_t`, default
+  `0` = automatic equal to the listener's effective proof wait, or
+  `1000..60000` ms with minimum equal to the listener's effective proof wait
+  enforced at `srt_listen`) raises the minimum stale age before an unverified
+  setup is eligible for eviction. Eviction under load only takes entries that
+  are past their own effective stale/proof-wait age (oldest expired entry first,
+  preferring penalized and multi-slot sources); entries that have already
+  verified M3 (`peer_proof_verified`) are exempt from pre-proof stale eviction
+  and are governed instead by the post-proof key-exchange wait cap (`1..3` s).
+- **Global table fairness under multi-source floods (including >32 sources).**
+  To prevent a set of sources at their cap from holding every pending slot:
+  - *Single-slot headroom reserve:* once `24` of the `48` unverified slots are
+    occupied, sources that already hold an unverified slot cannot open
+    additional unverified slots, leaving headroom for fresh single-slot sources.
+  - *Recently-failed-proof sub-quota:* normalized sources whose unverified
+    setups expire or are evicted without verifying M3 are tracked in a bounded
+    table for a 10-second cooldown (cleared immediately when the source verifies
+    M3). While penalized, each such source is capped to at most `1` unverified
+    slot, all penalized sources collectively share at most `24` of the `48`
+    unverified slots, and they cannot consume the final `32` global tokens of
+    `ListenerAdmissionBudget`. Even under floods from more than 32 distinct
+    sources, 24 unverified slots remain reserved for clean sources once the
+    initial wave expires past its proof wait.
+  - *What an honest caller sees when the pending table is full and retry
+    guidance:* if all 48 unverified slots are occupied by unexpired M2-sent
+    setups (for example during the initial wave of a >32-source flood), excess
+    M1 claims are **silently dropped without a rejection** (counted in
+    `drops_table_full`) so unauthenticated floods gain zero amplification. The
+    caller's built-in 250 ms M1 retry continues automatically until
+    `SRTO_CONNTIMEO` (default 3 s). If a connect attempt still times out
+    (`SRT_ENOSERVER` / `SRT_REJ_TIMEOUT`), wait at least one listener proof wait
+    (`1.5 s` at default `SRTO_CONNTIMEO`, or `clamp(SRTO_CONNTIMEO / 2, 1 s,
+    3 s)`) with jittered backoff before retrying so expired flood slots clear.
+- **Explicit accept-backlog rejection (`SRT_REJ_BACKLOG`).** When the listener's
+  accept queue is full (with or without peer authentication), callers that
+  cannot be admitted receive an explicit, retryable **`SRT_REJ_BACKLOG`**
+  (`5`, wire `1005`) promptly instead of a silent drop (for peer authentication,
+  after M3 verifies and before emitting listener KMREQ so unauthenticated peers
+  cannot probe queue occupancy; for non-peer-authentication listeners, at
+  CONCLUSION admission). Outbound `SRT_REJ_BACKLOG` datagrams (64 bytes, smaller
+  than inbound CONCLUSION) are bounded by a dedicated pre-commit outbound
+  rejection budget (32 burst / 16/s per source, 128 burst / 64/s global), so
+  floods gain zero amplification; budget-suppressed rejections fall back to a
+  silent drop (`drops_backlog_full`). **`SRT_REJ_BACKLOG` always means "retry
+  with backoff using the same credentials" — never "authentication failed".**
+- **Listener admission counters (`SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS`).**
+  Read-only `getsockopt` option `SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS`
+  (`0x0100002c`, available with and without peer authentication; `SRT_EINVOP` on
+  writes and group handles) fills `ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1`
+  (`abi_version = 1`, `struct_size = sizeof(V1)`, cumulative, no clear-on-read):
+  - `pending_setups_current`, `pending_setups_high_water`
+  - Evictions by reason: `evictions_stale`, `evictions_source_cap`,
+    `evictions_table_full`
+  - Silent drops by reason: `drops_source_cap`, `drops_table_full`,
+    `drops_admission_budget`, `drops_backlog_full`, `drops_duplicate`
+  - Explicit backlog rejections sent: `backlog_rejections_sent`
 - **Proof wait.** After it has sent M2, each pending setup waits for M3 for
   half the connection timeout, at least 1 second and at most 3 seconds, and
   never beyond the connection deadline (1.5 seconds with the default

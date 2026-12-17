@@ -367,6 +367,10 @@ class CiTestRegistrationTests(unittest.TestCase):
             "robotweax_srt_rejects_empty_include_exclusion_selection": [
                 "--include", "compat_runtime_", "--exclude", "compat_runtime_"],
         }
+        fairness_timeouts = {
+            "robotweax_srt_peer_auth_fairness_24_tests": 180,
+            "robotweax_srt_peer_auth_fairness_40_tests": 120,
+        }
         partitions = {
             "robotweax_srt_hybrid_model_tests",
             "robotweax_srt_hybrid_investigation_tests",
@@ -403,6 +407,7 @@ class CiTestRegistrationTests(unittest.TestCase):
             "robotweax_srt_acp1_kmreq_long_horizon_tests",
             "robotweax_srt_peer_auth_unit_tests",
             "robotweax_srt_peer_auth_flood_tests",
+            *fairness_timeouts,
             "robotweax_srt_peer_auth_m2_gate1_tests",
             "robotweax_srt_peer_auth_m2_group_tests",
             "robotweax_srt_peer_auth_public_tests",
@@ -666,6 +671,7 @@ class CiTestRegistrationTests(unittest.TestCase):
         peerauth_partitions = {
             "robotweax_srt_peer_auth_unit_tests",
             "robotweax_srt_peer_auth_flood_tests",
+            *fairness_timeouts,
             "robotweax_srt_peer_auth_m2_gate1_tests",
             "robotweax_srt_peer_auth_m2_group_tests",
             "robotweax_srt_peer_auth_public_tests",
@@ -686,7 +692,8 @@ class CiTestRegistrationTests(unittest.TestCase):
                 r"set_tests_properties\(" + name + r"\s+PROPERTIES\s+([^)]*)\)", cmake,
             )
             self.assertIsNotNone(peerauth_properties)
-            self.assertIn("TIMEOUT 60", peerauth_properties.group(1))
+            timeout = fairness_timeouts.get(name, 60)
+            self.assertRegex(peerauth_properties.group(1), rf"\bTIMEOUT\s+{timeout}\b")
             self.assertIn("experimental;peerauth", peerauth_properties.group(1))
         self.assertEqual(commands["robotweax_srt_acp1_tests"], [
             "--include", "acp1", "--exclude", "acp1_rendezvous",
@@ -771,6 +778,7 @@ class CiTestRegistrationTests(unittest.TestCase):
             "tests/test_m2_gate1_crypto_replay.cpp",
             "tests/test_m2_group_bound_handshake.cpp",
             "tests/test_m4_peerauth_flood_hardening.cpp",
+            "tests/test_peerauth_flood_backlog_rejects.cpp",
             "tests/test_ag1_live_prepared.cpp",
             "tests/test_ag1_live_member_api.cpp",
         ]

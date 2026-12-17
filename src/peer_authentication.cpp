@@ -1197,8 +1197,10 @@ Error Exchange::accept_confirmation(std::span<const std::byte> input,
     provider_.secure_erase(tag);
     if (error != Error::none)
         return fail(error);
-    if (!confirmed)
+    if (!confirmed) {
+        bad_secret_ = (expected_flags_ & flag_passwordless) == 0U;
         return fail(Error::authentication_failure);
+    }
     confirmation_ = record;
     flights_[2].assign(input);
     state_ = State::ready;

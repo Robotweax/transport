@@ -19,8 +19,10 @@ public:
     static constexpr unsigned source_burst = 32;
     static constexpr unsigned global_per_second = 64;
     static constexpr unsigned source_per_second = 16;
+    static constexpr unsigned clean_global_reserve = 32;
 
-    [[nodiscard]] bool admit(IpEndpoint source, Clock::time_point now) noexcept
+    [[nodiscard]] bool admit(IpEndpoint source, Clock::time_point now,
+        bool penalized = false) noexcept
     {
         source.port = 0;
         if (source.is_ipv4_mapped_ipv6()) {
@@ -33,7 +35,8 @@ public:
                 std::uint8_t {0});
         }
         refill(global_, now, global_burst, global_per_second);
-        if (global_.tokens < 1)
+        if (global_.tokens < 1
+            || (penalized && global_.tokens <= clean_global_reserve))
             return false;
         Entry* selected = nullptr;
         Entry* reusable = nullptr;
