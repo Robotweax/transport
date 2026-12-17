@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include <mutex>
 
-#include "compat/monotonic_sync.hpp"
+#include "monotonic_sync.hpp"
 
 namespace robotweax::srt::compat::lks {
 enum class Kind {
