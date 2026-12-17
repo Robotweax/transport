@@ -53,6 +53,13 @@ option(ROBOTWEAX_SRT_SENDER_DROP_TRACE
     "Enable the Linux sender-drop JSONL diagnostic" OFF)
 option(ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT
     "Install opt-in srt.pc metadata for libsrt-compatible consumers" OFF)
+set(ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH "AUTO" CACHE STRING
+    "Shared-library install RPATH/RUNPATH ($ORIGIN on ELF, @loader_path on macOS): AUTO (custom prefixes), ON, or OFF")
+set_property(CACHE ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH PROPERTY STRINGS AUTO ON OFF)
+if(NOT ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR
+        "ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH must be AUTO, ON, or OFF")
+endif()
 option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_UDP_BATCHING
     "Linux only: move datagrams with recvmmsg and sendmmsg (experimental)" OFF)
 option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_UDP_SEGMENTATION
@@ -290,6 +297,7 @@ add_library(robotweax_srt
     src/compat/listener_handshake_sources.cpp
     src/compat/logging.cpp
     src/compat/message_io.cpp
+    src/compat/monotonic_sync.cpp
     src/compat/platform_networking.cpp
     src/compat/platform_timer.cpp
     src/compat/process_state.cpp
@@ -637,6 +645,18 @@ if(BUILD_SHARED_LIBS)
     endif()
 endif()
 
+include(cmake/InstallRelativeRpath.cmake)
+robotweax_srt_use_relative_rpath(ROBOTWEAX_SRT_USE_RELATIVE_RPATH)
+if(ROBOTWEAX_SRT_USE_RELATIVE_RPATH)
+    if(APPLE)
+        set_target_properties(robotweax_srt PROPERTIES
+            INSTALL_RPATH "@loader_path")
+    else()
+        set_target_properties(robotweax_srt PROPERTIES
+            INSTALL_RPATH "\$ORIGIN")
+    endif()
+endif()
+
 set_target_properties(robotweax_srt PROPERTIES
     EXPORT_NAME srt
     OUTPUT_NAME ${ROBOTWEAX_SRT_LIBRARY_NAME}
@@ -814,6 +834,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         tests/test_rendezvous.cpp
         tests/test_socket_readiness.cpp
         tests/test_runtime_scheduler.cpp
+        tests/test_monotonic_sync.cpp
         tests/test_thread_names.cpp
         tests/test_connect_callback_executor.cpp
         tests/test_connect_callback_lifecycle.cpp
@@ -1450,6 +1471,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         tests/test_listener_connection_setup_sources.cpp
         tests/test_listener_handshake_sources.cpp
         tests/test_runtime_scheduler.cpp
+        tests/test_monotonic_sync.cpp
         tests/test_thread_names.cpp
         tests/test_runtime_work_executor.cpp)
     target_link_libraries(robotweax_srt_scheduler_tests
@@ -1471,6 +1493,29 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
     add_test(NAME robotweax_srt_scheduler_service_tests
         COMMAND robotweax_srt_scheduler_service_tests)
     set_tests_properties(robotweax_srt_scheduler_service_tests PROPERTIES TIMEOUT 30)
+
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
+            AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize="
+            AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize="
+            AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "-fsanitize=")
+        add_library(robotweax_srt_wall_clock_jump_preload SHARED
+            tests/wall_clock_jump_preload.c)
+        target_link_libraries(robotweax_srt_wall_clock_jump_preload
+            PRIVATE ${CMAKE_DL_LIBS})
+        set_target_properties(robotweax_srt_wall_clock_jump_preload PROPERTIES
+            C_EXTENSIONS ON)
+        add_executable(robotweax_srt_wall_clock_jump_tests
+            tests/test_wall_clock_jump.cpp)
+        target_link_libraries(robotweax_srt_wall_clock_jump_tests
+            PRIVATE RobotweaxSRT::srt Threads::Threads ${CMAKE_DL_LIBS})
+        target_compile_features(robotweax_srt_wall_clock_jump_tests
+            PRIVATE cxx_std_20)
+        add_test(NAME robotweax_srt_wall_clock_jump_tests
+            COMMAND robotweax_srt_wall_clock_jump_tests)
+        set_tests_properties(robotweax_srt_wall_clock_jump_tests PROPERTIES
+            ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:robotweax_srt_wall_clock_jump_preload>;ROBOTWEAX_WALL_CLOCK_OFFSET_SECONDS=90000"
+            TIMEOUT 30)
+    endif()
 
     # Lifecycle tests intentionally manipulate process-wide startup and
     # cleanup state. Keep them in a separate process so their reference-count
@@ -3299,6 +3344,11 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         robotweax_srt_abi_baseline_tests
         PROPERTIES LABELS "abi;package")
 
+    add_test(NAME robotweax_srt_install_rpath_tests
+        COMMAND ${CMAKE_COMMAND} -P
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/package_consumer/install_rpath.cmake)
+    set_tests_properties(robotweax_srt_install_rpath_tests PROPERTIES LABELS "package")
+
     add_test(
         NAME robotweax_srt_package_consumer_tests
         COMMAND ${CMAKE_COMMAND}
@@ -3328,6 +3378,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             -DROBOTWEAX_SRT_PKG_CONFIG_EXECUTABLE=${ROBOTWEAX_SRT_PKG_CONFIG_EXECUTABLE}
             -DROBOTWEAX_SRT_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}
             -DROBOTWEAX_SRT_BUILD_SHARED_LIBS=${BUILD_SHARED_LIBS}
+            -DROBOTWEAX_SRT_EXPECT_RELATIVE_RPATH=${ROBOTWEAX_SRT_USE_RELATIVE_RPATH}
             -DROBOTWEAX_SRT_MAXREXMITBW=${ENABLE_MAXREXMITBW}
             -DROBOTWEAX_SRT_AEAD_API_PREVIEW=${ENABLE_AEAD_API_PREVIEW}
             -DROBOTWEAX_SRT_EXPERIMENTAL_ACP1=${ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1}
@@ -3377,6 +3428,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             -DROBOTWEAX_SRT_PKG_CONFIG_EXECUTABLE=${ROBOTWEAX_SRT_PKG_CONFIG_EXECUTABLE}
             -DROBOTWEAX_SRT_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}
             -DROBOTWEAX_SRT_BUILD_SHARED_LIBS=${BUILD_SHARED_LIBS}
+            -DROBOTWEAX_SRT_EXPECT_RELATIVE_RPATH=${ROBOTWEAX_SRT_USE_RELATIVE_RPATH}
             -DROBOTWEAX_SRT_MAXREXMITBW=${ENABLE_MAXREXMITBW}
             -DROBOTWEAX_SRT_AEAD_API_PREVIEW=${ENABLE_AEAD_API_PREVIEW}
             -DROBOTWEAX_SRT_EXPERIMENTAL_ACP1=${ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1}

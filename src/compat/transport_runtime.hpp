@@ -1,4 +1,5 @@
 #include "compat/ag1_lock_diagnostics.hpp"
+#include "compat/monotonic_sync.hpp"
 #include "compat/ag1_receive_observations.hpp"
 #pragma once
 
@@ -1426,8 +1427,8 @@ private:
     std::uint64_t hybrid_membership_loss_at_ = 0;
     [[nodiscard]] bool hybrid_observation_current() const noexcept;
 #endif
-    std::condition_variable_any receive_ready_;
-    std::condition_variable_any send_ready_;
+    MonotonicConditionVariableAny receive_ready_;
+    MonotonicConditionVariableAny send_ready_;
     std::weak_ptr<DatagramChannel> channel_;
     DatagramChannel* const channel_raw_ = nullptr;
     DatagramChannel* active_channel_ = nullptr;

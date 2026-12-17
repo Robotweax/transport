@@ -87,6 +87,54 @@ if(ROBOTWEAX_SRT_INSTALL_LAYOUT STREQUAL "namespaced")
     endif()
 endif()
 
+if(ROBOTWEAX_SRT_BUILD_SHARED_LIBS AND ROBOTWEAX_SRT_EXPECT_RELATIVE_RPATH)
+    set(installed_lib_dir "${stage_directory}/${ROBOTWEAX_SRT_INSTALL_LIBDIR}")
+    if(ROBOTWEAX_SRT_SYSTEM_NAME STREQUAL "Darwin")
+        file(GLOB installed_shared_libs "${installed_lib_dir}/lib*.*.dylib")
+        list(LENGTH installed_shared_libs installed_shared_count)
+        if(installed_shared_count EQUAL 0)
+            message(FATAL_ERROR "No versioned shared dylib found in ${installed_lib_dir}")
+        endif()
+        list(GET installed_shared_libs 0 installed_shared_lib)
+        execute_process(
+            COMMAND otool -l "${installed_shared_lib}"
+            RESULT_VARIABLE rpath_result
+            OUTPUT_VARIABLE rpath_output
+            ERROR_VARIABLE rpath_error)
+        if(NOT rpath_result EQUAL 0)
+            message(FATAL_ERROR "otool -l failed: ${rpath_error}")
+        endif()
+        string(FIND "${rpath_output}" "path @loader_path" loader_path_pos)
+        if(loader_path_pos EQUAL -1)
+            message(FATAL_ERROR
+                "Installed shared library ${installed_shared_lib} is missing LC_RPATH @loader_path:\n${rpath_output}")
+        endif()
+    elseif(ROBOTWEAX_SRT_SYSTEM_NAME STREQUAL "Linux")
+        find_program(ROBOTWEAX_READELF readelf)
+        if(ROBOTWEAX_READELF)
+            file(GLOB installed_shared_libs "${installed_lib_dir}/lib*.so.*.*.*")
+            list(LENGTH installed_shared_libs installed_shared_count)
+            if(installed_shared_count EQUAL 0)
+                message(FATAL_ERROR "No versioned shared .so found in ${installed_lib_dir}")
+            endif()
+            list(GET installed_shared_libs 0 installed_shared_lib)
+            execute_process(
+                COMMAND "${ROBOTWEAX_READELF}" -d "${installed_shared_lib}"
+                RESULT_VARIABLE rpath_result
+                OUTPUT_VARIABLE rpath_output
+                ERROR_VARIABLE rpath_error)
+            if(NOT rpath_result EQUAL 0)
+                message(FATAL_ERROR "readelf -d failed: ${rpath_error}")
+            endif()
+            if(NOT rpath_output MATCHES "\\(RUNPATH\\).*\\[\\$ORIGIN\\]"
+                    AND NOT rpath_output MATCHES "\\(RPATH\\).*\\[\\$ORIGIN\\]")
+                message(FATAL_ERROR
+                    "Installed shared library ${installed_shared_lib} is missing relative $ORIGIN RUNPATH:\n${rpath_output}")
+            endif()
+        endif()
+    endif()
+endif()
+
 set(installed_include_directory
     "${stage_directory}/${ROBOTWEAX_SRT_INSTALL_INCLUDEDIR}")
 foreach(public_header IN ITEMS

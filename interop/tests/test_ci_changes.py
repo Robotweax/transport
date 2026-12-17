@@ -409,6 +409,7 @@ class CiChangeClassifierTests(unittest.TestCase):
             "tools/sign_github_release.py",
             "interop/tests/test_sign_release_manifest.py",
             "interop/tests/test_sign_github_release.py",
+            "interop/tests/test_monotonic_clock_contract.py",
             "keys/release-mldsa87.pub.pem",
             ".github/workflows/verify-release-signatures.yml",
         ):
