@@ -213,3 +213,31 @@ supported lifecycles. Backend selection does not expand the protocol's
 authentication scope. See
 [Cryptographic backends](docs/crypto-backends.md) and
 [Windows BCrypt](docs/windows-bcrypt.md).
+
+## Release signing and verification
+
+Windows SDK installers (`.exe`) are Authenticode-signed by Robotweax GmbH with
+trusted timestamps. Starting with releases after `v0.5.1`, Robotweax Transport
+also signs release manifests offline using post-quantum signatures over
+domain-separated `SHA384SUMS` (`"Robotweax Release Manifest Signature v1\n"`):
+
+- **Primary key (NIST FIPS 204 `ML-DSA-87`):**
+  - Repository path: `keys/release-mldsa87.pub.pem`
+  - PEM SHA-256: `fe17ef1b21c9f774cb6cfb4281d6434272661474d774c5992f695cd687b1bee1`
+  - SPKI DER SHA-256: `7462f473c51792cb1b2d3d9c7836251704e4db070a0eeb61ada08e403819bf6c`
+- **Backup key (NIST FIPS 205 `SLH-DSA-SHA2-256f`):**
+  - Repository path: `keys/release-slhdsa256f.pub.pem`
+  - PEM SHA-256: `1c456565daab7569e8351ddae79c5f1833630f59954939e28fe1e34798add9b0`
+  - SPKI DER SHA-256: `eb3f28bbd3b24732354525a53347dc4e88dd2383508e9a1774c56ffd6190d2aa`
+
+Private signing keys (`*.key.pem`) remain strictly offline on maintainer-owned
+media and are never stored in Git, GitHub Actions secrets, or CI runners.
+
+To verify a signed release locally (requires Python 3 and OpenSSL `>= 3.5`):
+
+```sh
+python3 tools/sign_release_manifest.py verify \
+  --release-dir /path/to/downloaded-release-assets \
+  --mldsa-pub keys/release-mldsa87.pub.pem \
+  --slhdsa-pub keys/release-slhdsa256f.pub.pem
+```

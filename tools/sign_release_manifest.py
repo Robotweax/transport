@@ -26,17 +26,92 @@ import tempfile
 
 DOMAIN_HEADER = b"Robotweax Release Manifest Signature v1\n"
 MANIFEST_SCHEMA = "robotweax-pqc-release-signature-v1"
-META_FILES = frozenset(
+DEFAULT_SHA256SUMS_NAME = "SHA256SUMS"
+SIGNATURE_META_FILES = frozenset(
     {
-        "SHA256SUMS",
         "SHA384SUMS",
         "SHA384SUMS.mldsa87.sig",
         "SHA384SUMS.slhdsa256f.sig",
         "RELEASE_SIGNATURE_MANIFEST.json",
     }
 )
+META_FILES = frozenset({DEFAULT_SHA256SUMS_NAME, *SIGNATURE_META_FILES})
+SHA256SUMS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 OPENSSL_VERSION_RE = re.compile(r"^OpenSSL\s+(\d+)\.(\d+)\.(\d+)")
 CHUNK_SIZE = 65536
+
+
+def validate_sha256sums_name(name: str) -> str:
+    """Validate that the SHA-256 manifest filename is a safe top-level name."""
+    if not isinstance(name, str) or not SHA256SUMS_NAME_RE.fullmatch(name):
+        raise ValueError(f"invalid SHA-256 manifest filename: {name!r}")
+    if name in SIGNATURE_META_FILES or ".." in name:
+        raise ValueError(f"disallowed SHA-256 manifest filename: {name!r}")
+    return name
+
+
+def meta_files_for(sha256sums_name: str = DEFAULT_SHA256SUMS_NAME) -> frozenset[str]:
+    """Return the set of manifest/signature metadata filenames to exclude from hashing."""
+    return frozenset({validate_sha256sums_name(sha256sums_name), *SIGNATURE_META_FILES})
+
+
+def output_files_for(
+    sha256sums_name: str = DEFAULT_SHA256SUMS_NAME, *, include_slhdsa: bool = False
+) -> list[str]:
+    """Return the ordered list of manifest and signature files written by cmd_sign."""
+    files = [
+        validate_sha256sums_name(sha256sums_name),
+        "SHA384SUMS",
+        "SHA384SUMS.mldsa87.sig",
+    ]
+    if include_slhdsa:
+        files.append("SHA384SUMS.slhdsa256f.sig")
+    files.append("RELEASE_SIGNATURE_MANIFEST.json")
+    return files
+
+
+def inspect_public_key(openssl_bin: str, pub_pem: pathlib.Path) -> dict[str, object]:
+    """Validate a public-key PEM file with OpenSSL >= 3.5 and return its fingerprints."""
+    if pub_pem.is_symlink() or not pub_pem.is_file():
+        raise RuntimeError(f"public key must be a regular file: {pub_pem}")
+    raw = pub_pem.read_bytes()
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise RuntimeError(f"public key must be ASCII PEM: {pub_pem}") from exc
+    if "PRIVATE KEY" in text:
+        raise RuntimeError(f"private key material is forbidden in public key file: {pub_pem}")
+    if "-----BEGIN PUBLIC KEY-----" not in text or "-----END PUBLIC KEY-----" not in text:
+        raise RuntimeError(f"expected SubjectPublicKeyInfo PEM header in {pub_pem}")
+
+    text_proc = subprocess.run(
+        [openssl_bin, "pkey", "-pubin", "-in", str(pub_pem), "-text", "-noout"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    first_line = next(
+        (line.strip() for line in text_proc.stdout.splitlines() if line.strip()), ""
+    )
+    algorithm = first_line.removesuffix(" Public-Key:").strip()
+    if not algorithm:
+        raise RuntimeError(f"could not determine public key algorithm for {pub_pem}")
+
+    der_proc = subprocess.run(
+        [openssl_bin, "pkey", "-pubin", "-in", str(pub_pem), "-outform", "DER"],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    return {
+        "path": str(pub_pem),
+        "algorithm": algorithm,
+        "pem_bytes": len(raw),
+        "pem_sha256": hashlib.sha256(raw).hexdigest(),
+        "spki_der_bytes": len(der_proc.stdout),
+        "spki_der_sha256": hashlib.sha256(der_proc.stdout).hexdigest(),
+    }
 
 
 def parse_openssl_version(version_output: str) -> tuple[int, int, int] | None:
@@ -97,10 +172,14 @@ def _hash_file(path: pathlib.Path) -> tuple[str, str]:
     return h256.hexdigest(), h384.hexdigest()
 
 
-def compute_manifests(release_dir: pathlib.Path) -> tuple[str, str, list[str]]:
-    """Compute canonical SHA256SUMS and SHA384SUMS for all regular artifacts."""
+def compute_manifests(
+    release_dir: pathlib.Path,
+    sha256sums_name: str = DEFAULT_SHA256SUMS_NAME,
+) -> tuple[str, str, list[str]]:
+    """Compute canonical SHA-256 and SHA-384 manifests for all regular artifacts."""
     if not release_dir.is_dir() or release_dir.is_symlink():
         raise RuntimeError(f"release directory must be a real directory: {release_dir}")
+    excluded = meta_files_for(sha256sums_name)
 
     files: list[pathlib.Path] = []
     for entry in release_dir.rglob("*"):
@@ -111,7 +190,7 @@ def compute_manifests(release_dir: pathlib.Path) -> tuple[str, str, list[str]]:
         rel = entry.relative_to(release_dir).as_posix()
         if "\n" in rel or "\r" in rel:
             raise RuntimeError(f"invalid control character in artifact path: {rel!r}")
-        if rel in META_FILES:
+        if rel in excluded:
             continue
         files.append(entry)
 
@@ -257,14 +336,16 @@ def cmd_sign(
     release_dir: pathlib.Path,
     mldsa_key: pathlib.Path,
     slhdsa_key: pathlib.Path | None,
+    sha256sums_name: str = DEFAULT_SHA256SUMS_NAME,
 ) -> None:
-    """Generate SHA256SUMS, SHA384SUMS, detached PQC signatures, and manifest JSON."""
-    s256, s384, rel_names = compute_manifests(release_dir)
+    """Generate SHA-256/SHA-384 manifests, detached PQC signatures, and manifest JSON."""
+    sha256sums_name = validate_sha256sums_name(sha256sums_name)
+    s256, s384, rel_names = compute_manifests(release_dir, sha256sums_name=sha256sums_name)
     # Stage on the destination filesystem after enumerating the artifacts.
     # A failed signing operation must leave the previous release untouched.
     with tempfile.TemporaryDirectory(dir=release_dir, prefix=".sign-") as tmpdir:
         stage = pathlib.Path(tmpdir)
-        _atomic_write_bytes(stage / "SHA256SUMS", s256.encode("utf-8"))
+        _atomic_write_bytes(stage / sha256sums_name, s256.encode("utf-8"))
         _atomic_write_bytes(stage / "SHA384SUMS", s384.encode("utf-8"))
 
         payload = DOMAIN_HEADER + s384.encode("utf-8")
@@ -284,6 +365,7 @@ def cmd_sign(
             "schema": MANIFEST_SCHEMA,
             "domain_header": DOMAIN_HEADER.decode("ascii").strip(),
             "artifact_count": len(rel_names),
+            "sha256sums_file": sha256sums_name,
             "sha256sums_sha384": hashlib.sha384(s256.encode("utf-8")).hexdigest(),
             "sha384sums_sha384": hashlib.sha384(s384.encode("utf-8")).hexdigest(),
             "algorithms": algorithms,
@@ -293,12 +375,12 @@ def cmd_sign(
             (json.dumps(meta, indent=2) + "\n").encode("utf-8"),
         )
 
-        for name in META_FILES:
+        for name in meta_files_for(sha256sums_name):
             target = release_dir / name
             if target.exists() and not target.is_file():
                 raise RuntimeError(f"expected a regular file: {target}")
 
-        for name in ("SHA256SUMS", "SHA384SUMS", "SHA384SUMS.mldsa87.sig"):
+        for name in (sha256sums_name, "SHA384SUMS", "SHA384SUMS.mldsa87.sig"):
             os.replace(stage / name, release_dir / name)
         backup = "SHA384SUMS.slhdsa256f.sig"
         if slhdsa_key is None:
@@ -314,11 +396,37 @@ def cmd_verify(
     release_dir: pathlib.Path,
     mldsa_pub: pathlib.Path,
     slhdsa_pub: pathlib.Path | None,
+    sha256sums_name: str | None = None,
 ) -> bool:
-    """Verify SHA256SUMS, SHA384SUMS, manifest metadata, and PQC signature(s)."""
-    s256_path = release_dir / "SHA256SUMS"
+    """Verify SHA-256/SHA-384 manifests, manifest metadata, and PQC signature(s)."""
     s384_path = release_dir / "SHA384SUMS"
     meta_path = release_dir / "RELEASE_SIGNATURE_MANIFEST.json"
+    meta: dict[str, object] | None = None
+    if meta_path.exists():
+        if meta_path.is_symlink() or not meta_path.is_file():
+            return False
+        try:
+            parsed_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return False
+        if not isinstance(parsed_meta, dict):
+            return False
+        meta = parsed_meta
+
+    try:
+        if sha256sums_name is not None:
+            effective_s256_name = validate_sha256sums_name(sha256sums_name)
+        elif meta is not None and "sha256sums_file" in meta:
+            raw_name = meta.get("sha256sums_file")
+            if not isinstance(raw_name, str):
+                return False
+            effective_s256_name = validate_sha256sums_name(raw_name)
+        else:
+            effective_s256_name = DEFAULT_SHA256SUMS_NAME
+    except ValueError:
+        return False
+
+    s256_path = release_dir / effective_s256_name
     if (
         not s256_path.is_file()
         or s256_path.is_symlink()
@@ -328,7 +436,9 @@ def cmd_verify(
         return False
 
     try:
-        calc_s256, calc_s384, rel_names = compute_manifests(release_dir)
+        calc_s256, calc_s384, rel_names = compute_manifests(
+            release_dir, sha256sums_name=effective_s256_name
+        )
     except RuntimeError:
         return False
 
@@ -338,21 +448,17 @@ def cmd_verify(
     ):
         return False
 
-    if meta_path.exists():
-        if meta_path.is_symlink() or not meta_path.is_file():
-            return False
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            return False
-        if not isinstance(meta, dict):
-            return False
+    if meta is not None:
         expected_s256_digest = hashlib.sha384(calc_s256.encode("utf-8")).hexdigest()
         expected_s384_digest = hashlib.sha384(calc_s384.encode("utf-8")).hexdigest()
         if (
             meta.get("schema") != MANIFEST_SCHEMA
             or meta.get("domain_header") != DOMAIN_HEADER.decode("ascii").strip()
             or meta.get("artifact_count") != len(rel_names)
+            or (
+                "sha256sums_file" in meta
+                and meta.get("sha256sums_file") != effective_s256_name
+            )
             or meta.get("sha384sums_sha384") != expected_s384_digest
             or (
                 "sha256sums_sha384" in meta
@@ -481,11 +587,21 @@ def main(argv: list[str] | None = None) -> int:
     sg.add_argument("--release-dir", type=pathlib.Path, required=True)
     sg.add_argument("--mldsa-key", type=pathlib.Path, required=True)
     sg.add_argument("--slhdsa-key", type=pathlib.Path)
+    sg.add_argument(
+        "--sha256sums-name",
+        default=DEFAULT_SHA256SUMS_NAME,
+        help="Filename for the canonical SHA-256 manifest (default: SHA256SUMS)",
+    )
 
     vf = sub.add_parser("verify", help="Verify a signed release artifact directory")
     vf.add_argument("--release-dir", type=pathlib.Path, required=True)
     vf.add_argument("--mldsa-pub", type=pathlib.Path, required=True)
     vf.add_argument("--slhdsa-pub", type=pathlib.Path)
+    vf.add_argument(
+        "--sha256sums-name",
+        default=None,
+        help="Expected SHA-256 manifest filename (auto-detected from RELEASE_SIGNATURE_MANIFEST.json when omitted)",
+    )
 
     args = parser.parse_args(argv)
     if not args.self_test and args.cmd is None:
@@ -501,11 +617,23 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[ok] generated PQC release signing keys in {args.out_dir}")
         return 0
     if args.cmd == "sign":
-        cmd_sign(openssl_bin, args.release_dir, args.mldsa_key, args.slhdsa_key)
+        cmd_sign(
+            openssl_bin,
+            args.release_dir,
+            args.mldsa_key,
+            args.slhdsa_key,
+            sha256sums_name=args.sha256sums_name,
+        )
         print(f"[ok] signed release manifest in {args.release_dir}")
         return 0
     if args.cmd == "verify":
-        if not cmd_verify(openssl_bin, args.release_dir, args.mldsa_pub, args.slhdsa_pub):
+        if not cmd_verify(
+            openssl_bin,
+            args.release_dir,
+            args.mldsa_pub,
+            args.slhdsa_pub,
+            sha256sums_name=args.sha256sums_name,
+        ):
             print(
                 "[FAIL] release manifest or post-quantum signature verification failed",
                 file=sys.stderr,

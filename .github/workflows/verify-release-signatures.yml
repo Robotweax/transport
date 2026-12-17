@@ -1,0 +1,85 @@
+name: Release signature verification
+
+# Verifies committed PQC release public keys, offline signing tooling, and
+# PQC signatures on published releases. Private signing keys never enter CI.
+on:
+  pull_request:
+    paths:
+      - 'keys/**'
+      - 'tools/sign_release_manifest.py'
+      - 'tools/sign_github_release.py'
+      - 'interop/tests/test_sign_release_manifest.py'
+      - 'interop/tests/test_sign_github_release.py'
+      - 'SECURITY.md'
+      - '.github/workflows/verify-release-signatures.yml'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to verify (empty: latest published release)'
+        required: false
+        default: ''
+      require_signed:
+        description: 'Fail if the target release does not carry PQC release signatures'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-release-signatures-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify_keys_and_tooling:
+    name: Verify public keys and PQC signing tooling
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check OpenSSL >= 3.5 availability
+        run: openssl version
+      - name: Audit committed public keys and documented fingerprints
+        run: python3 tools/sign_github_release.py check-keys
+      - name: Run ephemeral-key PQC self-test
+        run: python3 tools/sign_release_manifest.py --self-test
+      - name: Run PQC manifest and release tooling unit tests
+        run: >-
+          python3 -m unittest
+          interop/tests/test_sign_release_manifest.py
+          interop/tests/test_sign_github_release.py
+
+  verify_release:
+    name: Verify published release PQC signatures
+    needs: verify_keys_and_tooling
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify GitHub release signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REQUIRE_SIGNED: ${{ inputs.require_signed }}
+        run: |
+          set -euo pipefail
+          tag=${EVENT_TAG:-$INPUT_TAG}
+          args=(--repo "$GH_REPO")
+          if [[ -n "$tag" ]]; then
+            args+=(--tag "$tag")
+          fi
+          if [[ "$REQUIRE_SIGNED" == true ]]; then
+            args+=(--require-signed)
+          fi
+          output=$(python3 tools/sign_github_release.py verify "${args[@]}")
+          echo "$output"
+          echo "$output" >> "$GITHUB_STEP_SUMMARY"

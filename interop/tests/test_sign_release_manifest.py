@@ -118,6 +118,25 @@ class OpenSslVersionAndManifestTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 signer.compute_manifests(root)
 
+    def test_validate_sha256sums_name_rejects_unsafe_and_meta_names(self) -> None:
+        self.assertEqual(signer.validate_sha256sums_name("SHA256SUMS"), "SHA256SUMS")
+        self.assertEqual(
+            signer.validate_sha256sums_name("SHA256SUMS-all"), "SHA256SUMS-all"
+        )
+        for bad in (
+            "",
+            ".hidden",
+            "..",
+            "../escape",
+            "sub/SHA256SUMS",
+            "SHA384SUMS",
+            "RELEASE_SIGNATURE_MANIFEST.json",
+            "bad name",
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    signer.validate_sha256sums_name(bad)
+
 
 @unittest.skipIf(OPENSSL_35 is None, "OpenSSL >= 3.5 is not available on this host")
 class PqcReleaseSigningCryptoTests(unittest.TestCase):
@@ -262,6 +281,73 @@ class PqcReleaseSigningCryptoTests(unittest.TestCase):
                 self.keys / "release-slhdsa256f.pub.pem",
             )
         )
+
+    def test_additive_sha256sums_all_preserves_existing_sha256sums_and_auto_verifies(
+        self,
+    ) -> None:
+        signer.cmd_keygen(self.openssl, self.keys, enable_slh=True)
+        mldsa_sk = self.keys / "release-mldsa87.key.pem"
+        mldsa_pk = self.keys / "release-mldsa87.pub.pem"
+        slh_sk = self.keys / "release-slhdsa256f.key.pem"
+        slh_pk = self.keys / "release-slhdsa256f.pub.pem"
+
+        windows_sums = (
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  installer-openssl.exe\n"
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  installer-bcrypt.exe\n"
+        )
+        (self.dist / "SHA256SUMS").write_text(windows_sums, encoding="utf-8")
+
+        signer.cmd_sign(
+            self.openssl,
+            self.dist,
+            mldsa_sk,
+            slh_sk,
+            sha256sums_name="SHA256SUMS-all",
+        )
+
+        # Original Windows SHA256SUMS is untouched and hashed inside SHA256SUMS-all and SHA384SUMS.
+        self.assertEqual((self.dist / "SHA256SUMS").read_text(encoding="utf-8"), windows_sums)
+        self.assertIn("SHA256SUMS", (self.dist / "SHA256SUMS-all").read_text(encoding="utf-8"))
+        self.assertIn("SHA256SUMS", (self.dist / "SHA384SUMS").read_text(encoding="utf-8"))
+        meta = json.loads(
+            (self.dist / "RELEASE_SIGNATURE_MANIFEST.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(meta["sha256sums_file"], "SHA256SUMS-all")
+
+        # Verify succeeds automatically without passing --sha256sums-name.
+        self.assertTrue(signer.cmd_verify(self.openssl, self.dist, mldsa_pk, slh_pk))
+
+        # Tampering with the preserved Windows SHA256SUMS fails closed.
+        (self.dist / "SHA256SUMS").write_text(windows_sums + "extra\n", encoding="utf-8")
+        self.assertFalse(signer.cmd_verify(self.openssl, self.dist, mldsa_pk, slh_pk))
+        (self.dist / "SHA256SUMS").write_text(windows_sums, encoding="utf-8")
+
+        # Passing a mismatched explicit sha256sums_name fails closed.
+        self.assertFalse(
+            signer.cmd_verify(
+                self.openssl,
+                self.dist,
+                mldsa_pk,
+                slh_pk,
+                sha256sums_name="SHA256SUMS",
+            )
+        )
+
+    def test_inspect_public_key_validates_and_rejects_private_key(self) -> None:
+        signer.cmd_keygen(self.openssl, self.keys, enable_slh=True)
+        mldsa_info = signer.inspect_public_key(
+            self.openssl, self.keys / "release-mldsa87.pub.pem"
+        )
+        self.assertEqual(mldsa_info["algorithm"], "ML-DSA-87")
+        slh_info = signer.inspect_public_key(
+            self.openssl, self.keys / "release-slhdsa256f.pub.pem"
+        )
+        self.assertEqual(slh_info["algorithm"], "SLH-DSA-SHA2-256f")
+
+        with self.assertRaisesRegex(RuntimeError, "private key"):
+            signer.inspect_public_key(
+                self.openssl, self.keys / "release-mldsa87.key.pem"
+            )
 
     def test_cli_self_test_exits_zero(self) -> None:
         proc = subprocess.run(
