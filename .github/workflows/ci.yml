@@ -2757,6 +2757,7 @@ jobs:
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON \
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
+            -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=OFF \
             -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON \
             -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON \
             -DROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES=ON \
@@ -2794,6 +2795,26 @@ jobs:
             -R "^robotweax_srt_peer_auth_keygen_tests$"
           ctest --test-dir build-experimental -C Release \
             --no-tests=error --output-on-failure -L "^ag1$"
+      - name: Test opt-in PeerAuth hooks in an isolated build (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-peerauth-hooks \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DENABLE_AEAD_API_PREVIEW=ON \
+            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
+            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
+            -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON \
+            -DROBOTWEAX_SRT_BUILD_TESTS=ON \
+            -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
+            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
+          cmake --build build-peerauth-hooks --parallel 4 --target robotweax_srt_tests
+          nm build-peerauth-hooks/librobotweax-srt.a > "$RUNNER_TEMP/peerauth-hooks-symbols.txt"
+          grep -q public_test_hooks "$RUNNER_TEMP/peerauth-hooks-symbols.txt"
+          ./build-peerauth-hooks/robotweax_srt_tests --include order_free
+          ./build-peerauth-hooks/robotweax_srt_tests --include peer_auth_public_opt_in_test_hooks
       - name: Run targeted Hybrid control gates and soak (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -3191,6 +3212,7 @@ jobs:
             -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DENABLE_AEAD_API_PREVIEW=ON \
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
+            -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=OFF \
             -DROBOTWEAX_SRT_BUILD_TESTS=ON \
             -DROBOTWEAX_SRT_BUILD_TOOLS=ON \
             -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \

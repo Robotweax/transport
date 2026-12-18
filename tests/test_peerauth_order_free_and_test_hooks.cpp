@@ -141,6 +141,45 @@ int dummy_external_sign(
 
 } // namespace
 
+TEST(peer_auth_in_memory_order_free_multicast_conflicts)
+{
+    SrtGuard guard;
+    const int on = 1, off = 0;
+    auto source = loopback_address();
+    source.sin_port = htons(9401);
+    auto group = source;
+    group.sin_addr.s_addr = htonl(0xefff0101U);
+    for (auto option :
+        {SRTO_ROBOTWEAX_MCAST_SOURCE, SRTO_ROBOTWEAX_MCAST_COORDINATED,
+            SRTO_ROBOTWEAX_MCAST_GROUP, SRTO_ROBOTWEAX_MCAST_INDEPENDENT}) {
+        const auto set_multicast = [&](SRTSOCKET sock) {
+            if (option == SRTO_ROBOTWEAX_MCAST_SOURCE)
+                return srt_setsockflag(sock, option, &source, sizeof(source));
+            if (option == SRTO_ROBOTWEAX_MCAST_GROUP)
+                return srt_setsockflag(sock, option, &group, sizeof(group));
+            return srt_setsockflag(sock, option, &on, sizeof(on));
+        };
+        SocketCloser policy_first {srt_create_socket()};
+        REQUIRE_EQ(srt_setsockflag(policy_first.handle,
+                       SRTO_ROBOTWEAX_PEERAUTH_POLICY, &on, sizeof(on)),
+            0);
+        REQUIRE_EQ(set_multicast(policy_first.handle), SRT_ERROR);
+        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVPARAM);
+        if (option == SRTO_ROBOTWEAX_MCAST_COORDINATED) {
+            REQUIRE_EQ(
+                srt_setsockflag(policy_first.handle, option, &off, sizeof(off)),
+                0);
+        }
+
+        SocketCloser multicast_first {srt_create_socket()};
+        REQUIRE_EQ(set_multicast(multicast_first.handle), 0);
+        REQUIRE_EQ(srt_setsockflag(multicast_first.handle,
+                       SRTO_ROBOTWEAX_PEERAUTH_POLICY, &on, sizeof(on)),
+            SRT_ERROR);
+        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVPARAM);
+    }
+}
+
 // C1 + C2/C3 unit/in-memory contract test:
 // - Verifies SRTO_ROBOTWEAX_PEERAUTH_POLICY is order-free with
 //   SRTO_ENFORCEDENCRYPTION, SRTO_CRYPTOMODE, SRTO_PBKEYLEN, SRTO_PASSPHRASE,
@@ -224,22 +263,46 @@ TEST(peer_auth_in_memory_order_free_options_and_hook_gate)
         REQUIRE_EQ(srt_listen(sock.handle, 4), 0);
     }
 
-    // 2. Setting ENFORCEDENCRYPTION=0 before POLICY=1 succeeds at setsockflag,
-    //    fails atomically at srt_listen(), and succeeds once re-enabled.
-    {
+    // 2. In both modes listen must fail until enforcement is restored.
+    // Exercise both orders of the HYBRID_PSK session and encryption options.
+    enum class Order { passwordless, enforcement_first, session_first };
+    for (const auto order :
+        {Order::passwordless, Order::enforcement_first, Order::session_first}) {
         SocketCloser sock {srt_create_socket()};
         REQUIRE(sock.handle != SRT_INVALID_SOCK);
         const int off = 0, on = 1, gcm = 2;
-        const int pwless = ROBOTWEAX_SRT_PEERAUTH_MODE_PASSWORDLESS;
-        REQUIRE_EQ(srt_setsockflag(
-                       sock.handle, SRTO_ENFORCEDENCRYPTION, &off, sizeof(off)),
-            0);
+        if (order != Order::session_first) {
+            REQUIRE_EQ(srt_setsockflag(sock.handle, SRTO_ENFORCEDENCRYPTION,
+                           &off, sizeof(off)),
+                0);
+        }
         REQUIRE_EQ(srt_setsockflag(sock.handle, SRTO_ROBOTWEAX_PEERAUTH_POLICY,
                        &on, sizeof(on)),
             0);
-        REQUIRE_EQ(srt_setsockflag(sock.handle, SRTO_ROBOTWEAX_PEERAUTH_MODE,
-                       &pwless, sizeof(pwless)),
-            0);
+        if (order == Order::passwordless) {
+            const int pwless = ROBOTWEAX_SRT_PEERAUTH_MODE_PASSWORDLESS;
+            REQUIRE_EQ(
+                srt_setsockflag(sock.handle, SRTO_ROBOTWEAX_PEERAUTH_MODE,
+                    &pwless, sizeof(pwless)),
+                0);
+        } else {
+            REQUIRE_EQ(srt_setsockflag(sock.handle, SRTO_ROBOTWEAX_SESSIONAUTH,
+                           &on, sizeof(on)),
+                0);
+            if (order == Order::session_first) {
+                REQUIRE_EQ(srt_setsockflag(sock.handle, SRTO_ENFORCEDENCRYPTION,
+                               &off, sizeof(off)),
+                    0);
+            }
+            // Do not leak an invalid standalone SESSIONAUTH configuration.
+            REQUIRE_EQ(srt_setsockflag(sock.handle,
+                           SRTO_ROBOTWEAX_PEERAUTH_POLICY, &off, sizeof(off)),
+                SRT_ERROR);
+            REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVPARAM);
+            REQUIRE_EQ(srt_setsockflag(sock.handle, SRTO_PASSPHRASE, passphrase,
+                           passphrase_len),
+                0);
+        }
         REQUIRE_EQ(
             srt_setsockflag(sock.handle, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)),
             0);
@@ -271,6 +334,10 @@ TEST(peer_auth_in_memory_order_free_options_and_hook_gate)
         const int on = 1, gcm = 2;
         SocketCloser s_before {srt_create_socket()};
         SocketCloser s_after {srt_create_socket()};
+        // The default 1316-byte payload must exceed the negotiated limit.
+        const int mss = 1200;
+        for (auto handle : {s_before.handle, s_after.handle})
+            REQUIRE_EQ(srt_setsockflag(handle, SRTO_MSS, &mss, sizeof(mss)), 0);
         REQUIRE_EQ(srt_setsockflag(
                        s_before.handle, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)),
             0);
@@ -287,6 +354,11 @@ TEST(peer_auth_in_memory_order_free_options_and_hook_gate)
         REQUIRE_EQ(
             srt_setsockflag(s_after.handle, SRTO_PACKETFILTER, fec, fec_len),
             0);
+        int intermediate = 0, size = sizeof(intermediate);
+        REQUIRE_EQ(srt_getsockflag(
+                       s_after.handle, SRTO_PAYLOADSIZE, &intermediate, &size),
+            0);
+        REQUIRE_EQ(intermediate, 1112);
         REQUIRE_EQ(
             srt_setsockflag(s_after.handle, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)),
             0);
@@ -299,7 +371,8 @@ TEST(peer_auth_in_memory_order_free_options_and_hook_gate)
         REQUIRE_EQ(srt_getsockflag(
                        s_after.handle, SRTO_PAYLOADSIZE, &pl_after, &sz_after),
             0);
-        REQUIRE_EQ(pl_before, pl_after);
+        REQUIRE_EQ(pl_before, 1096);
+        REQUIRE_EQ(pl_after, 1096);
     }
 
     // 4. C2 & C3 compile-time gate verification.
@@ -508,6 +581,40 @@ TEST(peer_auth_public_order_free_connect_listen_and_callback)
         REQUIRE(accepted.handle != SRT_INVALID_SOCK);
         exchange_bidirectional_data(caller.handle, accepted.handle,
             passwordless ? "c1-pwless" : "c1-psk");
+    }
+
+    // A group also defers enforcement until connect. Correcting the
+    // incomplete template must allow another attempt on the same handle.
+    {
+        SocketCloser listener {srt_create_socket()};
+        SocketCloser group {srt_create_group(SRT_GTYPE_BROADCAST)};
+        const int on = 1, off = 0;
+        REQUIRE_EQ(srt_setsockflag(
+                       listener.handle, SRTO_GROUPCONNECT, &on, sizeof(on)),
+            0);
+        configure_policy_first(listener.handle, listener_kp, caller_kp, false);
+        configure_policy_first(group.handle, caller_kp, listener_kp, false);
+        const auto address = loopback_address();
+        REQUIRE_EQ(
+            srt_bind(listener.handle,
+                reinterpret_cast<const sockaddr*>(&address), sizeof(address)),
+            0);
+        REQUIRE_EQ(srt_listen(listener.handle, 4), 0);
+        const auto bound = bound_address(listener.handle);
+        auto endpoint = srt_prepare_endpoint(
+            nullptr, reinterpret_cast<const sockaddr*>(&bound), sizeof(bound));
+        REQUIRE_EQ(srt_setsockflag(group.handle, SRTO_ENFORCEDENCRYPTION, &off,
+                       sizeof(off)),
+            0);
+        REQUIRE_EQ(srt_connect_group(group.handle, &endpoint, 1), SRT_ERROR);
+        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ESECFAIL);
+        REQUIRE_EQ(endpoint.errorcode, SRT_ESECFAIL);
+        REQUIRE_EQ(srt_setsockflag(
+                       group.handle, SRTO_ENFORCEDENCRYPTION, &on, sizeof(on)),
+            0);
+        REQUIRE(srt_connect_group(group.handle, &endpoint, 1) >= 0);
+        SocketCloser accepted {srt_accept(listener.handle, nullptr, nullptr)};
+        REQUIRE(accepted.handle != SRT_INVALID_SOCK);
     }
 
     // 2. Caller missing SRTO_CRYPTOMODE=2 fails atomically at srt_connect()

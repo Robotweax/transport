@@ -1125,8 +1125,17 @@ srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_TRUSTED, peer_public_key, 64);
 `SRTO_ROBOTWEAX_PEERAUTH_POLICY` is order-free with `SRTO_ENFORCEDENCRYPTION`,
 `SRTO_CRYPTOMODE`, `SRTO_PBKEYLEN`, `SRTO_PASSPHRASE`,
 `SRTO_ROBOTWEAX_SESSIONAUTH`, `SRTO_ROBOTWEAX_PEERAUTH_MODE`, and credentials.
-All prerequisite checks run atomically at `srt_connect()`, `srt_listen()`,
-`srt_connect_group()`, or the end of `srt_listen_callback()`.
+With `REQUIRED` selected, you can configure session authentication and
+enforced encryption in either order. The complete bundle is validated at
+`srt_connect()`, `srt_listen()`, `srt_connect_group()`, or the end of
+`srt_listen_callback()`. To switch the policy back to `OFF` while session
+authentication is enabled, restore enforced encryption first. Standalone
+session authentication requires enforced encryption at option-setting time.
+
+Multicast and peer authentication are mutually exclusive. Whichever option
+you set second fails immediately with `SRT_EINVPARAM`. This applies to
+multicast group and source addresses, independent mode, and coordinated
+emission.
 
 ### Test-only fault-injection build option (`ROBOTWEAX_SRT_ENABLE_TEST_HOOKS`)
 

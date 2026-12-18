@@ -1725,6 +1725,9 @@ static int set_socket_option_value(
             || !read_boolean(value, value_size, parsed)
             || (parsed
                 && (options.rendezvous
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+                    || socket.native_options.peer_authentication_required()
+#endif
                     || socket.native_options.experimental_acp1())))
             return invalid_parameter();
         options.multicast_coordinated = parsed;
@@ -1752,6 +1755,9 @@ static int set_socket_option_value(
         IpEndpoint endpoint;
         if (socket.listen_callback_active || socket.group_id != SRT_INVALID_SOCK
             || options.rendezvous || socket.native_options.experimental_acp1()
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            || socket.native_options.peer_authentication_required()
+#endif
             || decode_ip_endpoint(static_cast<const sockaddr*>(value),
                    value_size, endpoint, true)
                 == SRT_ERROR

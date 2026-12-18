@@ -26,6 +26,22 @@ def preparation_script() -> str:
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"),
                      "reference preparation runs in POSIX bash")
 class CiBuildScopeTests(unittest.TestCase):
+    def test_peer_auth_hooks_run_only_in_isolated_build(self) -> None:
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        step = workflow.split("      - name: Test opt-in PeerAuth hooks", 1)[1]
+        step = step.split("      - name:", 1)[0]
+        self.assertIn("if: runner.os == 'Linux'", step)
+        self.assertIn("cmake -S . -B build-peerauth-hooks ", step)
+        self.assertIn("-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON", step)
+        self.assertEqual(workflow.count("-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON"), 1)
+        self.assertIn("grep -q public_test_hooks", step)
+        for selector in ("order_free", "peer_auth_public_opt_in_test_hooks"):
+            self.assertIn(f"./build-peerauth-hooks/robotweax_srt_tests --include {selector}", step)
+        self.assertNotIn("cmake --install build-peerauth-hooks", workflow)
+        for build in ("build-experimental", "bcrypt-peerauth"):
+            configure = workflow.split(f"cmake -S . -B {build} ", 1)[1].split("cmake --build", 1)[0]
+            self.assertIn("-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=OFF", configure)
+
     def test_installed_archive_hook_filters(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         for target in ("exp-stage-symbols.txt", "bcrypt-peerauth-stage/lib/*.lib"):
