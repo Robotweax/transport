@@ -1,6 +1,6 @@
 # Peer authentication
 
-**Status: released opt-in implementation since 0.5.0 (Stage B Phase 2 maintenance items closed in 0.5.1); project-owner Stage B audit completed, independent external cryptographic audit planned for a later release.**
+**Status: released opt-in implementation since 0.5.0 (Stage B Phase 2 maintenance items closed in 0.5.1; external P-256 signer, flood fairness, and order-free policy added in 0.5.2); project-owner Stage B audit completed, independent external cryptographic audit planned for a later release.**
 Peer authentication is compiled by default on OpenSSL and Windows BCrypt builds
 (see [build option](#build-option)), while the runtime socket policy
 (`SRTO_ROBOTWEAX_PEERAUTH_POLICY`) remains `OFF` by default so wire output is

@@ -23,13 +23,17 @@ transport state or add packet-path allocation.
 
 ## Packet and byte accounting
 
-DATA wire-byte fields include:
+DATA wire-byte fields (`byteSent*`, `byteRecv*`, and `byteRecvUnique*`) include:
 
 - the 16-byte SRT DATA header;
-- 8 bytes of UDP; and
-- 20 bytes for IPv4 or 40 bytes for IPv6.
+- 8 bytes of UDP;
+- 20 bytes for IPv4 or 40 bytes for IPv6; and
+- when AES-GCM (`SRTO_CRYPTOMODE=2`) is active, the 16-byte wire authentication
+  tag appended to each DATA packet (starting in `0.5.2`, aligning byte
+  statistics with `PacketPacer` and `SRTO_MAXREXMITBW`).
 
-The resulting per-DATA overhead is 44 bytes for IPv4 and 64 bytes for IPv6.
+The resulting per-DATA overhead is 44 bytes for IPv4 and 64 bytes for IPv6
+without AES-GCM, or 60 bytes for IPv4 and 80 bytes for IPv6 with AES-GCM.
 IPv4-mapped destinations on a dual-stack socket use IPv4 accounting.
 
 Undecryptable byte fields count protected payload bytes only. ACK and NAK

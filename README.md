@@ -19,22 +19,25 @@ implementation without depending on implementation-specific C++ internals.
 
 ## Release status
 
-Version **0.5.1** preserves shared-library ABI line `0.5` (97 exported C
-symbols) and adds the optional sender-side [MPEG-TS Service Filter](docs/packet-filter.md),
-closes all remaining Stage B Phase 2 maintenance and hardening items across
-peer authentication, Backup groups, keygen, fuzzing, and CI, includes the
-hardened `SRT_OPT_SECDIST` interoperability fixes, adds offline post-quantum
-release manifest signing (`ML-DSA-87` / `SLH-DSA-SHA2-256f`), and deprecates
-the Mbed TLS 3.6 backend ahead of planned removal in `0.6.0`. AES-GCM, ACP1,
-(on OpenSSL and BCrypt) peer authentication, and the MPEG-TS Service Filter are
-compiled in by default while staying runtime opt-in and off by default on new
-sockets. Connection group admission remains disabled by default on listeners.
-See the [release notes](docs/release-notes-0.5.1.md) for details and audit-scope
+Version **0.5.2** preserves shared-library ABI line `0.5` (exact 97 exported C
+symbols, verified drop-in compatible against `0.5.0` binaries in CI) and adds
+external P-256 ECDSA signer support (for HSM/KMS/enclave keys), PeerAuth flood
+fairness and listener admission stats, order-free PeerAuth configuration,
+monotonic wait primitives immune to wall-clock jumps, opt-in relative install
+RPATH, transport telemetry and IP/UDP max-bandwidth pacing, AES-GCM 16-byte tag
+wire-stats alignment, directional KMREQ and LiveCC/FileCC flow-control fixes,
+MPEG-TS ServiceFilter `PCR_PID == PMT_PID` and Multi-PPS CI gates, and
+automated offline post-quantum release signing (`ML-DSA-87` /
+`SLH-DSA-SHA2-256f`). AES-GCM, ACP1, (on OpenSSL and BCrypt) peer
+authentication, and the MPEG-TS Service Filter are compiled in by default while
+staying runtime opt-in and off by default on new sockets. Connection group
+admission remains disabled by default on listeners. See the
+[release notes](docs/release-notes-0.5.2.md) for details and audit-scope
 disclosures.
 
-| Axis | Robotweax Transport 0.5.1 |
+| Axis | Robotweax Transport 0.5.2 |
 | --- | --- |
-| Project release | `0.5.1` |
+| Project release | `0.5.2` |
 | Shared-library ABI | `0.5` |
 | Default public API target | SRT `1.5.7` |
 | `srt_getversion()` | `1.5.7` |
@@ -48,7 +51,7 @@ handshake, and encryption profile are separate version axes. In particular,
 release number.
 
 Version 0.5 is a pre-1.0 release. Rebuild applications and dependencies when
-moving from ABI line 0.4 to 0.5. See the [0.5.1 release notes](docs/release-notes-0.5.1.md)
+moving from ABI line 0.4 to 0.5. See the [0.5.2 release notes](docs/release-notes-0.5.2.md)
 and [0.1-to-0.2 migration guide](docs/migration-0.2.md).
 
 See the [ecosystem support matrix](docs/compatibility.md#ecosystem-build-profiles)

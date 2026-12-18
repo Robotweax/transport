@@ -134,7 +134,7 @@ cmake --build build-shared --parallel
 ctest --test-dir build-shared --output-on-failure
 ```
 
-Robotweax Transport 0.5.1 uses shared-library ABI line 0.5. Rebuild applications
+Robotweax Transport 0.5.2 uses shared-library ABI line 0.5. Rebuild applications
 and dependencies when moving from ABI line 0.4 to 0.5. The shared artifact
 exports the supported public C ABI; source-tree C++ implementation symbols are
 not a stable binary interface.
