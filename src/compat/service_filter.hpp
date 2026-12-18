@@ -39,6 +39,7 @@ private:
 
     struct Program {
         std::uint16_t pid = 0;
+        std::uint16_t pcr_pid = 0;
         Pids streams;
         std::array<std::uint8_t, 1024> pending {};
         std::size_t length = 0;
@@ -55,7 +56,12 @@ private:
         std::bitset<256> seen;
         std::array<std::uint16_t, capacity> mappings {};
         std::array<Program, capacity> programs {};
-        std::array<PmtPid, capacity> pmt_pids {};
+        // Each service may reference its own PMT and one other program's
+        // PMT as its clock source. Only a complete PAT changes ownership.
+        Pids collecting_pids;
+        Pids pat_pids;
+        Pids managed_pids;
+        std::array<PmtPid, 2 * capacity> pmt_pids {};
         std::size_t next_program = 0;
         Pids streams;
         std::bitset<capacity> pending;
@@ -75,7 +81,8 @@ private:
     bool read_pat(State& state, Bytes section, Buffer output) const noexcept;
     void read_pmt(
         State& state, std::uint16_t pid, Bytes section) const noexcept;
-    bool emit_pending(State& state, Buffer output) noexcept;
+    bool emit_pending(
+        State& state, Buffer output, Bytes pcr_packet = {}) noexcept;
     bool process(State& state, Bytes packet, Buffer output) noexcept;
 };
 } // namespace robotweax::srt::compat

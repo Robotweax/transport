@@ -58,6 +58,54 @@ std::size_t emit(Buffer out, std::uint16_t pid, std::uint8_t& counter,
     return n;
 }
 
+bool has_pcr_adaptation(Bytes packet) noexcept
+{
+    if ((packet[1] & 0x80U) != 0U || (packet[3] & 0x20U) == 0U) {
+        return false;
+    }
+    const std::size_t af_len = packet[4];
+    return af_len >= 7U && af_len <= 183U && (packet[5] & 0x10U) != 0U;
+}
+
+// The PCR itself is complete (checked by has_pcr_adaptation). Return zero
+// if any optional field runs past its declared boundary.
+std::size_t minimal_adaptation_length(Bytes packet) noexcept
+{
+    const auto field = packet.subspan(5, packet[4]);
+    const auto flags = field[0];
+    std::size_t used = 7U;
+    if (flags & 0x08U)
+        used += 6U;
+    if (flags & 0x04U)
+        ++used;
+    if (flags & 0x02U) {
+        if (used >= field.size())
+            return 0;
+        used += 1U + field[used];
+    }
+    if (flags & 0x01U) {
+        if (used >= field.size())
+            return 0;
+        const auto length = field[used++];
+        if (length > field.size() - used)
+            return 0;
+        if (length != 0) {
+            const auto ext = field[used];
+            std::size_t required = 1U;
+            if (ext & 0x80U)
+                required += 2U; // LTW
+            if (ext & 0x40U)
+                required += 3U; // piecewise rate
+            if (ext & 0x20U)
+                required += 5U; // seamless splice
+            if (required > length)
+                return 0;
+        }
+        used += length;
+    }
+    return used <= field.size() ? used : 0U;
+}
+
 // A pointer field may finish a previous section before starting another.
 // Never join fragments across a missing payload or discontinuity.
 template <class Assembly, class Callback>
@@ -150,6 +198,7 @@ void ServiceFilter::select(const PidPacketFilter& configuration) noexcept
     state.transport_id = old.transport_id;
     state.selection_changed = true;
     state.pmt_pids = old.pmt_pids;
+    state.pat_pids = old.pat_pids;
     totals_ = {};
     totals_.service_count = static_cast<std::uint32_t>(services.size());
     totals_.cbr = configuration.cbr();
@@ -186,30 +235,33 @@ ROBOTWEAX_SRT_SERVICE_STATS ServiceFilter::statistics() const noexcept
 
 void ServiceFilter::update_pmt_pids(State& state) const noexcept
 {
-    // Release unused slots first. At most one distinct PID per selected
-    // service is needed, so every new PID has a free slot.
+    state.managed_pids.reset();
+    for (const auto& program : state.programs) {
+        if (program.pid)
+            state.managed_pids.set(program.pid);
+        if (state.pat_pids[program.pcr_pid])
+            state.managed_pids.set(program.pcr_pid);
+    }
+    // Retain output continuity when a PMT becomes a clock-only source.
     for (auto& entry : state.pmt_pids) {
-        if (entry.pid
-            && std::none_of(state.programs.begin(), state.programs.end(),
-                [&](const Program& program) {
-                    return program.pid == entry.pid;
-                })) {
+        if (entry.pid && !state.managed_pids[entry.pid])
             entry = {};
-        }
     }
     for (const auto& program : state.programs) {
-        if (!program.pid
-            || std::any_of(state.pmt_pids.begin(), state.pmt_pids.end(),
-                [&](const PmtPid& entry) {
-                    return entry.pid == program.pid;
-                })) {
-            continue;
+        for (const auto pid : {program.pid, program.pcr_pid}) {
+            if (!state.managed_pids[pid]
+                || std::any_of(state.pmt_pids.begin(), state.pmt_pids.end(),
+                    [pid](const PmtPid& entry) {
+                        return entry.pid == pid;
+                    })) {
+                continue;
+            }
+            auto slot = std::find_if(state.pmt_pids.begin(),
+                state.pmt_pids.end(), [](const PmtPid& entry) {
+                    return !entry.pid;
+                });
+            slot->pid = pid;
         }
-        auto slot = std::find_if(state.pmt_pids.begin(), state.pmt_pids.end(),
-            [](const PmtPid& entry) {
-                return !entry.pid;
-            });
-        slot->pid = program.pid;
     }
 }
 
@@ -219,6 +271,7 @@ void ServiceFilter::update_streams(State& state) const noexcept
     for (const auto& program : state.programs) {
         state.streams |= program.streams;
     }
+    state.streams &= ~state.managed_pids;
 }
 
 bool ServiceFilter::read_pat(
@@ -232,9 +285,13 @@ bool ServiceFilter::read_pat(
         state.identity = identity;
         state.seen.reset();
         state.mappings.fill(0);
+        state.collecting_pids.reset();
     }
     for (std::size_t pos = 8; pos < data.size() - 4; pos += 4) {
         const auto pid = pid_at(data, pos + 2);
+        // Program zero identifies the network information table.
+        if (word(data, pos) != 0 && pid >= 0x10 && pid < 0x1fff)
+            state.collecting_pids.set(pid);
         for (std::size_t i = 0; i < count_; ++i) {
             if (ids_[i] == word(data, pos) && pid >= 0x10 && pid < 0x1fff) {
                 state.mappings[i] = pid;
@@ -281,6 +338,7 @@ bool ServiceFilter::read_pat(
         state.pmt_pids = {};
     }
     state.transport_id = transport_id;
+    state.pat_pids = state.collecting_pids;
     update_pmt_pids(state);
     update_streams(state);
     auto section = Buffer(pat).first(pos + 4);
@@ -328,6 +386,10 @@ void ServiceFilter::read_pmt(
         if (state.pending[i] && program.offset != 0) {
             return;
         }
+        const auto previous_pcr = program.pcr_pid;
+        program.pcr_pid = pcr == 0x1fffU ? std::uint16_t {0} : pcr;
+        if (program.pcr_pid != previous_pcr)
+            update_pmt_pids(state);
         program.streams = streams;
         update_streams(state);
         // Keep the entire program, including program and ES descriptors.
@@ -352,6 +414,10 @@ bool ServiceFilter::process(State& state, Bytes packet, Buffer output) noexcept
             return true;
         }
     } else {
+        if (state.streams[pid]) {
+            std::copy(packet.begin(), packet.end(), output.begin());
+            return true;
+        }
         for (auto& entry : state.pmt_pids) {
             if (entry.pid == pid) {
                 assemble(entry.section, packet, [&](Bytes data) {
@@ -360,61 +426,126 @@ bool ServiceFilter::process(State& state, Bytes packet, Buffer output) noexcept
                 break;
             }
         }
-        if (state.streams[pid]) {
-            std::copy(packet.begin(), packet.end(), output.begin());
-            return true;
+        if (state.managed_pids[pid] && has_pcr_adaptation(packet)
+            && std::any_of(state.programs.begin(), state.programs.end(),
+                [pid](const Program& program) {
+                    return program.pid != 0U && program.pcr_pid == pid;
+                })) {
+            return emit_pending(state, output, packet);
         }
     }
     return emit_pending(state, output);
 }
 
-bool ServiceFilter::emit_pending(State& state, Buffer output) noexcept
+bool ServiceFilter::emit_pending(
+    State& state, Buffer output, Bytes pcr_packet) noexcept
 {
-    if (state.pending.none()) {
+    const bool clock = !pcr_packet.empty();
+    if (!clock && state.pending.none())
         return false;
-    }
-    // Rotate at section boundaries. A continuation must finish before
-    // another section starts on its PID, including after live reselection.
-    std::size_t i = state.next_program;
-    while (!state.pending[i]) {
-        i = (i + 1) % count_;
-    }
-    auto& program = state.programs[i];
-    auto& owner = *std::find_if(
-        state.pmt_pids.begin(), state.pmt_pids.end(), [&](const PmtPid& entry) {
-            return entry.pid == program.pid;
-        });
-    const auto data = Bytes(program.pending).first(program.length);
-    const bool start = program.offset == 0;
-    const auto written = emit(output, program.pid, owner.counter,
-        data.subspan(program.offset), start);
-    program.offset += written;
-    next_.services[i].pmt_bytes += packet_size;
-    if (program.offset < program.length) {
-        state.next_program = i;
-        return true;
-    }
-    state.pending.reset(i);
-    const auto next = (i + 1) % count_;
 
-    // A packet with a pointer field can carry several complete sections.
-    // Preserve the input cadence even when CBR has no free stuffing slots.
-    if (start && state.pending.any()) {
-        auto remaining = output.subspan(5 + written);
-        for (std::size_t j = next; j != i; j = (j + 1) % count_) {
-            const auto& other = state.programs[j];
-            if (state.pending[j] && other.pid == program.pid
-                && other.length <= remaining.size()) {
-                std::copy_n(
-                    other.pending.begin(), other.length, remaining.begin());
-                remaining = remaining.subspan(other.length);
-                state.pending.reset(j);
-                next_.services[j].pmt_bytes += packet_size;
-            }
+    // A PCR fixes the output PID. Otherwise pick the next PID in rotation.
+    // Either way, finish its partial section before starting another one.
+    std::uint16_t pid = clock ? pid_at(pcr_packet, 1) : 0;
+    std::size_t i = count_;
+    for (std::size_t step = 0; step < count_; ++step) {
+        const auto j = (state.next_program + step) % count_;
+        if (!state.pending[j])
+            continue;
+        const auto& candidate = state.programs[j];
+        if (!pid)
+            pid = candidate.pid;
+        if (candidate.pid != pid)
+            continue;
+        if (i == count_)
+            i = j;
+        if (candidate.offset != 0) {
+            i = j;
+            break;
         }
     }
-    // Rotate only if work remains. Repeated packed tables keep their order.
-    state.next_program = state.pending.any() ? next : 0;
+
+    auto& owner = *std::find_if(state.pmt_pids.begin(), state.pmt_pids.end(),
+        [pid](const PmtPid& entry) {
+            return entry.pid == pid;
+        });
+    std::fill(output.begin(), output.end(), std::uint8_t {0xff});
+    output[0] = 0x47;
+    output[1] = static_cast<std::uint8_t>(pid >> 8U);
+    output[2] = static_cast<std::uint8_t>(pid);
+    std::size_t pos = 4;
+    if (clock) {
+        const auto used = minimal_adaptation_length(pcr_packet);
+        // Keep the clock and indicator bits even if optional fields are invalid.
+        const auto length = used ? used : 7U;
+        output[1] =
+            static_cast<std::uint8_t>(output[1] | (pcr_packet[1] & 0x20U));
+        output[4] = static_cast<std::uint8_t>(length);
+        std::copy_n(pcr_packet.begin() + 5, length, output.begin() + 5);
+        if (!used)
+            output[5] &= 0xf0U;
+        pos = 5U + length;
+    }
+    const bool start = i != count_ && state.programs[i].offset == 0;
+    std::bitset<capacity> carried;
+    if (i == count_ || pos + (start ? 1U : 0U) >= packet_size) {
+        // Adaptation-only packets repeat the previous payload counter.
+        output[3] =
+            static_cast<std::uint8_t>(0x20U | ((owner.counter - 1U) & 15U));
+        output[4] = 183U;
+    } else {
+        output[3] = static_cast<std::uint8_t>(
+            (clock ? 0x30U : 0x10U) | (owner.counter++ & 15U));
+        if (start) {
+            output[1] |= 0x40U;
+            output[pos++] = 0; // pointer field
+        }
+        // A PCR on another PID may use this slot without taking the next
+        // ordinary slot from a section already in progress.
+        const bool keep_cursor = i != state.next_program
+            && state.pending[state.next_program]
+            && state.programs[state.next_program].offset != 0;
+        auto& program = state.programs[i];
+        const auto tail = Bytes(program.pending)
+                              .first(program.length)
+                              .subspan(program.offset);
+        const auto written = std::min(packet_size - pos, tail.size());
+        std::copy_n(tail.begin(), written, output.subspan(pos).begin());
+        pos += written;
+        program.offset += written;
+        carried.set(i);
+        if (program.offset == program.length) {
+            state.pending.reset(i);
+            const auto next = (i + 1) % count_;
+            // Only a packet with a pointer field may start more sections.
+            if (start && state.pending.any()) {
+                for (std::size_t j = next; j != i; j = (j + 1) % count_) {
+                    const auto& other = state.programs[j];
+                    if (state.pending[j] && other.pid == pid
+                        && other.offset == 0
+                        && other.length <= packet_size - pos) {
+                        std::copy_n(other.pending.begin(), other.length,
+                            output.subspan(pos).begin());
+                        pos += other.length;
+                        state.pending.reset(j);
+                        carried.set(j);
+                    }
+                }
+            }
+            if (!keep_cursor)
+                state.next_program = state.pending.any() ? next : 0;
+        } else if (!keep_cursor) {
+            state.next_program = i;
+        }
+    }
+
+    // Count each packet once per service, even when it carries both roles.
+    for (std::size_t j = 0; j < count_; ++j) {
+        if (carried[j])
+            next_.services[j].pmt_bytes += packet_size;
+        else if (clock && state.programs[j].pcr_pid == pid)
+            next_.services[j].media_bytes += packet_size;
+    }
     return true;
 }
 
@@ -433,11 +564,8 @@ std::size_t ServiceFilter::prepare(
         const Bytes packet {
             reinterpret_cast<const std::uint8_t*>(input.data()), packet_size};
         const auto pid = pid_at(packet, 1);
-        const bool psi = pid == 0 || state->pending.any()
-            || std::any_of(state->programs.begin(), state->programs.end(),
-                [pid](const Program& program) {
-                    return program.pid == pid;
-                });
+        const bool psi =
+            pid == 0 || state->pending.any() || state->managed_pids[pid];
         const bool media = state->streams[pid];
         if (media) {
             for (std::size_t i = 0; i < count_; ++i) {
