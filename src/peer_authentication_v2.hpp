@@ -767,6 +767,12 @@ struct RxKeyRotationV2 {
 };
 
 struct RxDeliveryWindowV2 {
+    struct DeliveredPacket {
+        std::uint32_t seq;
+        std::vector<std::byte> payload;
+    };
+    using DeliveryBatch = std::vector<DeliveredPacket>;
+
     bool late_drop_active = false;
     std::uint32_t window_size = 25600U;
     std::uint32_t rx_next_seq = 0U;
@@ -775,23 +781,23 @@ struct RxDeliveryWindowV2 {
     std::map<std::uint32_t, std::vector<std::byte>> rx_buf;
     std::set<std::uint32_t> dropped_seqs;
     std::set<std::uint32_t> loss_list;
-    std::vector<std::uint32_t> delivered_seqs;
     EndpointPublicationGate* publication_gate = nullptr;
 
     [[nodiscard]] Error init(std::uint32_t isn, std::uint32_t flow_window,
         bool late_drop, EndpointPublicationGate* gate = nullptr) noexcept;
+    // Both operations replace the caller's batch with only the newly contiguous
+    // packets, in sequence order. A successful operation can leave it empty.
     [[nodiscard]] bool on_wire_data(CryptoProvider& provider,
         RxKeyRotationV2& rx_rot, std::uint64_t now_ms,
         std::span<const std::byte, 16> wire_data_hdr,
         std::span<const std::byte> ciphertext,
-        std::span<const std::byte, 16> gcm_tag,
-        std::vector<std::byte>* plaintext_out = nullptr);
-    [[nodiscard]] bool on_authenticated_dropreq(
-        std::uint32_t first_seq, std::uint32_t last_seq);
+        std::span<const std::byte, 16> gcm_tag, DeliveryBatch& delivered);
+    [[nodiscard]] bool on_authenticated_dropreq(std::uint32_t first_seq,
+        std::uint32_t last_seq, DeliveryBatch& delivered);
 
 private:
     void note_frontier(std::uint32_t target_dist);
-    void advance_contiguous();
+    void advance_contiguous(DeliveryBatch& delivered);
 };
 
 // sim-binding-set-2 canonical binary codec, monotonicity/component-reuse

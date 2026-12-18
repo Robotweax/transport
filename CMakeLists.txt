@@ -191,11 +191,15 @@ if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH
 endif()
 if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
     set(ROBOTWEAX_SRT_CRYPTO_BACKEND_ID 1)
-    set(ROBOTWEAX_SRT_OPENSSL_MIN_VERSION "3.0")
-    find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+        set(ROBOTWEAX_SRT_OPENSSL_MIN_VERSION "3.5")
+    else()
+        set(ROBOTWEAX_SRT_OPENSSL_MIN_VERSION "3.0")
+    endif()
+    find_package(OpenSSL ${ROBOTWEAX_SRT_OPENSSL_MIN_VERSION} REQUIRED COMPONENTS Crypto)
     set(ROBOTWEAX_SRT_CRYPTO_SOURCE src/crypto_openssl.cpp)
     set(ROBOTWEAX_SRT_CRYPTO_LIBRARY OpenSSL::Crypto)
-    set(ROBOTWEAX_SRT_PC_CRYPTO_REQUIRES "libcrypto >= 3.0")
+    set(ROBOTWEAX_SRT_PC_CRYPTO_REQUIRES "libcrypto >= ${ROBOTWEAX_SRT_OPENSSL_MIN_VERSION}")
     if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
         include(CheckCXXSourceCompiles)
         include(CMakePushCheckState)
@@ -219,12 +223,6 @@ if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
         endif()
     endif()
     if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
-        if(OpenSSL_VERSION VERSION_LESS "3.5.0")
-            message(FATAL_ERROR
-                "Experimental PEERAUTH v2-KEM requires OpenSSL >= 3.5.0 (found OpenSSL ${OpenSSL_VERSION})")
-        endif()
-        set(ROBOTWEAX_SRT_OPENSSL_MIN_VERSION "3.5")
-        set(ROBOTWEAX_SRT_PC_CRYPTO_REQUIRES "libcrypto >= 3.5")
         include(CheckCXXSourceCompiles)
         include(CheckCXXSourceRuns)
         include(CMakePushCheckState)
@@ -248,11 +246,22 @@ if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
                 EC_GROUP* p384 = EC_GROUP_new_by_curve_name(NID_secp384r1);
                 const char* seed_param = OSSL_PKEY_PARAM_ML_KEM_SEED;
                 const char* ikme_param = OSSL_KEM_PARAM_IKME;
-                const int mode = EVP_KDF_HKDF_MODE_EXTRACT_AND_EXPAND;
+                EVP_KDF_CTX* ctx = hkdf ? EVP_KDF_CTX_new(hkdf) : nullptr;
+                int mode = EVP_KDF_HKDF_MODE_EXTRACT_AND_EXPAND;
+                char digest[] = \"SHA384\";
+                unsigned char key[48] = {1};
+                unsigned char output[48] = {};
+                OSSL_PARAM params[] = {
+                    OSSL_PARAM_construct_int(OSSL_KDF_PARAM_MODE, &mode),
+                    OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, digest, 0),
+                    OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, key, sizeof(key)),
+                    OSSL_PARAM_construct_end()
+                };
                 const bool ok = kem768 != nullptr && kem1024 != nullptr
-                    && hkdf != nullptr && x25519 != nullptr && p384 != nullptr
+                    && ctx != nullptr && x25519 != nullptr && p384 != nullptr
                     && seed_param != nullptr && ikme_param != nullptr
-                    && mode >= 0;
+                    && EVP_KDF_derive(ctx, output, sizeof(output), params) == 1;
+                EVP_KDF_CTX_free(ctx);
                 EC_GROUP_free(p384);
                 EVP_PKEY_CTX_free(x25519);
                 EVP_KDF_free(hkdf);
@@ -260,15 +269,16 @@ if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
                 EVP_KEM_free(kem768);
                 return ok ? 0 : 1;
             }")
-        if(CMAKE_CROSSCOMPILING)
+        if(CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
+            # Without an emulator we can only check the target headers and linkage.
             check_cxx_source_compiles("${_robotweax_srt_peerauth_v2_probe}"
-                ROBOTWEAX_SRT_OPENSSL_PEERAUTH_V2_SUPPORTED)
+                ROBOTWEAX_SRT_OPENSSL_PEERAUTH_V2_HKDF_SHA384_SUPPORTED)
         else()
             check_cxx_source_runs("${_robotweax_srt_peerauth_v2_probe}"
-                ROBOTWEAX_SRT_OPENSSL_PEERAUTH_V2_SUPPORTED)
+                ROBOTWEAX_SRT_OPENSSL_PEERAUTH_V2_HKDF_SHA384_SUPPORTED)
         endif()
         cmake_pop_check_state()
-        if(NOT ROBOTWEAX_SRT_OPENSSL_PEERAUTH_V2_SUPPORTED)
+        if(NOT ROBOTWEAX_SRT_OPENSSL_PEERAUTH_V2_HKDF_SHA384_SUPPORTED)
             message(FATAL_ERROR
                 "Experimental PEERAUTH v2-KEM requires OpenSSL >= 3.5 with ML-KEM-768, ML-KEM-1024, X25519, P-384, and HKDF-SHA384 support")
         endif()

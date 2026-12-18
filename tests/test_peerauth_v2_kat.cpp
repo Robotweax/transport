@@ -530,7 +530,7 @@ void verify_positive_suite(const JsonValue& suite_json)
 
     // Real FIPS 203 implicit rejection on tampered ciphertext.
     auto tampered_ct_stat_l = ct_pq_stat_l;
-    tampered_ct_stat_l[0] ^= std::byte {0x01};
+    tampered_ct_stat_l.at(0) ^= std::byte {0x01};
     std::array<std::byte, 32> implicit_reject_ss {};
     REQUIRE_EQ(stat_pq_l->decapsulate(tampered_ct_stat_l, implicit_reject_ss),
         Error::none);
@@ -1443,8 +1443,10 @@ TEST(peerauth_v2_kat_km_rotation_live_and_file_modes)
             m1_neg.recv_delay_ms, m1_neg.send_delay_ms, m2_neg.flags,
             m2_neg.recv_delay_ms, m2_neg.send_delay_ms);
         REQUIRE(dir.c2l_late_drop_active);
-        const auto retention_ms =
-            compute_live_retention_ms(dir.c2l_eff_latency_ms, 25ULL);
+        REQUIRE_EQ(dir.c2l_tsbpd, rot.at("tsbpd_enabled").as_u64() != 0U);
+        REQUIRE_EQ(dir.c2l_eff_latency_ms, rot.at("srto_latency_ms").as_u64());
+        const auto retention_ms = compute_live_retention_ms(
+            dir.c2l_eff_latency_ms, rot.at("smoothed_rtt_ms").as_u64());
         REQUIRE_EQ(retention_ms, rot.at("retention_duration_ms").as_u64());
         REQUIRE_EQ(compute_live_retention_ms(15000ULL, 100ULL),
             rot.at("high_latency_15s_retention_ms").as_u64());
@@ -1506,15 +1508,22 @@ TEST(peerauth_v2_kat_km_rotation_live_and_file_modes)
             hex_to_array<32>(s2.at("sample_sek_odd_hex").as_string());
         const auto salt_2 =
             hex_to_array<16>(s2.at("sample_salt_odd_hex").as_string());
-        const auto hdr_g2 =
-            make_data_hdr(65636U, 0x02U, false, 4U, 250000U, listener_id);
-        const auto pt_g2 = ascii_bytes("GEN2-FIRST-PKT-65636");
-        std::vector<std::byte> ct_g2(pt_g2.size());
-        std::array<std::byte, 16> tag_g2 {};
+        std::uint32_t authenticated = 0U;
+        for (std::uint32_t i = 0; i < 2U; ++i) {
+            const auto hdr_g2 = make_data_hdr(65636U + i, 0x02U, false, 4U + i,
+                250000U + i * 1000U, listener_id);
+            const auto pt_g2 =
+                ascii_bytes("GEN2-PKT-" + std::to_string(65636U + i));
+            std::vector<std::byte> ct_g2(pt_g2.size());
+            std::array<std::byte, 16> tag_g2 {};
+            REQUIRE_EQ(seal_data_v2(provider, sek_2, salt_2, hdr_g2, pt_g2,
+                           ct_g2, tag_g2),
+                Error::none);
+            REQUIRE(rx.on_data(provider, 1000U + i, hdr_g2, ct_g2, tag_g2));
+            ++authenticated;
+        }
         REQUIRE_EQ(
-            seal_data_v2(provider, sek_2, salt_2, hdr_g2, pt_g2, ct_g2, tag_g2),
-            Error::none);
-        REQUIRE(rx.on_data(provider, 1000U, hdr_g2, ct_g2, tag_g2));
+            authenticated, rot.at("gen2_rx_authenticated_packets").as_u64());
         REQUIRE(rx.slots[0].retiring);
         REQUIRE_EQ(
             rx.slots[0].retire_at_ms, rot.at("gen1_retire_at_ms").as_u64());
@@ -1535,6 +1544,10 @@ TEST(peerauth_v2_kat_km_rotation_live_and_file_modes)
         REQUIRE_EQ(rx.on_kmreq(provider, 1400U, k_session, k_kek_c, listener_id,
                        3ULL, km_msg_3, km_mac_3),
             KmProcessingResult::accepted);
+        REQUIRE_EQ(rx.slots[0].sek,
+            hex_to_array<32>(rot.at("gen3_sek_hex").as_string()));
+        REQUIRE_EQ(rx.slots[0].salt,
+            hex_to_array<16>(rot.at("gen3_salt_hex").as_string()));
         REQUIRE_EQ(tx.on_kmrsp(provider, k_session, caller_id, 3ULL,
                        km_status_ok, kmrsp_mac_3),
             KmProcessingResult::accepted);
@@ -1624,21 +1637,62 @@ TEST(peerauth_v2_kat_km_rotation_live_and_file_modes)
         REQUIRE(tx.consume_positions(tx.ceiling_per_sek - 2ULL, false));
         REQUIRE(!tx.can_emit_next_kmreq());
 
+        // Packet 101 is missing. Hold packets from both generations until
+        // the retransmission closes the gap, then release them in order.
+        RxDeliveryWindowV2 file_window {};
+        REQUIRE_EQ(fm.at("tsbpd_enabled").as_u64(), 0U);
+        REQUIRE_EQ(file_window.init(100U, 16U, false), Error::none);
+        RxDeliveryWindowV2::DeliveryBatch delivered;
+        auto receive_file_packet = [&](std::uint32_t seq) {
+            const std::uint8_t kk = seq < 104U ? 1U : 2U;
+            const auto& slot = rx.slots[kk - 1U];
+            const auto hdr = make_data_hdr(
+                seq, kk, false, seq - 99U, seq * 100U, listener_id);
+            const auto pt = ascii_bytes("FILE-" + std::to_string(seq));
+            std::vector<std::byte> ct(pt.size());
+            std::array<std::byte, 16> tag {};
+            REQUIRE_EQ(
+                seal_data_v2(provider, slot.sek, slot.salt, hdr, pt, ct, tag),
+                Error::none);
+            REQUIRE(file_window.on_wire_data(
+                provider, rx, seq, hdr, ct, tag, delivered));
+        };
+        receive_file_packet(100U);
+        REQUIRE_EQ(delivered.size(), 1U);
+        REQUIRE_EQ(delivered.front().seq, 100U);
+        REQUIRE_EQ(delivered.front().payload, ascii_bytes("FILE-100"));
+        std::size_t delivered_count = delivered.size();
+        for (std::uint32_t seq = 102U; seq <= 105U; ++seq) {
+            receive_file_packet(seq);
+            REQUIRE(delivered.empty());
+        }
+        REQUIRE_EQ(file_window.rx_next_seq, 101U);
+
         // 15,200 ms elapses: Mode 1 never timer-erases slot[0].
         rx.tick(provider, fm.at("rexmit_arrival_ms").as_u64());
         REQUIRE(rx.slots[0].valid && rx.slots[0].km_seq == 1ULL);
-        std::vector<std::byte> dec_101;
-        REQUIRE(rx.on_data(provider, fm.at("rexmit_arrival_ms").as_u64(),
+        REQUIRE(file_window.on_wire_data(provider, rx,
+            fm.at("rexmit_arrival_ms").as_u64(),
             hex_to_array<16>(
                 fm.at("gen1_rexmit_seq101_r1_hdr_hex").as_string()),
             hex_to_bytes(fm.at("gen1_rexmit_seq101_ct_hex").as_string()),
             hex_to_array<16>(fm.at("gen1_rexmit_seq101_tag_hex").as_string()),
-            &dec_101));
-        REQUIRE_EQ(dec_101,
+            delivered));
+        REQUIRE_EQ(delivered.size(), 5U);
+        delivered_count += delivered.size();
+        REQUIRE_EQ(delivered.front().seq, 101U);
+        REQUIRE_EQ(delivered.front().payload,
             hex_to_bytes(fm.at("gen1_rexmit_seq101_plain_hex").as_string()));
+        for (std::size_t i = 1U; i < delivered.size(); ++i) {
+            REQUIRE_EQ(delivered[i].seq, 101U + i);
+            REQUIRE_EQ(delivered[i].payload,
+                ascii_bytes("FILE-" + std::to_string(101U + i)));
+        }
+        REQUIRE(file_window.loss_list.empty() && file_window.rx_buf.empty());
 
-        REQUIRE(tx.on_authenticated_ack(static_cast<std::uint32_t>(
-            fm.at("cumulative_ack_seq_unblocking_kmreq3").as_u64())));
+        REQUIRE_EQ(file_window.rx_next_seq,
+            fm.at("cumulative_ack_seq_unblocking_kmreq3").as_u64());
+        REQUIRE(tx.on_authenticated_ack(file_window.rx_next_seq));
         REQUIRE(tx.old_gen_drained() && tx.start_next_kmreq());
         REQUIRE_EQ(rx.on_kmreq(provider, 15220U, k_session, k_kek_c,
                        listener_id, 3ULL, km_msg_3, km_mac_3),
@@ -1646,14 +1700,21 @@ TEST(peerauth_v2_kat_km_rotation_live_and_file_modes)
         REQUIRE_EQ(tx.on_kmrsp(provider, k_session, caller_id, 3ULL,
                        km_status_ok, kmrsp_mac_3),
             KmProcessingResult::accepted);
-        std::vector<std::byte> dec_106;
-        REQUIRE(rx.on_data(provider, 15230U,
+        REQUIRE_EQ(rx.slots[0].sek,
+            hex_to_array<32>(fm.at("gen3_sek_hex").as_string()));
+        REQUIRE_EQ(rx.slots[0].salt,
+            hex_to_array<16>(fm.at("gen3_salt_hex").as_string()));
+        REQUIRE(file_window.on_wire_data(provider, rx, 15230U,
             hex_to_array<16>(fm.at("gen3_seq106_hdr_hex").as_string()),
             hex_to_bytes(fm.at("gen3_seq106_ct_hex").as_string()),
             hex_to_array<16>(fm.at("gen3_seq106_tag_hex").as_string()),
-            &dec_106));
-        REQUIRE_EQ(
-            dec_106, hex_to_bytes(fm.at("gen3_seq106_plain_hex").as_string()));
+            delivered));
+        REQUIRE_EQ(delivered.size(), 1U);
+        REQUIRE_EQ(delivered.front().seq, 106U);
+        REQUIRE_EQ(delivered.front().payload,
+            hex_to_bytes(fm.at("gen3_seq106_plain_hex").as_string()));
+        delivered_count += delivered.size();
+        REQUIRE_EQ(delivered_count, fm.at("delivered_in_order_count").as_u64());
         rx.erase_all(provider);
     }
 }
@@ -1693,11 +1754,11 @@ TEST(peerauth_v2_kat_km_rotation_wrap_and_bidirectional)
     REQUIRE(parse_hsv5_env_negotiation(env_m3, 0x0001U, false, tmp_neg)
         != Error::none);
     auto bad_fc = env_m1;
-    bad_fc[16] = std::byte {0x40};
-    bad_fc[17] = bad_fc[18] = bad_fc[19] = std::byte {0x00};
+    bad_fc.at(16) = std::byte {0x40};
+    bad_fc.at(17) = bad_fc.at(18) = bad_fc.at(19) = std::byte {0x00};
     REQUIRE(parse_hsv5_env_negotiation(bad_fc, 0x0001U, false, tmp_neg)
         != Error::none);
-    bad_fc[16] = std::byte {0x00};
+    bad_fc.at(16) = std::byte {0x00};
     REQUIRE(parse_hsv5_env_negotiation(bad_fc, 0x0001U, false, tmp_neg)
         != Error::none);
 
@@ -1935,7 +1996,8 @@ TEST(peerauth_v2_kat_km_rotation_wrap_and_bidirectional)
             kmrsp_mac(keys_33.k_session, sender_role_listener, caller_id, 1ULL),
             sender_role_listener),
         KmProcessingResult::accepted);
-    REQUIRE(!caller_pub.connected() && !listener_pub.connected());
+    REQUIRE_EQ(!caller_pub.connected() && !listener_pub.connected(),
+        wb.at("full_duplex_premature_connected_blocked").as_u64() != 0U);
     REQUIRE(!tx_c2l.consume_positions(1ULL, true));
 
     // Caller installs L->C gen 1 -> Caller Connected, Listener still Keys.
@@ -1957,9 +2019,11 @@ TEST(peerauth_v2_kat_km_rotation_wrap_and_bidirectional)
     REQUIRE_EQ(seal_data_v2(provider, sek_c1, salt_c1, early_hdr, early_pt,
                    early_ct, early_tg),
         Error::none);
-    REQUIRE(!c2l_win.on_wire_data(
-        provider, rx_c2l, 5U, early_hdr, early_ct, early_tg));
-    REQUIRE(c2l_win.delivered_seqs.empty() && c2l_win.rx_buf.empty()
+    RxDeliveryWindowV2::DeliveryBatch delivered;
+    REQUIRE_EQ(!c2l_win.on_wire_data(provider, rx_c2l, 5U, early_hdr, early_ct,
+                   early_tg, delivered),
+        wb.at("early_data_in_keys_dropped").as_u64() != 0U);
+    REQUIRE(delivered.empty() && c2l_win.rx_buf.empty()
         && c2l_win.loss_list.empty() && c2l_win.rx_next_seq == 0x7fff1001U);
 
     // Listener receives L->C KMRSP_V2(1,0) -> BOTH Connected.
@@ -1970,6 +2034,26 @@ TEST(peerauth_v2_kat_km_rotation_wrap_and_bidirectional)
             sender_role_caller),
         KmProcessingResult::accepted);
     REQUIRE(listener_pub.connected());
+
+    // Track the last two pre-wrap and first three post-wrap positions in gen 1.
+    // ACK 0 must keep 0..2 outstanding until the post-wrap ACK drains them.
+    REQUIRE(
+        tx_c2l.consume_positions(seq_dist_31(tx_c2l.next_tx_seq, 0x7ffffffeU)));
+    REQUIRE(tx_c2l.consume_positions(5U, true));
+    REQUIRE(tx_c2l.start_next_kmreq());
+    REQUIRE_EQ(rx_c2l.on_kmreq(provider, 10U, keys_33.k_session,
+                   keys_33.k_kek_c, listener_id, 2ULL, msg_c2,
+                   kmreq_mac(keys_33.k_session, sender_role_caller, listener_id,
+                       2ULL, msg_c2)),
+        KmProcessingResult::accepted);
+    REQUIRE_EQ(tx_c2l.on_kmrsp(provider, keys_33.k_session, caller_id, 2ULL,
+                   km_status_ok,
+                   kmrsp_mac(keys_33.k_session, sender_role_listener, caller_id,
+                       2ULL)),
+        KmProcessingResult::accepted);
+    REQUIRE(tx_c2l.on_authenticated_ack(
+        static_cast<std::uint32_t>(wb.at("pre_wrap_ack_seq").as_u64())));
+    REQUIRE_EQ(tx_c2l.unacked_prev_gen_seqs.size(), 5U);
 
     // Verify wrap-around R=1 retransmissions from JSON open cleanly at 5,000 ms & 15,200 ms.
     rx_c2l.tick(provider, wb.at("rexmit_7ffffffe_arrival_ms").as_u64());
@@ -1985,8 +2069,17 @@ TEST(peerauth_v2_kat_km_rotation_wrap_and_bidirectional)
         hex_to_bytes(wb.at("gen1_rexmit_00000000_ct_hex").as_string()),
         hex_to_array<16>(wb.at("gen1_rexmit_00000000_tag_hex").as_string())));
 
+    REQUIRE(tx_c2l.on_authenticated_ack(
+        static_cast<std::uint32_t>(wb.at("exact_wrap_ack_seq").as_u64())));
+    const std::set<std::uint32_t> outstanding {0U, 1U, 2U};
+    REQUIRE_EQ(tx_c2l.unacked_prev_gen_seqs, outstanding);
+    REQUIRE(tx_c2l.on_authenticated_ack(
+        static_cast<std::uint32_t>(wb.at("post_wrap_drain_ack_seq").as_u64())));
+    REQUIRE(tx_c2l.old_gen_drained());
+
     // Mode 1 receiver rejects DROPREQ; Mode 2 receiver enforces gap contiguity & wrap window edge.
-    REQUIRE(!c2l_win.on_authenticated_dropreq(0x7fff1001U, 0x7fff1001U));
+    REQUIRE(
+        !c2l_win.on_authenticated_dropreq(0x7fff1001U, 0x7fff1001U, delivered));
 
     const auto l2c_isn = m2_neg.initial_seq_31;
     auto seal_l2c = [&](std::uint32_t seq, bool rexmit, std::uint32_t msg_no) {
@@ -2001,16 +2094,75 @@ TEST(peerauth_v2_kat_km_rotation_wrap_and_bidirectional)
     };
     {
         const auto [h1, c1, t1] = seal_l2c(l2c_isn + 1U, false, 2U);
-        REQUIRE(l2c_win.on_wire_data(provider, rx_l2c, 20U, h1, c1, t1));
-        REQUIRE(l2c_win.on_authenticated_dropreq(l2c_isn + 2U, l2c_isn + 3U));
+        REQUIRE(
+            l2c_win.on_wire_data(provider, rx_l2c, 20U, h1, c1, t1, delivered));
+        REQUIRE(delivered.empty());
+        REQUIRE(
+            l2c_win.on_wire_data(provider, rx_l2c, 21U, h1, c1, t1, delivered));
+        REQUIRE(delivered.empty() && l2c_win.rx_buf.size() == 1U);
+        REQUIRE(l2c_win.on_authenticated_dropreq(
+            l2c_isn + 2U, l2c_isn + 3U, delivered));
+        REQUIRE(delivered.empty());
+        const auto [h2, c2, t2] = seal_l2c(l2c_isn + 2U, false, 3U);
+        REQUIRE(
+            l2c_win.on_wire_data(provider, rx_l2c, 22U, h2, c2, t2, delivered));
+        REQUIRE(delivered.empty() && l2c_win.rx_buf.size() == 1U);
         REQUIRE_EQ(
             l2c_win.rx_next_seq, wb.at("mode2_dropreq_gap_held_seq").as_u64());
         const auto [h4, c4, t4] = seal_l2c(l2c_isn + 4U, false, 5U);
         const auto [h0, c0, t0] = seal_l2c(l2c_isn, true, 1U);
-        REQUIRE(l2c_win.on_wire_data(provider, rx_l2c, 25U, h4, c4, t4));
-        REQUIRE(l2c_win.on_wire_data(provider, rx_l2c, 30U, h0, c0, t0));
+        REQUIRE(
+            l2c_win.on_wire_data(provider, rx_l2c, 25U, h4, c4, t4, delivered));
+        REQUIRE(delivered.empty());
+        REQUIRE(
+            l2c_win.on_wire_data(provider, rx_l2c, 30U, h0, c0, t0, delivered));
+        REQUIRE_EQ(delivered.size(), 3U);
+        REQUIRE_EQ(delivered[0].seq, l2c_isn);
+        REQUIRE_EQ(delivered[1].seq, l2c_isn + 1U);
+        REQUIRE_EQ(delivered[2].seq, l2c_isn + 4U);
+        for (const auto& packet : delivered) {
+            REQUIRE_EQ(packet.payload,
+                ascii_bytes("L2C-MODE2-PKT-" + std::to_string(packet.seq)));
+        }
         REQUIRE_EQ(l2c_win.rx_next_seq,
             wb.at("mode2_dropreq_contiguous_advance_seq").as_u64());
+        REQUIRE(!l2c_win.on_wire_data(
+            provider, rx_l2c, 31U, h0, c0, t0, delivered));
+        REQUIRE(delivered.empty());
+    }
+
+    // A wrapping DROPREQ closes a gap and releases the buffered packet at 2.
+    {
+        REQUIRE_EQ(l2c_win.init(
+                       0x7ffffffeU, m1_neg.flow_window_size, true, &caller_pub),
+            Error::none);
+        const auto [hdr, ct, tag] = seal_l2c(2U, false, 6U);
+        REQUIRE(l2c_win.on_wire_data(
+            provider, rx_l2c, 32U, hdr, ct, tag, delivered));
+        REQUIRE(delivered.empty());
+        REQUIRE(l2c_win.on_authenticated_dropreq(0x7ffffffeU, 1U, delivered));
+        REQUIRE_EQ(delivered.size(), 1U);
+        REQUIRE_EQ(delivered.front().seq, 2U);
+        REQUIRE_EQ(delivered.front().payload, ascii_bytes("L2C-MODE2-PKT-2"));
+        REQUIRE_EQ(l2c_win.rx_next_seq,
+            wb.at("mode2_dropreq_wrap_contiguous_advance_seq").as_u64());
+        REQUIRE(l2c_win.rx_buf.empty() && l2c_win.loss_list.empty()
+            && l2c_win.dropped_seqs.empty());
+
+        const auto edge = static_cast<std::uint32_t>(
+            wb.at("mode2_window_edge_max_offset").as_u64());
+        const auto last = l2c_win.rx_next_seq + edge;
+        const auto [outside_hdr, outside_ct, outside_tag] =
+            seal_l2c(last + 1U, false, 8U);
+        REQUIRE(!l2c_win.on_wire_data(provider, rx_l2c, 33U, outside_hdr,
+            outside_ct, outside_tag, delivered));
+        REQUIRE(delivered.empty() && l2c_win.rx_buf.empty()
+            && l2c_win.loss_list.empty());
+        const auto [edge_hdr, edge_ct, edge_tag] = seal_l2c(last, false, 7U);
+        REQUIRE(l2c_win.on_wire_data(
+            provider, rx_l2c, 34U, edge_hdr, edge_ct, edge_tag, delivered));
+        REQUIRE(delivered.empty() && l2c_win.rx_buf.count(last) == 1U);
+        REQUIRE_EQ(l2c_win.loss_list.size(), edge);
     }
 
     // Half-range boundary 2^30 - 1 accepted vs 2^30 & UINT64_MAX rejected.
@@ -2036,7 +2188,8 @@ TEST(peerauth_v2_kat_km_rotation_wrap_and_bidirectional)
     REQUIRE(tx_hr.consume_positions(maximum_refresh_rate - 1ULL, false));
     REQUIRE_EQ(seq_dist_31(tx_hr.snd_una_seq, tx_hr.next_tx_seq),
         wb.at("half_range_max_span_accepted").as_u64());
-    REQUIRE(!tx_hr.consume_positions(1ULL, false));
+    REQUIRE_EQ(!tx_hr.consume_positions(1ULL, false),
+        wb.at("half_range_overflow_rejected").as_u64() != 0U);
     REQUIRE(!tx_hr.consume_positions(
         std::numeric_limits<std::uint64_t>::max(), false));
     REQUIRE(!tx_hr.on_authenticated_ack(0x3ffffff0U));
@@ -2597,7 +2750,7 @@ TEST(peerauth_v2_kat_negative_vectors_neg01_through_neg26)
                        MlKemParameterSet::ml_kem_1024, bad_ek1024),
             Error::invalid_key_material);
 
-        for (const std::string& field : {
+        for (const char* field : {
                  "non_reduced_x25519_u_eq_p_hex",
                  "low_order_x25519_order8_hex",
                  "low_order_x25519_zero_hex",
@@ -2675,7 +2828,7 @@ TEST(peerauth_v2_kat_negative_vectors_neg01_through_neg26)
     {
         const auto& neg = find_neg_vector(
             "NEG-18-P384-HYBRID-COMPRESSED-OFFCURVE-AND-INFINITY-ENCODINGS");
-        for (const std::string& field : {
+        for (const char* field : {
                  "hybrid_sec1_97B_hex",
                  "compressed_sec1_49B_hex",
                  "off_curve_uncompressed_97B_hex",
@@ -2782,7 +2935,7 @@ TEST(peerauth_v2_kat_negative_vectors_neg01_through_neg26)
             provider.validate_x25519_static_public_key(valid_pk), Error::none);
         const auto stat_ek =
             hex_to_bytes(s2.at("static_ek_pq_C_hex").as_string());
-        for (const std::string& field : {
+        for (const char* field : {
                  "alias_plus_order2_hex",
                  "alias_plus_order4_hex",
                  "alias_plus_order8_hex",

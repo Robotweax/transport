@@ -1249,7 +1249,7 @@ Error make_srt_gcm_aad_v2(std::span<const std::byte, 16> wire_data_hdr,
     }
     std::copy_n(wire_data_hdr.begin(), 16U, aad_out.begin());
     // Clear R (retransmission, bit 26 of word 1 = bit 2 of byte 4) in AAD.
-    aad_out[4] &= static_cast<std::byte>(~0x04U);
+    aad_out[4] &= ~std::byte {0x04};
     return Error::none;
 }
 
@@ -1637,7 +1637,6 @@ Error RxDeliveryWindowV2::init(std::uint32_t isn, std::uint32_t flow_window,
     rx_buf.clear();
     dropped_seqs.clear();
     loss_list.clear();
-    delivered_seqs.clear();
     publication_gate = gate;
     return Error::none;
 }
@@ -1659,12 +1658,14 @@ void RxDeliveryWindowV2::note_frontier(std::uint32_t target_dist)
     }
 }
 
-void RxDeliveryWindowV2::advance_contiguous()
+void RxDeliveryWindowV2::advance_contiguous(DeliveryBatch& delivered)
 {
     while (true) {
         auto it_buf = rx_buf.find(rx_next_seq);
         if (it_buf != rx_buf.end()) {
-            delivered_seqs.push_back(rx_next_seq);
+            auto& packet = delivered.emplace_back();
+            packet.seq = rx_next_seq;
+            packet.payload = std::move(it_buf->second);
             rx_buf.erase(it_buf);
             dropped_seqs.erase(rx_next_seq);
             loss_list.erase(rx_next_seq);
@@ -1691,9 +1692,9 @@ bool RxDeliveryWindowV2::on_wire_data(CryptoProvider& provider,
     RxKeyRotationV2& rx_rot, std::uint64_t now_ms,
     std::span<const std::byte, 16> wire_data_hdr,
     std::span<const std::byte> ciphertext,
-    std::span<const std::byte, 16> gcm_tag,
-    std::vector<std::byte>* plaintext_out)
+    std::span<const std::byte, 16> gcm_tag, DeliveryBatch& delivered)
 {
+    delivered.clear();
     if (publication_gate != nullptr && !publication_gate->data_path_allowed()) {
         return false;
     }
@@ -1707,22 +1708,20 @@ bool RxDeliveryWindowV2::on_wire_data(CryptoProvider& provider,
             provider, now_ms, wire_data_hdr, ciphertext, gcm_tag, &plain)) {
         return false;
     }
-    if (plaintext_out != nullptr) {
-        *plaintext_out = plain;
-    }
     if (dropped_seqs.count(seq_31) != 0U || rx_buf.count(seq_31) != 0U) {
         return true;
     }
     note_frontier(dist);
     loss_list.erase(seq_31);
     rx_buf[seq_31] = std::move(plain);
-    advance_contiguous();
+    advance_contiguous(delivered);
     return true;
 }
 
 bool RxDeliveryWindowV2::on_authenticated_dropreq(
-    std::uint32_t first_seq, std::uint32_t last_seq)
+    std::uint32_t first_seq, std::uint32_t last_seq, DeliveryBatch& delivered)
 {
+    delivered.clear();
     if (publication_gate != nullptr && !publication_gate->data_path_allowed()) {
         return false;
     }
@@ -1754,7 +1753,7 @@ bool RxDeliveryWindowV2::on_authenticated_dropreq(
             dropped_seqs.insert(seq);
         }
     }
-    advance_contiguous();
+    advance_contiguous(delivered);
     return true;
 }
 
