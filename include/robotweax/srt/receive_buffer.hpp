@@ -84,6 +84,10 @@ public:
     }
     [[nodiscard]] std::size_t occupied() const noexcept { return occupied_; }
     [[nodiscard]] std::size_t available() const noexcept { return capacity() - occupied_; }
+    // Contiguous ring space remaining beyond next_ack_sequence_. Counts both
+    // buffered packets and dropped/delivered tombstones anchored behind an
+    // unread head without subtracting out-of-order packets behind a gap.
+    [[nodiscard]] std::size_t contiguous_available() const noexcept;
     // Sequence space available beyond the furthest received or resolved slot.
     // This is stricter than payload storage availability while a leading gap
     // keeps the receive window anchored.

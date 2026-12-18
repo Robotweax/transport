@@ -895,7 +895,8 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         tests/test_arq_transport.cpp
         tests/test_compat_runtime.cpp
         tests/test_standby_rtt_runtime.cpp
-        tests/test_compat_message_attempts.cpp)
+        tests/test_compat_message_attempts.cpp
+        tests/test_v052_hardening_kmreq_flow.cpp)
     add_executable(robotweax_srt_ag1_configuration_tests
         tests/test_main.cpp tests/test_ag1_configuration.cpp)
     target_compile_features(robotweax_srt_ag1_configuration_tests PRIVATE cxx_std_20)

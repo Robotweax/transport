@@ -1205,7 +1205,7 @@ private:
     {
         const std::size_t available = is_sensor_profile_
             ? receive_buffer_.window_available()
-            : receive_buffer_.available();
+            : receive_buffer_.contiguous_available();
         return static_cast<std::uint32_t>(std::min<std::size_t>(
             available, (std::numeric_limits<std::uint32_t>::max)()));
     }
@@ -1303,6 +1303,7 @@ private:
     SendBuffer send_buffer_;
     SequenceNumber initial_send_sequence_;
     SequenceNumber peer_initial_sequence_;
+    SequenceNumber initial_receive_ack_sequence_;
     SequenceNumber receive_floor_sequence_;
     std::uint64_t receive_floor_position_ = 0;
     bool hold_ack_on_local_receive_drop_ = false;
@@ -1360,6 +1361,7 @@ private:
         SequenceNumber acknowledged_sequence {};
     };
     std::optional<ConfirmedFullAcknowledgement> confirmed_full_acknowledgement_;
+    bool has_sent_full_acknowledgement_ = false;
     std::uint32_t last_full_acknowledgement_number_ = 0;
     std::uint64_t last_full_acknowledgement_microseconds_ = 0;
     RttEstimator rtt_;

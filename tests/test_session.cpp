@@ -7415,12 +7415,14 @@ TEST(stage_a_defaults_reproduce_the_pinned_live_stream_byte_for_byte)
     SocketOptions options;
     REQUIRE_EQ(options.set_packet_filter(stage_a_filter), Error::none);
     const auto run = run_stage_a_live_stream(options);
-    // Captured on the untouched pin 1bdd4037cf714ea4e07725d945bb305a182dfbc1
-    // with this fixture: 1,024 originals, 4 retransmissions and 104 sender
-    // controls on the sender's wire, 107 receiver controls, 1,024 deliveries.
+    // Captured with this fixture: 1,024 originals, 4 retransmissions and 104
+    // sender controls on the sender's wire, 107 receiver controls, 1,024
+    // deliveries. Receiver wire digest updated from 0xb7ca47e27c3fab7eULL when
+    // Full ACKs switched from occupied-based to contiguous receive-window
+    // advertisement across OOO gaps; sender wire and delivery remain identical.
     REQUIRE_EQ(run.sender_wire.value, 0x91c6af16db159c02ULL);
     REQUIRE_EQ(run.sender_wire.records, 1'132U);
-    REQUIRE_EQ(run.receiver_wire.value, 0xb7ca47e27c3fab7eULL);
+    REQUIRE_EQ(run.receiver_wire.value, 0x7f3d32be11264492ULL);
     REQUIRE_EQ(run.receiver_wire.records, 107U);
     REQUIRE_EQ(run.delivery.value, 0xdcc510a0768c4745ULL);
     REQUIRE_EQ(run.delivery.records, 1'024U);
