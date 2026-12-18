@@ -84,6 +84,55 @@ class ChecksumAndGuardrailTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "GitHub digest mismatch"):
                 rel_signer.verify_github_asset_digests(root, bad_assets)
 
+            # Missing size or missing digest metadata fails closed.
+            no_size = [{k: v for k, v in assets[0].items() if k != "size"}]
+            with self.assertRaisesRegex(RuntimeError, "missing or invalid GitHub size"):
+                rel_signer.verify_github_asset_digests(root, no_size)
+            no_digest = [{k: v for k, v in assets[0].items() if k != "digest"}]
+            with self.assertRaisesRegex(RuntimeError, "missing GitHub digest"):
+                rel_signer.verify_github_asset_digests(root, no_digest)
+
+    def test_workflow_checks_out_default_branch_on_release_events(self) -> None:
+        workflow = (ROOT / ".github/workflows/verify-release-signatures.yml").read_text()
+        tooling_job, verify_job = workflow.split("  verify_release:\n", 1)
+        self.assertIn(
+            "ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || '' }}",
+            tooling_job,
+        )
+        self.assertIn(
+            "ref: ${{ github.event.repository.default_branch }}",
+            verify_job,
+        )
+        self.assertEqual(workflow.count("persist-credentials: false"), 2)
+
+    def test_sign_fails_clearly_when_commit_and_source_manifest_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            fake_key = base / "release-mldsa87.key.pem"
+            fake_key.write_text("-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----\n")
+            if os.name == "posix":
+                fake_key.chmod(0o600)
+            out_dir = base / "out"
+            with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}, clear=False), patch.object(
+                rel_signer.pqc, "inspect_public_key", return_value={"algorithm": "ML-DSA-87"}
+            ), patch.object(
+                rel_signer,
+                "fetch_release_and_assets",
+                return_value=({"isDraft": True, "isPrerelease": False}, [{"name": "a.zip"}]),
+            ), patch.object(rel_signer, "resolve_source_manifest_commit", return_value=None):
+                with self.assertRaisesRegex(RuntimeError, "--commit"):
+                    rel_signer.cmd_sign_release(
+                        repo_root=ROOT,
+                        repo="Robotweax/transport",
+                        tag="v0.5.99",
+                        keys_dir=base,
+                        pub_keys_dir=ROOT / "keys",
+                        openssl_bin="openssl",
+                        gh_bin="gh",
+                        include_slhdsa=False,
+                        out_dir=out_dir,
+                    )
+
     def test_workflow_verify_command_parses(self) -> None:
         workflow = ROOT / ".github/workflows/verify-release-signatures.yml"
         command = next(

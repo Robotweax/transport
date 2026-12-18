@@ -1216,19 +1216,26 @@ Contract guarantees:
   transmitting. Connections using an external signer interoperate transparently
   both ways with scalar-key peers and released `0.5.1` peers.
 - **Blocking callbacks off internal locks and off the protocol worker pool:**
-  `sign` is invoked on a dedicated bounded signer thread (at most 64 concurrent
-  signer calls process-wide) outside all internal locks and off the 4-worker
-  `RuntimeWorkExecutor`, so slow hardware prompts cannot starve other
-  connections or handshakes. `timeout_ms` carries the remaining handshake
-  budget. If the handshake deadline expires or the socket is closed while
-  `sign` is blocked, Transport aborts immediately without waiting on the
-  callback. The socket retains the registration through connection setup
-  and asynchronous linger. Once the registration is replaced or the socket
-  is closed, `release(user_data)` runs once outside internal locks after the
-  last derived socket, handshake, and in-flight `sign` call has finished.
-  Failed registrations never call `release`. Final `srt_cleanup()` waits for
-  its generation's signer callbacks to return. Callbacks should honor
-  `timeout_ms` and must be able to finish independently of cleanup.
+  `sign` is invoked on a dedicated bounded signer thread pool (at most 64
+  concurrent signer calls process-wide; listener-initiated calls are capped at
+  48 across all listeners and 16 per listener, keeping 16 slots reserved for
+  outgoing callers) outside all internal locks and off the 4-worker
+  `RuntimeWorkExecutor`. Because concurrent handshakes invoke
+  `sign(user_data, ...)` simultaneously across threads, `sign` and `user_data`
+  **must be thread-safe**. Slow hardware prompts cannot starve the protocol
+  worker pool, other listeners, or outgoing callers, though a single listener
+  using a slow signer exposed to untrusted cookie-valid peers naming a trusted
+  cleartext key ID can still saturate that listener's 16-slot quota until the
+  callback returns (cancelled handshakes abort immediately on the socket, while
+  the pool slot is freed when `sign` returns). `timeout_ms` carries the
+  remaining handshake budget. The socket retains the registration through
+  connection setup and asynchronous linger. Once the registration is replaced
+  or the socket is closed, `release(user_data)` runs once outside internal
+  locks after the last derived socket, handshake, and in-flight `sign` call
+  has finished. Failed registrations never call `release`. Final
+  `srt_cleanup()` waits for its generation's signer callbacks to return.
+  Callbacks should honor `timeout_ms` and must be able to finish independently
+  of cleanup.
 - **Fail-closed error and reject codes:** A non-zero callback return, an
   invalid or non-verifying signature, or a signer timeout never falls back to
   compat mode, unauthenticated SRT, or passphrase-only mode. On the signing

@@ -3,6 +3,7 @@
 
 #include "compat/connection.hpp"
 #include "compat/peer_authentication_handshake.hpp"
+#include "compat/peer_authentication_signer.hpp"
 #include "compat/socket_registry.hpp"
 #include "peer_authentication.hpp"
 #include "robotweax/srt/crypto_provider.hpp"
@@ -1651,6 +1652,282 @@ TEST(peer_auth_public_accepted_socket_reporting_lifetime_and_mirror_group)
         REQUIRE_EQ(srt_getsockstate(accepted_group.handle), SRTS_BROKEN);
         check_group_reporting(accepted_group.handle);
     }
+}
+
+TEST(peer_auth_public_external_signer_pool_listener_cap_and_caller_reserve)
+{
+    SrtGuard guard;
+    const auto kp = make_keypair(91);
+
+    struct GateContext {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool open = false;
+        std::atomic<int> entered {0};
+        std::atomic<int> completed {0};
+    };
+    GateContext gate;
+
+    auto sign_fn = [](void* user_data, const uint8_t*, size_t, uint8_t* sig_out,
+                       size_t sig_cap, uint32_t) -> int {
+        auto* ctx = static_cast<GateContext*>(user_data);
+        if (ctx == nullptr || sig_out == nullptr || sig_cap != 64U) {
+            return ROBOTWEAX_SRT_SIGNER_FAILED;
+        }
+        ctx->entered.fetch_add(1, std::memory_order_acq_rel);
+        {
+            std::unique_lock lock(ctx->mutex);
+            ctx->cv.wait_for(lock, seconds {5}, [&] {
+                return ctx->open;
+            });
+        }
+        std::memset(sig_out, 0x11, 64U);
+        return ROBOTWEAX_SRT_SIGNER_OK;
+    };
+
+    std::shared_ptr<const PeerAuthenticationExternalSigner> signer;
+    REQUIRE_EQ(PeerAuthenticationExternalSigner::create(
+                   kp.pub, sign_fn, nullptr, &gate, signer),
+        Error::none);
+    REQUIRE(signer != nullptr);
+
+    struct UnblockGuard {
+        GateContext& gate;
+        ~UnblockGuard()
+        {
+            {
+                std::lock_guard lock(gate.mutex);
+                gate.open = true;
+            }
+            gate.cv.notify_all();
+        }
+    } unblock {gate};
+
+    auto completion = [](const std::shared_ptr<void>& ctx_ptr,
+                          const std::shared_ptr<ExternalSignTask>&,
+                          const ExternalSignOutcome&) noexcept {
+        if (ctx_ptr != nullptr) {
+            static_cast<GateContext*>(ctx_ptr.get())
+                ->completed.fetch_add(1, std::memory_order_acq_rel);
+        }
+    };
+    std::shared_ptr<void> completion_ctx(&gate, [](void*) { });
+
+    std::array<std::byte, 32> msg {};
+    msg.fill(std::byte {0x5a});
+    std::vector<std::shared_ptr<ExternalSignTask>> tasks;
+    tasks.reserve(external_signer_max_concurrent);
+
+    // 1. A single listener hits its per-listener cap (16) and cannot consume
+    //    other listeners' or callers' slots.
+    for (std::size_t i = 0; i < external_signer_max_per_listener_concurrent;
+        ++i) {
+        auto task = submit_external_peer_auth_sign(signer, msg, 5'000U,
+            completion, completion_ctx, ExternalSignerRole::listener, 1001U);
+        REQUIRE(task != nullptr);
+        tasks.push_back(std::move(task));
+    }
+    REQUIRE(submit_external_peer_auth_sign(signer, msg, 5'000U, completion,
+                completion_ctx, ExternalSignerRole::listener, 1001U)
+        == nullptr);
+
+    // 2. Two additional listeners can each claim up to 16 slots (48 total),
+    //    hitting the listener-aggregate cap (48) so a fourth listener fails.
+    for (const std::uint64_t owner : {1002ULL, 1003ULL}) {
+        for (std::size_t i = 0; i < external_signer_max_per_listener_concurrent;
+            ++i) {
+            auto task =
+                submit_external_peer_auth_sign(signer, msg, 5'000U, completion,
+                    completion_ctx, ExternalSignerRole::listener, owner);
+            REQUIRE(task != nullptr);
+            tasks.push_back(std::move(task));
+        }
+    }
+    REQUIRE_EQ(tasks.size(), external_signer_max_listener_concurrent);
+    REQUIRE(submit_external_peer_auth_sign(signer, msg, 5'000U, completion,
+                completion_ctx, ExternalSignerRole::listener, 1004U)
+        == nullptr);
+
+    // 3. Even with all 48 listener slots saturated, all 16 caller-reserved
+    //    slots remain available for outgoing callers; the 65th fails closed.
+    const std::size_t caller_reserve = external_signer_max_concurrent
+        - external_signer_max_listener_concurrent;
+    for (std::size_t i = 0; i < caller_reserve; ++i) {
+        auto task = submit_external_peer_auth_sign(signer, msg, 5'000U,
+            completion, completion_ctx, ExternalSignerRole::caller, 0U);
+        REQUIRE(task != nullptr);
+        tasks.push_back(std::move(task));
+    }
+    REQUIRE_EQ(tasks.size(), external_signer_max_concurrent);
+    REQUIRE(submit_external_peer_auth_sign(signer, msg, 5'000U, completion,
+                completion_ctx, ExternalSignerRole::caller, 0U)
+        == nullptr);
+
+    const auto wait_deadline = Clock::now() + seconds {3};
+    while (gate.entered.load(std::memory_order_acquire)
+            < static_cast<int>(external_signer_max_concurrent)
+        && Clock::now() < wait_deadline) {
+        std::this_thread::sleep_for(milliseconds {5});
+    }
+    REQUIRE_EQ(gate.entered.load(std::memory_order_acquire),
+        static_cast<int>(external_signer_max_concurrent));
+
+    // Unblock all 64 workers and wait for all completions + slot release.
+    {
+        std::lock_guard lock(gate.mutex);
+        gate.open = true;
+    }
+    gate.cv.notify_all();
+    const auto done_deadline = Clock::now() + seconds {5};
+    while (gate.completed.load(std::memory_order_acquire)
+            < static_cast<int>(external_signer_max_concurrent)
+        && Clock::now() < done_deadline) {
+        std::this_thread::sleep_for(milliseconds {5});
+    }
+    REQUIRE_EQ(gate.completed.load(std::memory_order_acquire),
+        static_cast<int>(external_signer_max_concurrent));
+
+    // Confirm slots are freed after workers exit.
+    std::shared_ptr<ExternalSignTask> followup;
+    const auto retry_deadline = Clock::now() + seconds {2};
+    while (followup == nullptr && Clock::now() < retry_deadline) {
+        followup = submit_external_peer_auth_sign(signer, msg, 5'000U,
+            completion, completion_ctx, ExternalSignerRole::listener, 1001U);
+        if (followup == nullptr) {
+            std::this_thread::sleep_for(milliseconds {5});
+        }
+    }
+    REQUIRE(followup != nullptr);
+    const auto followup_deadline = Clock::now() + seconds {2};
+    while (gate.completed.load(std::memory_order_acquire)
+            < static_cast<int>(external_signer_max_concurrent) + 1
+        && Clock::now() < followup_deadline) {
+        std::this_thread::sleep_for(milliseconds {5});
+    }
+    REQUIRE_EQ(gate.completed.load(std::memory_order_acquire),
+        static_cast<int>(external_signer_max_concurrent) + 1);
+}
+
+TEST(peer_auth_public_external_signer_broken_socket_and_unlocked_release)
+{
+    SrtGuard guard;
+    const auto caller_kp = make_keypair(92);
+    const auto listener_kp = make_keypair(93);
+
+    struct ReentrantReleaseCtx {
+        SoftwareExternalSigner signer;
+        std::atomic<SRTSOCKET> sock {SRT_INVALID_SOCK};
+        std::atomic<int> release_observed_state {-1};
+
+        explicit ReentrantReleaseCtx(const KeyPair& kp)
+            : signer(kp)
+        {
+        }
+
+        static void release_cb(void* user_data)
+        {
+            auto* self = static_cast<ReentrantReleaseCtx*>(user_data);
+            if (self == nullptr) {
+                return;
+            }
+            const SRTSOCKET s = self->sock.load(std::memory_order_acquire);
+            if (s != SRT_INVALID_SOCK) {
+                // Re-enters SocketRegistry / SocketRecord::mutex; would
+                // deadlock immediately if invoked while holding record->mutex.
+                self->release_observed_state.store(
+                    static_cast<int>(srt_getsockstate(s)),
+                    std::memory_order_release);
+            }
+            SoftwareExternalSigner::release_cb(&self->signer);
+        }
+
+        static int sign_cb(void* user_data, const uint8_t* msg, size_t len,
+            uint8_t* sig_out, size_t cap, uint32_t timeout_ms)
+        {
+            auto* self = static_cast<ReentrantReleaseCtx*>(user_data);
+            return SoftwareExternalSigner::sign_cb(
+                &self->signer, msg, len, sig_out, cap, timeout_ms);
+        }
+    };
+
+    ReentrantReleaseCtx ctx(caller_kp);
+    SoftwareExternalSigner second_signer(caller_kp);
+    {
+        SocketCloser listener {srt_create_socket()};
+        SocketCloser caller {srt_create_socket()};
+        REQUIRE(listener.handle != SRT_INVALID_SOCK);
+        REQUIRE(caller.handle != SRT_INVALID_SOCK);
+        ctx.sock.store(caller.handle, std::memory_order_release);
+
+        configure_with_scalar(listener.handle, listener_kp, caller_kp, true);
+        configure_common_peerauth(caller.handle, listener_kp, true);
+        ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1 reg {};
+        reg.abi_version = ROBOTWEAX_SRT_PEERAUTH_SIGNER_VERSION;
+        reg.struct_size = sizeof(reg);
+        std::memcpy(reg.public_key, caller_kp.pub.data(), 64U);
+        reg.sign = &ReentrantReleaseCtx::sign_cb;
+        reg.release = &ReentrantReleaseCtx::release_cb;
+        reg.user_data = &ctx;
+        REQUIRE_EQ(
+            srt_setsockflag(caller.handle, SRTO_ROBOTWEAX_PEERAUTH_SIGNER, &reg,
+                static_cast<int>(sizeof(reg))),
+            0);
+        const int policy = ROBOTWEAX_SRT_EXTENSION_REQUIRED;
+        REQUIRE_EQ(
+            srt_setsockflag(caller.handle, SRTO_ROBOTWEAX_PEERAUTH_POLICY,
+                &policy, static_cast<int>(sizeof(policy))),
+            0);
+
+        const auto bind_addr = loopback_address();
+        REQUIRE_EQ(srt_bind(listener.handle,
+                       reinterpret_cast<const sockaddr*>(&bind_addr),
+                       sizeof(bind_addr)),
+            0);
+        const auto listen_addr = bound_address(listener.handle);
+        REQUIRE_EQ(srt_listen(listener.handle, 2), 0);
+
+        SocketCloser accepted;
+        std::thread accept_th([&] {
+            accepted.reset(srt_accept(listener.handle, nullptr, nullptr));
+        });
+        const int connect_rc = srt_connect(caller.handle,
+            reinterpret_cast<const sockaddr*>(&listen_addr),
+            sizeof(listen_addr));
+        if (connect_rc != 0) {
+            listener.reset();
+        }
+        accept_th.join();
+        REQUIRE_EQ(connect_rc, 0);
+        REQUIRE(accepted.handle != SRT_INVALID_SOCK);
+
+        // Close peer so caller transitions to SRTS_BROKEN.
+        accepted.reset();
+        const auto broken_deadline = Clock::now() + seconds {3};
+        while (srt_getsockstate(caller.handle) != SRTS_BROKEN
+            && Clock::now() < broken_deadline) {
+            std::this_thread::sleep_for(milliseconds {10});
+        }
+        REQUIRE_EQ(srt_getsockstate(caller.handle), SRTS_BROKEN);
+
+        // Setting a second signer on SRTS_BROKEN must be rejected with
+        // SRT_EINVOP and must never call the rejected signer's release().
+        ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1 second_reg {};
+        second_reg.abi_version = ROBOTWEAX_SRT_PEERAUTH_SIGNER_VERSION;
+        second_reg.struct_size = sizeof(second_reg);
+        std::memcpy(second_reg.public_key, caller_kp.pub.data(), 64U);
+        second_reg.sign = &SoftwareExternalSigner::sign_cb;
+        second_reg.release = &SoftwareExternalSigner::release_cb;
+        second_reg.user_data = &second_signer;
+        REQUIRE_EQ(
+            srt_setsockflag(caller.handle, SRTO_ROBOTWEAX_PEERAUTH_SIGNER,
+                &second_reg, static_cast<int>(sizeof(second_reg))),
+            SRT_ERROR);
+        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
+        REQUIRE_EQ(second_signer.release_count.load(), 0);
+    }
+    REQUIRE(ctx.signer.wait_released(1, seconds {2}));
+    REQUIRE(ctx.release_observed_state.load(std::memory_order_acquire) >= 0);
+    REQUIRE_EQ(second_signer.release_count.load(), 0);
 }
 
 #endif

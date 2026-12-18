@@ -18,6 +18,13 @@ def gh_json(*args: str):
     return json.loads(subprocess.check_output(["gh", *args], text=True))
 
 
+PQC_SIGNATURE_ASSETS = (
+    "RELEASE_SIGNATURE_MANIFEST.json",
+    "SHA384SUMS.mldsa87.sig",
+    "SHA384SUMS.slhdsa256f.sig",
+)
+
+
 def upload(repo: str, tag: str, files: list[Path], allow_published: bool = False) -> None:
     release = gh_json("release", "view", tag, "--repo", repo, "--json", "databaseId,isDraft")
     if not release["isDraft"] and not allow_published:
@@ -38,6 +45,14 @@ def upload(repo: str, tag: str, files: list[Path], allow_published: bool = False
         if asset["state"] != "uploaded" or asset.get("digest") != "sha256:" + digest.hexdigest():
             raise ValueError(f"Existing release asset {path.name} is incomplete or its digest differs")
     if missing:
+        signed_markers = sorted(set(PQC_SIGNATURE_ASSETS) & set(existing))
+        if signed_markers:
+            raise ValueError(
+                f"Refusing to add new assets to PQC-signed release {tag} "
+                f"(present: {', '.join(signed_markers)}); adding assets after signing "
+                f"invalidates SHA384SUMS verification. Delete the PQC manifest/signature "
+                f"assets first, upload the missing assets, and re-sign."
+            )
         subprocess.run(["gh", "release", "upload", tag, "--repo", repo, *missing], check=True)
 
 

@@ -19,7 +19,12 @@ namespace {
 
 class ExternalPeerAuthSignerPool {
 public:
-    static constexpr std::size_t max_concurrent_signers = 64U;
+    static constexpr std::size_t max_concurrent_signers =
+        external_signer_max_concurrent;
+    static constexpr std::size_t max_listener_concurrent_signers =
+        external_signer_max_listener_concurrent;
+    static constexpr std::size_t max_per_listener_concurrent_signers =
+        external_signer_max_per_listener_concurrent;
 
     [[nodiscard]] static ExternalPeerAuthSignerPool& instance() noexcept
     {
@@ -30,7 +35,8 @@ public:
         std::shared_ptr<const PeerAuthenticationExternalSigner> signer,
         std::span<const std::byte> message, std::uint32_t timeout_ms,
         ExternalSignCompletionFn completion,
-        std::shared_ptr<void> completion_context) noexcept
+        std::shared_ptr<void> completion_context, ExternalSignerRole role,
+        std::uint64_t owner_id) noexcept
     {
         if (signer == nullptr || message.empty() || message.size() > 160U) {
             return {};
@@ -53,6 +59,24 @@ public:
         if (active_ >= max_concurrent_signers) {
             return {};
         }
+        if (role == ExternalSignerRole::listener) {
+            if (listener_active_ >= max_listener_concurrent_signers) {
+                return {};
+            }
+            if (owner_id != 0U) {
+                std::size_t owner_active = 0U;
+                for (const auto& worker : slots_) {
+                    if (!worker.done
+                        && worker.role == ExternalSignerRole::listener
+                        && worker.owner_id == owner_id) {
+                        ++owner_active;
+                    }
+                }
+                if (owner_active >= max_per_listener_concurrent_signers) {
+                    return {};
+                }
+            }
+        }
         ExternalSignerWorkers::iterator slot_it;
         try {
             slots_.emplace_back();
@@ -60,7 +84,12 @@ public:
         } catch (...) {
             return {};
         }
+        slot_it->role = role;
+        slot_it->owner_id = owner_id;
         ++active_;
+        if (role == ExternalSignerRole::listener) {
+            ++listener_active_;
+        }
         ExternalSignerWorker* slot_ptr = &(*slot_it);
         try {
             slot_ptr->thread = std::thread(
@@ -74,6 +103,9 @@ public:
                 });
         } catch (...) {
             --active_;
+            if (role == ExternalSignerRole::listener && listener_active_ > 0U) {
+                --listener_active_;
+            }
             slots_.erase(slot_it);
             return {};
         }
@@ -155,10 +187,11 @@ private:
         }
 
         // Release actor context and external signer (which may invoke the
-        // user's release callback) strictly outside all pool locks.
-        completion_context.reset();
+        // user's release callback or destroy final actor state) strictly
+        // outside all pool locks and inside RuntimeCallbackScope.
         {
             RuntimeCallbackScope callback_scope;
+            completion_context.reset();
             signer.reset();
         }
         task.reset();
@@ -169,12 +202,17 @@ private:
             if (active_ > 0U) {
                 --active_;
             }
+            if (slot->role == ExternalSignerRole::listener
+                && listener_active_ > 0U) {
+                --listener_active_;
+            }
         }
     }
 
     std::mutex mutex_;
     ExternalSignerWorkers slots_;
     std::size_t active_ = 0U;
+    std::size_t listener_active_ = 0U;
 };
 
 } // namespace
@@ -202,10 +240,12 @@ std::shared_ptr<ExternalSignTask> submit_external_peer_auth_sign(
     std::shared_ptr<const PeerAuthenticationExternalSigner> signer,
     std::span<const std::byte> message, std::uint32_t timeout_ms,
     ExternalSignCompletionFn completion,
-    std::shared_ptr<void> completion_context) noexcept
+    std::shared_ptr<void> completion_context, ExternalSignerRole role,
+    std::uint64_t owner_id) noexcept
 {
     return ExternalPeerAuthSignerPool::instance().submit(std::move(signer),
-        message, timeout_ms, completion, std::move(completion_context));
+        message, timeout_ms, completion, std::move(completion_context), role,
+        owner_id);
 }
 
 } // namespace robotweax::srt::compat

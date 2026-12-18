@@ -275,7 +275,7 @@ void ServiceFilter::update_streams(State& state) const noexcept
 }
 
 bool ServiceFilter::read_pat(
-    State& state, Bytes data, Buffer out) const noexcept
+    State& state, Bytes data, Buffer out, std::uint8_t& counter) const noexcept
 {
     if (data[0] != 0 || data.size() % 4 != 0 || data[6] > data[7]) {
         return false;
@@ -343,7 +343,7 @@ bool ServiceFilter::read_pat(
     update_streams(state);
     auto section = Buffer(pat).first(pos + 4);
     finish_section(section);
-    emit(out, 0, state.pat_counter, section, true);
+    emit(out, 0, counter, section, true);
     return true;
 }
 
@@ -407,10 +407,16 @@ bool ServiceFilter::process(State& state, Bytes packet, Buffer output) noexcept
     const auto pid = pid_at(packet, 1);
     if (pid == 0) {
         bool written = false;
+        const std::uint8_t base_counter = state.pat_counter;
         assemble(state.pat, packet, [&](Bytes data) {
-            written |= read_pat(state, data, output);
+            std::uint8_t packet_counter = base_counter;
+            if (read_pat(state, data, output, packet_counter)) {
+                written = true;
+            }
         });
         if (written) {
+            state.pat_counter =
+                static_cast<std::uint8_t>((base_counter + 1U) & 0x0fU);
             return true;
         }
     } else {

@@ -159,13 +159,19 @@ struct SocketRecord {
     // Retain user_data until close, without keeping a signing credential in
     // options that can be copied into an established runtime.
     std::shared_ptr<const PeerAuthenticationExternalSigner> retained_signer;
-    void consume_peer_authentication_identity() noexcept
+    // Returns any previously retained external signer displaced by the
+    // replacement so callers destroy it outside SocketRecord::mutex.
+    [[nodiscard]] std::shared_ptr<const PeerAuthenticationExternalSigner>
+    consume_peer_authentication_identity() noexcept
     {
+        std::shared_ptr<const PeerAuthenticationExternalSigner> displaced;
         if (native_options.has_peer_authentication_signer()) {
+            displaced = std::move(retained_signer);
             native_options.forget_peer_authentication_key(&retained_signer);
         } else {
             native_options.forget_peer_authentication_key();
         }
+        return displaced;
     }
 
     // Claimed identifier only; availability is restricted to the callback.

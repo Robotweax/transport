@@ -31,19 +31,34 @@ python3 tools/sign_github_release.py verify --tag v0.5.2 --require-signed
 
 ## Maintainer offline signing workflow
 
-Once a Draft release has all qualified Windows, Linux, and FreeBSD assets
-attached, sign and upload the additive PQC manifest and signature files from
-the offline-key host:
+Attach **all** qualified Windows, Linux, and FreeBSD assets while the release
+is still a Draft, then sign and upload the additive PQC manifest and signature
+files from the offline-key host:
 
 ```sh
 python3 tools/sign_github_release.py sign \
   --tag v0.5.2 \
+  --commit <40-hex-release-commit-sha> \
   --keys-dir /path/to/offline-release-keys \
   --upload
 ```
+
+(`--commit` is required before `packaging/source-<version>.json` is committed;
+once that manifest exists, `--commit` may be omitted and is resolved
+automatically.)
 
 This keeps the existing Windows-signed `SHA256SUMS` file untouched (including
 it inside `SHA256SUMS-all` and the signed `SHA384SUMS`), verifies the signature
 against the committed `keys/*.pub.pem` files before upload, uploads only the
 new PQC manifest/signature files additively, and leaves the release as a Draft
 for final review and publication.
+
+**Do not backfill or add assets after signing.** Because verification requires
+an exact match between all non-PQC release assets and the signed `SHA384SUMS`,
+`packaging/windows/upload_draft_assets.py` refuses to upload new assets once
+PQC signature files exist. If an asset must ever be added to an already-signed
+release, delete the five PQC files (`SHA256SUMS-all`, `SHA384SUMS`,
+`SHA384SUMS.mldsa87.sig`, `SHA384SUMS.slhdsa256f.sig`,
+`RELEASE_SIGNATURE_MANIFEST.json`), upload the missing asset, and re-run
+`tools/sign_github_release.py sign` (adding `--allow-published` if already
+published).
