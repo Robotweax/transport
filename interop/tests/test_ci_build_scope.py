@@ -26,6 +26,22 @@ def preparation_script() -> str:
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"),
                      "reference preparation runs in POSIX bash")
 class CiBuildScopeTests(unittest.TestCase):
+    def test_peer_auth_hooks_run_only_in_isolated_build(self) -> None:
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        step = workflow.split("      - name: Test opt-in PeerAuth hooks", 1)[1]
+        step = step.split("      - name:", 1)[0]
+        self.assertIn("if: runner.os == 'Linux'", step)
+        self.assertIn("cmake -S . -B build-peerauth-hooks ", step)
+        self.assertIn("-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON", step)
+        self.assertEqual(workflow.count("-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON"), 1)
+        self.assertIn("grep -q public_test_hooks", step)
+        for selector in ("order_free", "peer_auth_public_opt_in_test_hooks"):
+            self.assertIn(f"./build-peerauth-hooks/robotweax_srt_tests --include {selector}", step)
+        self.assertNotIn("cmake --install build-peerauth-hooks", workflow)
+        for build in ("build-experimental", "bcrypt-peerauth"):
+            configure = workflow.split(f"cmake -S . -B {build} ", 1)[1].split("cmake --build", 1)[0]
+            self.assertIn("-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=OFF", configure)
+
     def test_installed_archive_hook_filters(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         for target in ("exp-stage-symbols.txt", "bcrypt-peerauth-stage/lib/*.lib"):
@@ -39,6 +55,7 @@ class CiBuildScopeTests(unittest.TestCase):
                 (b"?backup_recheck_delay@compat@srt@robotweax@@", 1),
                 (b"_ZN9robotweax3srt14peer_auth_test32backup_recheck_probe_armed_countE", 0),
                 (b"\x00?backup_recheck_before_delay_armed@peer_auth_test@srt@robotweax@@", 0),
+                (b"_ZN9robotweax3srt17public_test_hooks29patch_offer_flags_in_datagramE", 0),
                 (b"minimum_refresh_rate_override", 0),
                 (b"set_front_unauthenticated_bytes_sent_for_testing", 0),
                 (b"configure_group_bound_backup_member", 0),
@@ -780,6 +797,7 @@ class CiTestRegistrationTests(unittest.TestCase):
             "tests/test_m4_peerauth_flood_hardening.cpp",
             "tests/test_peerauth_flood_backlog_rejects.cpp",
             "tests/test_peerauth_external_signer_reporting.cpp",
+            "tests/test_peerauth_order_free_and_test_hooks.cpp",
             "tests/test_ag1_live_prepared.cpp",
             "tests/test_ag1_live_member_api.cpp",
         ]

@@ -2757,6 +2757,7 @@ jobs:
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON \
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
+            -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=OFF \
             -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON \
             -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON \
             -DROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES=ON \
@@ -2794,6 +2795,26 @@ jobs:
             -R "^robotweax_srt_peer_auth_keygen_tests$"
           ctest --test-dir build-experimental -C Release \
             --no-tests=error --output-on-failure -L "^ag1$"
+      - name: Test opt-in PeerAuth hooks in an isolated build (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-peerauth-hooks \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DENABLE_AEAD_API_PREVIEW=ON \
+            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
+            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
+            -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON \
+            -DROBOTWEAX_SRT_BUILD_TESTS=ON \
+            -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
+            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
+          cmake --build build-peerauth-hooks --parallel 4 --target robotweax_srt_tests
+          nm build-peerauth-hooks/librobotweax-srt.a > "$RUNNER_TEMP/peerauth-hooks-symbols.txt"
+          grep -q public_test_hooks "$RUNNER_TEMP/peerauth-hooks-symbols.txt"
+          ./build-peerauth-hooks/robotweax_srt_tests --include order_free
+          ./build-peerauth-hooks/robotweax_srt_tests --include peer_auth_public_opt_in_test_hooks
       - name: Run targeted Hybrid control gates and soak (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -2824,7 +2845,7 @@ jobs:
           nm "$RUNNER_TEMP/exp-stage/lib/librobotweax-srt.a" > "$RUNNER_TEMP/exp-stage-symbols.txt"
           set +e
           # backup_recheck_delay ships in production. Test hooks use peer_auth_test.
-          grep -Eq "minimum_refresh_rate_override|peer_auth_test|set_front_unauthenticated_bytes_sent_for_testing|configure_group_bound_backup_member" "$RUNNER_TEMP/exp-stage-symbols.txt"
+          grep -Eq "minimum_refresh_rate_override|peer_auth_test|public_test_hooks|set_front_unauthenticated_bytes_sent_for_testing|configure_group_bound_backup_member" "$RUNNER_TEMP/exp-stage-symbols.txt"
           rc=$?
           set -e
           if [ "$rc" -ne 1 ]; then
@@ -3191,6 +3212,7 @@ jobs:
             -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DENABLE_AEAD_API_PREVIEW=ON \
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
+            -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=OFF \
             -DROBOTWEAX_SRT_BUILD_TESTS=ON \
             -DROBOTWEAX_SRT_BUILD_TOOLS=ON \
             -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
@@ -3199,7 +3221,7 @@ jobs:
           cmake --install bcrypt-peerauth --config Release --prefix bcrypt-peerauth-stage
           set +e
           # backup_recheck_delay ships in production. Test hooks use peer_auth_test.
-          grep -a -Eq "minimum_refresh_rate_override|peer_auth_test|set_front_unauthenticated_bytes_sent_for_testing|configure_group_bound_backup_member" bcrypt-peerauth-stage/lib/*.lib
+          grep -a -Eq "minimum_refresh_rate_override|peer_auth_test|public_test_hooks|set_front_unauthenticated_bytes_sent_for_testing|configure_group_bound_backup_member" bcrypt-peerauth-stage/lib/*.lib
           rc=$?
           set -e
           if [ "$rc" -ne 1 ]; then

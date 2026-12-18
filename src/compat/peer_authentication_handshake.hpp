@@ -239,6 +239,9 @@ private:
     bool changed_m1_refused_ = false;
     bool bad_secret_ = false;
     bool proof_timed_out_ = false;
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    std::optional<std::uint8_t> test_m1_flags_override_;
+#endif
 };
 } // namespace robotweax::srt::compat
 #endif

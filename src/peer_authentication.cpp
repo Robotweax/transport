@@ -676,6 +676,9 @@ Exchange::~Exchange()
 void Exchange::abort() noexcept
 {
     identity_.reset();
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    test_proof_identity_.reset();
+#endif
     external_identity_ = false;
     external_public_key_ = {};
     pending_sign_message_ = {};
@@ -747,6 +750,19 @@ Error Exchange::configure(std::span<const std::byte, 32> identity,
     state_ = State::configured;
     return Error::none;
 }
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+Error Exchange::set_test_proof_identity(
+    std::span<const std::byte, 32> key) noexcept
+{
+    if (!caller_ || state_ != State::configured)
+        return Error::invalid_state;
+    auto error = provider_.import_p256_key(key, test_proof_identity_);
+    if (error != Error::none || !test_proof_identity_)
+        return fail(
+            error == Error::none ? Error::cryptographic_failure : error);
+    return Error::none;
+}
+#endif
 Error Exchange::configure_external(
     std::span<const std::byte, 64> own_public_key,
     std::span<const std::byte, 32> own_key_identifier,
@@ -1244,8 +1260,14 @@ Error Exchange::seal_confirmation(
     if (state_ == State::ready)
         return same(input, flights_[2].view()) ? Error::none
                                                : Error::invalid_state;
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    if (state_ != State::confirmation_prepared
+        || (!identity_ && !test_proof_identity_))
+        return Error::invalid_state;
+#else
     if (state_ != State::confirmation_prepared || !identity_)
         return Error::invalid_state;
+#endif
     Record record;
     std::size_t offset = 0;
     auto error = inspect_flight(input, Message::confirmation, record, offset);
@@ -1259,11 +1281,22 @@ Error Exchange::seal_confirmation(
         error = schedule_.derive_authenticated_keys(passphrase, offer_.nonce,
             response_.nonce, hash, response_.key_length, expected_flags_);
     std::array<std::byte, 160> message {};
-    if (error == Error::none)
+    if (error == Error::none) {
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+        auto& signer = test_proof_identity_ ? test_proof_identity_ : identity_;
+        error = signer->sign_sha256(
+            signed_message(true, ag1_.has_value(), hash, message),
+            confirmation_.signature);
+#else
         error = identity_->sign_sha256(
             signed_message(true, ag1_.has_value(), hash, message),
             confirmation_.signature);
+#endif
+    }
     identity_.reset();
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    test_proof_identity_.reset();
+#endif
     if (error == Error::none)
         canonicalize_signature(confirmation_.signature);
     if (error == Error::none)
@@ -1514,6 +1547,10 @@ PeerAuthenticationCredentials& PeerAuthenticationCredentials::operator=(
         trusted_identifiers_ = other.trusted_identifiers_;
         trusted_size_ = other.trusted_size_;
         has_identity_ = other.has_identity_;
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+        test_proof_identity_ = other.test_proof_identity_;
+        has_test_proof_identity_ = other.has_test_proof_identity_;
+#endif
     }
     return *this;
 }
@@ -1530,6 +1567,10 @@ void PeerAuthenticationCredentials::forget_identity(
 {
     default_crypto_provider().secure_erase(identity_);
     has_identity_ = false;
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    default_crypto_provider().secure_erase(test_proof_identity_);
+    has_test_proof_identity_ = false;
+#endif
     if (displaced != nullptr) {
         *displaced = std::move(external_signer_);
     } else {
@@ -1612,6 +1653,38 @@ Error PeerAuthenticationCredentials::set_trusted(
     std::fill(trusted_.begin() + trusted_size_, trusted_.end(), std::byte {});
     return Error::none;
 }
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+namespace public_test_hooks {
+Error import_test_proof_identity(std::span<const std::byte> key,
+    std::array<std::byte, 32>& target, bool& present) noexcept
+{
+    if (key.empty()) {
+        default_crypto_provider().secure_erase(target);
+        present = false;
+        return Error::none;
+    }
+    if (key.size() != target.size())
+        return Error::invalid_state;
+    std::unique_ptr<P256Key> validated;
+    const auto error = default_crypto_provider().import_p256_key(
+        std::span<const std::byte, 32>(key.data(), 32), validated);
+    if (error != Error::none)
+        return error;
+    if (!validated)
+        return Error::cryptographic_failure;
+    default_crypto_provider().secure_erase(target);
+    std::copy(key.begin(), key.end(), target.begin());
+    present = true;
+    return Error::none;
+}
+} // namespace public_test_hooks
+Error PeerAuthenticationCredentials::set_test_proof_identity(
+    std::span<const std::byte> key) noexcept
+{
+    return public_test_hooks::import_test_proof_identity(
+        key, test_proof_identity_, has_test_proof_identity_);
+}
+#endif
 Error PeerAuthenticationCredentials::configure(
     peer_authentication::Exchange& exchange,
     std::uint8_t expected_flags) const noexcept
@@ -1619,11 +1692,20 @@ Error PeerAuthenticationCredentials::configure(
     if (!complete())
         return Error::invalid_state;
     const auto ids = std::span {trusted_identifiers_}.first(trusted_size_ / 64);
+    Error error = Error::none;
     if (external_signer_ != nullptr) {
-        return exchange.configure_external(external_signer_->public_key(),
+        error = exchange.configure_external(external_signer_->public_key(),
             external_signer_->key_identifier(), trusted(), ids, expected_flags);
+    } else {
+        error = exchange.configure(identity_, trusted(), ids, expected_flags);
     }
-    return exchange.configure(identity_, trusted(), ids, expected_flags);
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    if (error == Error::none && has_test_proof_identity_
+        && exchange.is_caller()) {
+        error = exchange.set_test_proof_identity(test_proof_identity_);
+    }
+#endif
+    return error;
 }
 Error SocketOptions::validate_peer_authentication_setup(
     bool listener_provisional_child, bool ag1, bool group_bound) const noexcept
@@ -1632,7 +1714,10 @@ Error SocketOptions::validate_peer_authentication_setup(
         return Error::none;
     if (!peer_authentication_configured() || !enforced_encryption_
         || crypto_mode_ != CryptoMode::aes_gcm || rendezvous_
-        || experimental_acp1_ || maximum_segment_size_ < 512)
+        || experimental_acp1_ || packet_filter_configuration_.experimental()
+        || maximum_segment_size_ < 512
+        || (packet_filter_configuration_.enabled
+            && maximum_payload_size_limit() == 0U))
         return Error::invalid_state;
     if (ag1 && group_bound)
         return Error::invalid_state;

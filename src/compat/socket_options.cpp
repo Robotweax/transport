@@ -144,6 +144,10 @@ template <typename Value>
         || option == SRTO_ROBOTWEAX_PEERAUTH_MODE
         || option == SRTO_ROBOTWEAX_PEERAUTH_COMPAT_NO_ACP1
         || option == SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+        || option == SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS
+        || option == SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY
+#endif
 #endif
         || option == SRTO_ROBOTWEAX_ACP1_REQUIRED
         || option == SRTO_ROBOTWEAX_MCAST_GROUP
@@ -795,6 +799,8 @@ int get_socket_option(
 #endif
     case SRTO_ROBOTWEAX_PEERAUTH_KEY:
     case SRTO_ROBOTWEAX_PEERAUTH_SIGNER:
+    case SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS:
+    case SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY:
         return unsupported_option();
     case SRTO_ROBOTWEAX_ACP1_REQUIRED:
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
@@ -1192,8 +1198,13 @@ static int set_socket_option_value(
         if (!read_value(value, value_size, parsed)) {
             return invalid_parameter();
         }
-        return set_native(
-            socket.native_options, SocketOption::crypto_mode, parsed);
+        if (set_native(socket.native_options, SocketOption::crypto_mode, parsed)
+            == SRT_ERROR) {
+            return SRT_ERROR;
+        }
+        options.maximum_payload_size = static_cast<std::int32_t>(
+            socket.native_options.maximum_payload_size());
+        return 0;
     }
 #endif
     case SRTO_LATENCY:
@@ -1714,6 +1725,9 @@ static int set_socket_option_value(
             || !read_boolean(value, value_size, parsed)
             || (parsed
                 && (options.rendezvous
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+                    || socket.native_options.peer_authentication_required()
+#endif
                     || socket.native_options.experimental_acp1())))
             return invalid_parameter();
         options.multicast_coordinated = parsed;
@@ -1741,6 +1755,9 @@ static int set_socket_option_value(
         IpEndpoint endpoint;
         if (socket.listen_callback_active || socket.group_id != SRT_INVALID_SOCK
             || options.rendezvous || socket.native_options.experimental_acp1()
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+            || socket.native_options.peer_authentication_required()
+#endif
             || decode_ip_endpoint(static_cast<const sockaddr*>(value),
                    value_size, endpoint, true)
                 == SRT_ERROR
@@ -1997,6 +2014,47 @@ static int set_socket_option_value(
                                                  : invalid_parameter();
         const auto error = socket.native_options.set_peer_authentication_signer(
             std::move(signer), displaced_signer);
+        return error == Error::none       ? 0
+            : error == Error::unsupported ? unsupported_option()
+                                          : invalid_parameter();
+#else
+        return unsupported_option();
+#endif
+    }
+    case SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS: {
+#if defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)                               \
+    && defined(ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS)
+        if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
+            return unsupported_option();
+        std::int32_t parsed = 0;
+        if (!read_value(value, value_size, parsed) || parsed < -1
+            || parsed > 255)
+            return invalid_parameter();
+        if (parsed < 0) {
+            socket.native_options.set_peer_auth_test_m1_flags_override(
+                std::nullopt);
+        } else {
+            socket.native_options.set_peer_auth_test_m1_flags_override(
+                static_cast<std::uint8_t>(parsed));
+        }
+        return 0;
+#else
+        return unsupported_option();
+#endif
+    }
+    case SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY: {
+#if defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)                               \
+    && defined(ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS)
+        if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
+            return unsupported_option();
+        if (value == nullptr && value_size != 0)
+            return invalid_parameter();
+        const auto bytes = value_size == 0
+            ? std::span<const std::byte> {}
+            : std::span {static_cast<const std::byte*>(value),
+                  static_cast<std::size_t>(value_size)};
+        const auto error =
+            socket.native_options.set_peer_auth_test_proof_key(bytes);
         return error == Error::none       ? 0
             : error == Error::unsupported ? unsupported_option()
                                           : invalid_parameter();

@@ -298,6 +298,8 @@ int main(void)
         signer.struct_size = (uint32_t)sizeof(signer);
         if (signer.abi_version != 1u
             || SRTO_ROBOTWEAX_PEERAUTH_SIGNER != 0x0100002e
+            || SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS != 0x0100002f
+            || SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY != 0x01000030
             || ROBOTWEAX_SRT_ESIGNER != 1064)
             return 19;
     }

@@ -1026,10 +1026,21 @@ int srt_setrejectreason(SRTSOCKET socket, int value)
         robotweax::srt::compat::set_last_error(SRT_EINVSOCK);
         return SRT_ERROR;
     }
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    const bool valid_reason = value >= SRT_REJC_PREDEFINED
+        || (value >= 0 && value < SRT_REJ_E_SIZE)
+        || value == ROBOTWEAX_SRT_REJ_SIGNER_FAILED
+        || value == ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT;
+    if (!valid_reason) {
+        robotweax::srt::compat::set_last_error(SRT_EINVPARAM);
+        return SRT_ERROR;
+    }
+#else
     if (value < SRT_REJC_PREDEFINED) {
         robotweax::srt::compat::set_last_error(SRT_EINVPARAM);
         return SRT_ERROR;
     }
+#endif
     std::lock_guard lock(record->mutex);
     record->rejection_reason = value;
     return 0;

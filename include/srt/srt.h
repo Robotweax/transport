@@ -286,7 +286,12 @@ typedef enum SRT_SOCKOPT {
      * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH; every option returns
      * SRT_EINVOP otherwise. PRE options. POLICY is OFF or REQUIRED, KEY is a
      * write-only 32-byte P-256 scalar, TRUSTED is one to sixteen 64-byte
-     * public keys. See docs/peer-authentication.md. */
+     * public keys. POLICY is order-free with SRTO_ENFORCEDENCRYPTION,
+     * SRTO_CRYPTOMODE, SRTO_PBKEYLEN, SRTO_PASSPHRASE,
+     * SRTO_ROBOTWEAX_SESSIONAUTH, SRTO_ROBOTWEAX_PEERAUTH_MODE, and
+     * credentials; prerequisites are validated atomically at srt_connect(),
+     * srt_listen(), or end of srt_listen_callback(). See
+     * docs/peer-authentication.md. */
     SRTO_ROBOTWEAX_PEERAUTH_POLICY = 0x0100001d,
     SRTO_ROBOTWEAX_PEERAUTH_KEY = 0x0100001e,
     SRTO_ROBOTWEAX_PEERAUTH_TRUSTED = 0x0100001f,
@@ -379,6 +384,19 @@ typedef enum SRT_SOCKOPT {
      * only when built with ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH; returns
      * SRT_EINVOP otherwise. */
     SRTO_ROBOTWEAX_PEERAUTH_SIGNER = 0x0100002e,
+    /** Test-only PRE write-only int32_t (-1 clears, 0..255 overrides the wire
+     * M1 0x7f16 Flags byte emitted by a peer-auth caller, including values
+     * outside {0x00, 0x01, 0x03}). Compiled ONLY when built with
+     * -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON; returns SRT_EINVOP in all default
+     * and release builds. */
+    SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS = 0x0100002f,
+    /** Test-only PRE write-only 32-byte P-256 private scalar (or 0 bytes to
+     * clear) that overrides the signing key used for caller M3 while keeping
+     * the M1 offered identity (key A) unchanged, so tests can offer key A and
+     * prove with key B. Compiled ONLY when built with
+     * -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON; returns SRT_EINVOP in all default
+     * and release builds. */
+    SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY = 0x01000030,
 #ifdef ENABLE_AEAD_API_PREVIEW
     SRTO_CRYPTOMODE = 62,
 #endif
@@ -1762,7 +1780,9 @@ SRT_API int srt_getrejectreason(SRTSOCKET socket);
 /**
  * @brief Sets an application-defined rejection reason on a provisional socket.
  * @param value At least `SRT_REJC_PREDEFINED`; application-defined reasons
- * normally use the `SRT_REJC_USERDEFINED` range.
+ * normally use the `SRT_REJC_USERDEFINED` range. In test-only builds compiled
+ * with `-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON`, defined library reject codes
+ * below `SRT_REJC_PREDEFINED` are also accepted for fault-injection tests.
  */
 SRT_API int srt_setrejectreason(SRTSOCKET socket, int value);
 
