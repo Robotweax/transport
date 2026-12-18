@@ -359,19 +359,52 @@ class PqcGitHubReleaseWorkflowTests(unittest.TestCase):
                     self.assertTrue(path.is_file())
                     self.assertFalse((remote_store / path.name).exists())
 
-                # Sign offline and upload additive PQC assets.
-                uploaded = rel_signer.cmd_sign_release(
-                    repo_root=ROOT,
-                    repo="Robotweax/transport",
-                    tag="v0.5.2",
-                    keys_dir=offline_keys,
-                    pub_keys_dir=pub_keys,
-                    openssl_bin=self.openssl,
-                    gh_bin="gh",
-                    upload=True,
-                    expected_commit=commit_sha,
-                    expected_object=tag_obj_sha,
-                )
+                def sign_and_upload():
+                    return rel_signer.cmd_sign_release(
+                        repo_root=ROOT,
+                        repo="Robotweax/transport",
+                        tag="v0.5.2",
+                        keys_dir=offline_keys,
+                        pub_keys_dir=pub_keys,
+                        openssl_bin=self.openssl,
+                        gh_bin="gh",
+                        upload=True,
+                        expected_commit=commit_sha,
+                        expected_object=tag_obj_sha,
+                    )
+
+                # Simulate changes between the initial download and GitHub's
+                # post-upload listing. Restore the draft after each attempt.
+                for fault, error in (
+                    ("late package", "do not match GitHub metadata"),
+                    ("changed package", "GitHub digest mismatch for librobotweax"),
+                    ("missing digest", "missing GitHub digest metadata for SHA384SUMS"),
+                    ("wrong size", "size mismatch for SHA384SUMS"),
+                ):
+                    def changed_listing(*args):
+                        release, assets = fake_fetch(*args)
+                        sums = next((a for a in assets if a["name"] == "SHA384SUMS"), None)
+                        if sums is not None:
+                            if fault == "late package":
+                                assets.append(dict(sums, name="late-package.deb"))
+                            elif fault == "changed package":
+                                package = next(a for a in assets if a["name"].endswith(".deb"))
+                                package["digest"] = "sha256:" + "0" * 64
+                            elif fault == "missing digest":
+                                del sums["digest"]
+                            else:
+                                sums["size"] += 1
+                        return release, assets
+
+                    with self.subTest(fault=fault), patch.object(
+                        rel_signer, "fetch_release_and_assets", side_effect=changed_listing
+                    ):
+                        with self.assertRaisesRegex(RuntimeError, error):
+                            sign_and_upload()
+                    for path in local:
+                        (remote_store / path.name).unlink(missing_ok=True)
+
+                uploaded = sign_and_upload()
                 self.assertEqual(
                     [p.name for p in uploaded],
                     [

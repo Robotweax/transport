@@ -1656,9 +1656,6 @@ TEST(peer_auth_public_accepted_socket_reporting_lifetime_and_mirror_group)
 
 TEST(peer_auth_public_external_signer_pool_listener_cap_and_caller_reserve)
 {
-    SrtGuard guard;
-    const auto kp = make_keypair(91);
-
     struct GateContext {
         std::mutex mutex;
         std::condition_variable cv;
@@ -1667,6 +1664,10 @@ TEST(peer_auth_public_external_signer_pool_listener_cap_and_caller_reserve)
         std::atomic<int> completed {0};
     };
     GateContext gate;
+    // Unwind in order even on a failed assertion: open the gate, join the
+    // signer workers in srt_cleanup(), then destroy their callback context.
+    SrtGuard guard;
+    const auto kp = make_keypair(91);
 
     auto sign_fn = [](void* user_data, const uint8_t*, size_t, uint8_t* sig_out,
                        size_t sig_cap, uint32_t) -> int {
@@ -1810,14 +1811,14 @@ TEST(peer_auth_public_external_signer_pool_listener_cap_and_caller_reserve)
 
 TEST(peer_auth_public_external_signer_broken_socket_and_unlocked_release)
 {
-    SrtGuard guard;
     const auto caller_kp = make_keypair(92);
     const auto listener_kp = make_keypair(93);
 
     struct ReentrantReleaseCtx {
         SoftwareExternalSigner signer;
-        std::atomic<SRTSOCKET> sock {SRT_INVALID_SOCK};
-        std::atomic<int> release_observed_state {-1};
+        SRTSOCKET handle = SRT_INVALID_SOCK;
+        std::shared_ptr<SocketRecord> record;
+        std::atomic<int> unlocked_releases {0};
 
         explicit ReentrantReleaseCtx(const KeyPair& kp)
             : signer(kp)
@@ -1830,13 +1831,29 @@ TEST(peer_auth_public_external_signer_broken_socket_and_unlocked_release)
             if (self == nullptr) {
                 return;
             }
-            const SRTSOCKET s = self->sock.load(std::memory_order_acquire);
-            if (s != SRT_INVALID_SOCK) {
-                // Re-enters SocketRegistry / SocketRecord::mutex; would
-                // deadlock immediately if invoked while holding record->mutex.
-                self->release_observed_state.store(
-                    static_cast<int>(srt_getsockstate(s)),
-                    std::memory_order_release);
+            // The registry can already have retired the handle. Probe the
+            // original mutex from another thread, since a regression could
+            // leave the callback thread itself holding this nonrecursive lock.
+            bool unlocked = false;
+            try {
+                std::jthread probe([self, &unlocked] {
+                    const auto deadline = Clock::now() + milliseconds {250};
+                    do {
+                        std::unique_lock lock(
+                            self->record->mutex, std::try_to_lock);
+                        if (lock.owns_lock()) {
+                            unlocked = true;
+                            return;
+                        }
+                        std::this_thread::yield();
+                    } while (Clock::now() < deadline);
+                });
+            } catch (...) {
+                // A failed probe leaves the count short. Never throw through C.
+            }
+            if (unlocked) {
+                (void)srt_getsockstate(self->handle);
+                ++self->unlocked_releases;
             }
             SoftwareExternalSigner::release_cb(&self->signer);
         }
@@ -1852,12 +1869,15 @@ TEST(peer_auth_public_external_signer_broken_socket_and_unlocked_release)
 
     ReentrantReleaseCtx ctx(caller_kp);
     SoftwareExternalSigner second_signer(caller_kp);
+    SrtGuard guard;
     {
         SocketCloser listener {srt_create_socket()};
         SocketCloser caller {srt_create_socket()};
         REQUIRE(listener.handle != SRT_INVALID_SOCK);
         REQUIRE(caller.handle != SRT_INVALID_SOCK);
-        ctx.sock.store(caller.handle, std::memory_order_release);
+        ctx.handle = caller.handle;
+        ctx.record = SocketRegistry::instance().find(caller.handle);
+        REQUIRE(ctx.record != nullptr);
 
         configure_with_scalar(listener.handle, listener_kp, caller_kp, true);
         configure_common_peerauth(caller.handle, listener_kp, true);
@@ -1868,6 +1888,18 @@ TEST(peer_auth_public_external_signer_broken_socket_and_unlocked_release)
         reg.sign = &ReentrantReleaseCtx::sign_cb;
         reg.release = &ReentrantReleaseCtx::release_cb;
         reg.user_data = &ctx;
+
+        // Model a previously retained registration. Successful connection
+        // must release it outside the lock when consuming the next signer.
+        REQUIRE_EQ(
+            srt_setsockflag(caller.handle, SRTO_ROBOTWEAX_PEERAUTH_SIGNER, &reg,
+                static_cast<int>(sizeof(reg))),
+            0);
+        {
+            std::lock_guard lock(ctx.record->mutex);
+            REQUIRE(
+                ctx.record->consume_peer_authentication_identity() == nullptr);
+        }
         REQUIRE_EQ(
             srt_setsockflag(caller.handle, SRTO_ROBOTWEAX_PEERAUTH_SIGNER, &reg,
                 static_cast<int>(sizeof(reg))),
@@ -1887,8 +1919,8 @@ TEST(peer_auth_public_external_signer_broken_socket_and_unlocked_release)
         REQUIRE_EQ(srt_listen(listener.handle, 2), 0);
 
         SocketCloser accepted;
-        std::thread accept_th([&] {
-            accepted.reset(srt_accept(listener.handle, nullptr, nullptr));
+        std::jthread accept_th([&accepted, handle = listener.handle] {
+            accepted.reset(srt_accept_bond(&handle, 1, 5'000));
         });
         const int connect_rc = srt_connect(caller.handle,
             reinterpret_cast<const sockaddr*>(&listen_addr),
@@ -1899,6 +1931,8 @@ TEST(peer_auth_public_external_signer_broken_socket_and_unlocked_release)
         accept_th.join();
         REQUIRE_EQ(connect_rc, 0);
         REQUIRE(accepted.handle != SRT_INVALID_SOCK);
+        REQUIRE(ctx.signer.wait_released(1, seconds {2}));
+        REQUIRE_EQ(ctx.unlocked_releases.load(), 1);
 
         // Close peer so caller transitions to SRTS_BROKEN.
         accepted.reset();
@@ -1925,8 +1959,8 @@ TEST(peer_auth_public_external_signer_broken_socket_and_unlocked_release)
         REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
         REQUIRE_EQ(second_signer.release_count.load(), 0);
     }
-    REQUIRE(ctx.signer.wait_released(1, seconds {2}));
-    REQUIRE(ctx.release_observed_state.load(std::memory_order_acquire) >= 0);
+    REQUIRE(ctx.signer.wait_released(2, seconds {2}));
+    REQUIRE_EQ(ctx.unlocked_releases.load(), 2);
     REQUIRE_EQ(second_signer.release_count.load(), 0);
 }
 

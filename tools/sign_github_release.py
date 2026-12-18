@@ -565,21 +565,9 @@ def cmd_sign_release(
                 allow_published=allow_published,
             )
             _, updated_assets = fetch_release_and_assets(gh_bin, repo, tag)
-            updated_by_name = {str(a["name"]): a for a in updated_assets}
-            for path in output_paths:
-                asset = updated_by_name.get(path.name)
-                expected_digest = "sha256:" + _sha256_file(path)
-                if (
-                    asset is None
-                    or asset.get("state") != "uploaded"
-                    or (
-                        isinstance(asset.get("digest"), str)
-                        and asset["digest"].lower() != expected_digest
-                    )
-                ):
-                    raise RuntimeError(
-                        f"uploaded PQC asset verification failed for {path.name}"
-                    )
+            # A package may have changed while signing. Check the entire
+            # signed inventory, including the freshly uploaded metadata.
+            verify_github_asset_digests(work_dir, updated_assets)
         return output_paths
     finally:
         if temp_ctx is not None:
