@@ -193,6 +193,9 @@ ReliabilitySession::ReliabilitySession(Configuration configuration)
           configuration.maximum_payload_size)
     , initial_send_sequence_(configuration.local_initial_sequence)
     , peer_initial_sequence_(configuration.peer_initial_sequence)
+    , initial_receive_ack_sequence_(
+          configuration.member_receive_initial_sequence.value_or(
+              configuration.peer_initial_sequence))
     , receive_floor_sequence_(configuration.peer_initial_sequence)
     , peer_acknowledged_sequence_(configuration.local_initial_sequence)
     , receive_buffer_(configuration.peer_initial_sequence,
@@ -1784,6 +1787,7 @@ void ReliabilitySession::record_full_acknowledgement_window(
 {
     last_advertised_receive_window_packets_ = advertised_window;
     last_advertised_window_explicit_ = explicit_window;
+    has_sent_full_acknowledgement_ = true;
     last_full_acknowledgement_number_ = acknowledgement_number;
     last_full_acknowledgement_microseconds_ = now_microseconds;
     if (advertised_window == 0U) {
@@ -1797,20 +1801,27 @@ void ReliabilitySession::record_full_acknowledgement_window(
 
 bool ReliabilitySession::peer_window_may_be_spent() const noexcept
 {
-    if (!confirmed_full_acknowledgement_.has_value()
-        || last_advertised_window_explicit_
-        || confirmed_full_acknowledgement_->acknowledgement_number
-            == last_full_acknowledgement_number_
+    if (last_advertised_window_explicit_ || !has_sent_full_acknowledgement_
         || current_advertised_receive_window() == 0U) {
         return false;
     }
-    const auto progress =
-        limit_member_ack(receive_buffer_.next_ack_sequence())
-            .distance_from(
-                confirmed_full_acknowledgement_->acknowledged_sequence);
+    if (confirmed_full_acknowledgement_.has_value()) {
+        if (confirmed_full_acknowledgement_->acknowledgement_number
+            == last_full_acknowledgement_number_) {
+            return false;
+        }
+        const auto progress =
+            limit_member_ack(receive_buffer_.next_ack_sequence())
+                .distance_from(
+                    confirmed_full_acknowledgement_->acknowledged_sequence);
+        return progress >= 0
+            && static_cast<std::uint32_t>(progress)
+            >= confirmed_full_acknowledgement_->advertised_window;
+    }
+    const auto progress = limit_member_ack(receive_buffer_.next_ack_sequence())
+                              .distance_from(initial_receive_ack_sequence_);
     return progress >= 0
-        && static_cast<std::uint32_t>(progress)
-        >= confirmed_full_acknowledgement_->advertised_window;
+        && static_cast<std::size_t>(progress) >= receive_buffer_.capacity();
 }
 
 std::uint64_t ReliabilitySession::spent_window_retry_deadline() const noexcept

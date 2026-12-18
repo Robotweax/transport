@@ -26,26 +26,25 @@ FileRateController::FileRateController(
 {
 }
 
-FileRateController::FileRateController(
-    SequenceNumber initial_acknowledgement,
+FileRateController::FileRateController(SequenceNumber initial_acknowledgement,
     Configuration configuration) noexcept
     : configuration_({
-          .maximum_congestion_window_packets =
-              std::max<std::size_t>(
-                  configuration.maximum_congestion_window_packets, 16U),
+          .maximum_congestion_window_packets = std::max<std::size_t>(
+              configuration.maximum_congestion_window_packets, 1U),
           .packet_size_bytes =
               std::max<std::size_t>(configuration.packet_size_bytes, 1U),
           .maximum_bandwidth_bytes_per_second =
               configuration.maximum_bandwidth_bytes_per_second,
-          .rate_control_interval_microseconds =
-              std::max<std::uint64_t>(
-                  configuration.rate_control_interval_microseconds, 1U),
+          .rate_control_interval_microseconds = std::max<std::uint64_t>(
+              configuration.rate_control_interval_microseconds, 1U),
           .start_microseconds = configuration.start_microseconds,
       })
+    , congestion_window_packets_(static_cast<double>(std::min<std::size_t>(
+          configuration_.maximum_congestion_window_packets, 16U)))
     , last_acknowledgement_(initial_acknowledgement)
     , observed_acknowledgement_(initial_acknowledgement)
-    , last_decrease_sequence_(initial_acknowledgement.advanced(
-          SequenceNumber::mask))
+    , last_decrease_sequence_(
+          initial_acknowledgement.advanced(SequenceNumber::mask))
     , last_rate_control_microseconds_(configuration_.start_microseconds)
     , random_state_(0x6d2b'79f5U ^ initial_acknowledgement.value())
 {
@@ -148,6 +147,8 @@ void FileRateController::on_ack(
         return;
     }
     last_rate_control_microseconds_ = now_microseconds;
+    const auto ceiling =
+        static_cast<double>(configuration_.maximum_congestion_window_packets);
 
     if (slow_start_) {
         const std::int32_t acknowledged =
@@ -157,9 +158,8 @@ void FileRateController::on_ack(
                 static_cast<double>(acknowledged);
             last_acknowledgement_ = next_sequence;
         }
-        if (congestion_window_packets_
-            > static_cast<double>(
-                configuration_.maximum_congestion_window_packets)) {
+        if (congestion_window_packets_ > ceiling) {
+            congestion_window_packets_ = ceiling;
             leave_slow_start(receive_rate_packets_per_second,
                 round_trip_time_microseconds);
         }
@@ -171,10 +171,9 @@ void FileRateController::on_ack(
                         configuration_.rate_control_interval_microseconds))
                 / 1'000'000.0
             + 16.0;
-        congestion_window_packets_ = std::clamp(
-            congestion_window_packets_, 16.0,
-            static_cast<double>(
-                configuration_.maximum_congestion_window_packets));
+        // The additive 16-packet allowance cannot exceed a smaller peer window.
+        congestion_window_packets_ =
+            std::min(congestion_window_packets_, ceiling);
 
         if (loss_since_rate_increase_) {
             loss_since_rate_increase_ = false;

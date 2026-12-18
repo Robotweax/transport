@@ -90,9 +90,11 @@ read caused by packet framing.
 
 ## FileCC congestion control
 
-FileCC maintains a congestion window and a packet sending period. Its initial
-state is a 16-packet window, a 1 microsecond sending period, and a 10
-millisecond rate-control interval.
+FileCC limits its congestion window to the smaller of local `SRTO_FC` and
+the peer's handshake flow window. It starts with 16 packets or that limit,
+whichever is smaller. The same limit applies throughout slow start and
+congestion avoidance. The initial sending period is 1 microsecond and the
+rate-control interval is 10 milliseconds.
 
 The controller then uses acknowledgement and loss feedback to adapt:
 

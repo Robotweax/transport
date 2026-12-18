@@ -915,6 +915,17 @@ ReceivedMessageResult ReceiveBuffer::pop_stream(
     };
 }
 
+std::size_t ReceiveBuffer::contiguous_available() const noexcept
+{
+    const std::int32_t span =
+        next_ack_sequence_.distance_from(first_stored_sequence_);
+    if (span <= 0) {
+        return capacity();
+    }
+    const auto used = static_cast<std::size_t>(span);
+    return used >= capacity() ? 0U : capacity() - used;
+}
+
 std::size_t ReceiveBuffer::window_available() const noexcept
 {
     for (std::size_t offset = capacity(); offset > 0U; --offset) {

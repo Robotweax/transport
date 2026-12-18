@@ -20,7 +20,7 @@ TEST(filecc_starts_with_specified_window_and_rate_control_period)
     REQUIRE_EQ(controller.congestion_window_packets(), 16U);
     controller.on_ack(SequenceNumber{110}, 10'000, 1'000, 2'000, 50'000);
     REQUIRE(!controller.slow_start());
-    REQUIRE_EQ(controller.congestion_window_packets(), 26U);
+    REQUIRE_EQ(controller.congestion_window_packets(), 20U);
     REQUIRE_EQ(controller.packet_sending_period_microseconds(), 1'000.0);
     REQUIRE_EQ(controller.pacing_rate_bytes_per_second(), 1'500'000U);
 }

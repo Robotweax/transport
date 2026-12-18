@@ -2261,7 +2261,8 @@ ConnectionRuntime::ConnectionRuntime(Configuration configuration)
         session_.configure_file(configuration.options.message_api(),
             {
                 .maximum_congestion_window_packets =
-                    configuration.flow_window_packets,
+                    std::min<std::size_t>(configuration.flow_window_packets,
+                        peer_flow_window_ceiling_),
                 .packet_size_bytes =
                     configuration.options.maximum_segment_size(),
                 .maximum_bandwidth_bytes_per_second =
@@ -3802,6 +3803,10 @@ std::optional<std::chrono::microseconds> ConnectionRuntime::quiet_receive_wait(
     if (const auto deadline = session_.next_tail_probe_due()) {
         bound(*deadline);
     }
+    if (const auto deadline =
+            session_.next_total_abandonment_probe_deadline()) {
+        bound(*deadline);
+    }
     if (due) {
         return std::nullopt;
     }
@@ -3843,6 +3848,11 @@ RuntimePollResult ConnectionRuntime::group_budget_poll_result(
             delay = std::min(delay, std::chrono::microseconds {1'000});
     }
     if (const auto deadline = session_.next_tail_probe_due())
+        bound(*deadline);
+    // A due probe cannot bypass the pending group datagram. Wake for
+    // a future cooldown, then let the group budget govern further waits.
+    if (const auto deadline = session_.next_total_abandonment_probe_deadline();
+        deadline && *deadline > now)
         bound(*deadline);
     return {.immediate_work = delay.count() == 0, .next_work_delay = delay};
 }
@@ -5412,8 +5422,20 @@ bool ConnectionRuntime::service_key_rotation(
         cached_key_peak_rate_ = key_peak_sequence_rate_;
         key_floor_cache_valid_ = true;
     }
-    const std::uint64_t retry_interval_microseconds =
-        cached_key_retry_interval_;
+    std::uint64_t retry_interval_microseconds = cached_key_retry_interval_;
+    if (!rtt_has_sample && crypto_->directional_key_pending()) {
+        const auto& live = session_.live_options();
+        if (live.send_tsbpd && live.peer_receive_delay_milliseconds != 0U) {
+            const std::uint64_t peer_receive_delay_us =
+                static_cast<std::uint64_t>(live.peer_receive_delay_milliseconds)
+                * 1'000ULL;
+            const std::uint64_t initial_retry = std::min<std::uint64_t>(
+                100'000U,
+                std::max<std::uint64_t>(20'000U, peer_receive_delay_us / 4U));
+            retry_interval_microseconds =
+                std::min(retry_interval_microseconds, initial_retry);
+        }
+    }
     if (crypto_->prepare_rotation() != Error::none) {
         if (group_bound_peer_auth_) {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
@@ -7810,14 +7832,25 @@ RuntimePollResult ConnectionRuntime::poll_locked() noexcept
             || session_.next_receive_delivery_time().has_value()
             || (crypto_ != nullptr && !crypto_->pending_key_material().empty()
                 && !key_exchange_deferred_locked())) {
-            // A due tail loss probe bounds the wait like a retirement does.
-            if (const auto probe_due = session_.next_tail_probe_due()) {
+            // A due tail loss probe or total-abandonment probe bounds the wait
+            // like a retirement does.
+            const auto bound_probe = [&](std::uint64_t due_us) noexcept {
                 const std::chrono::microseconds probe_delay {
-                    *probe_due > current ? *probe_due - current : 0U};
+                    due_us > current ? due_us - current : 0U};
                 if (!retirement_delay.has_value()
                     || probe_delay < *retirement_delay) {
                     retirement_delay = probe_delay;
                 }
+            };
+            if (const auto probe_due = session_.next_tail_probe_due()) {
+                bound_probe(*probe_due);
+            }
+            // An abandonment probe sends new DATA. Until KMRSP arrives,
+            // its expired cooldown cannot make the sender runnable.
+            if (const auto probe_due =
+                    session_.next_total_abandonment_probe_deadline();
+                probe_due && !crypto_blocked) {
+                bound_probe(*probe_due);
             }
             return {.next_work_delay = retirement_delay,
                 .quiet_receive_wait = quiet_receive_wait(current)};
@@ -7832,11 +7865,6 @@ RuntimePollResult ConnectionRuntime::poll_locked() noexcept
         // payloads. Socket readiness alone must not postpone their deadlines.
         if (retirement_deadline.has_value()) {
             deadline = std::min(deadline, *retirement_deadline);
-        }
-        if (const auto probe_deadline =
-                session_.next_total_abandonment_probe_deadline();
-            probe_deadline.has_value()) {
-            deadline = std::min(deadline, *probe_deadline);
         }
         const auto remaining = deadline > current ? deadline - current : 0U;
         return {.next_work_delay =

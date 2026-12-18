@@ -466,9 +466,16 @@ most one further refresh period (twice the effective refresh interval in
 total, never beyond the 31-bit IV space) and switches immediately after the
 acknowledgement; only past that bound does new DATA pause. Runtime
 retries wait `max(1.5 * SRTT, 10 ms)` after successful UDP submission once
-an RTT observation is available; before that, the interval is 100 ms.
-Both intervals are capped at half the configured peer-idle timeout, with a
-10-ms minimum. The adaptive horizon is also capped at that peer-idle timeout.
+an RTT observation is available. Before the first RTT sample, the default
+retry interval is 100 ms. While the initial directional key is pending,
+a Live sender using TSBPD with a nonzero negotiated peer receive delay
+retries after one quarter of that delay, clamped to 20–100 ms. For example,
+a 120 ms delay gives a 30 ms retry interval. File transfers, non-TSBPD
+senders and subsequent rotations keep the default until the first RTT sample.
+
+All retry intervals are capped at half the configured peer-idle timeout, with
+a 10 ms minimum for that cap. The adaptive horizon is also capped at the
+peer-idle timeout.
 Unauthenticated peer RTT estimates therefore cannot postpone retries for
 minutes on a connection configured with a short local timeout. High-RTT
 profiles should configure a suitable peer-idle timeout. Retries reuse the
