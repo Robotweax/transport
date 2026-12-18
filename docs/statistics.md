@@ -23,14 +23,24 @@ transport state or add packet-path allocation.
 
 ## Packet and byte accounting
 
-DATA wire-byte fields include:
+DATA wire-byte fields (`byteSent*`, `byteRecv*`, and `byteRecvUnique*`) include:
 
 - the 16-byte SRT DATA header;
-- 8 bytes of UDP; and
-- 20 bytes for IPv4 or 40 bytes for IPv6.
+- 8 bytes of UDP;
+- 20 bytes for IPv4 or 40 bytes for IPv6; and
+- when AES-GCM (`SRTO_CRYPTOMODE=2`) is active, the 16-byte wire authentication
+  tag appended to each DATA packet (counted since `0.5.2`).
 
-The resulting per-DATA overhead is 44 bytes for IPv4 and 64 bytes for IPv6.
+The resulting per-DATA overhead is 44 bytes for IPv4 and 64 bytes for IPv6
+without AES-GCM, or 60 bytes for IPv4 and 80 bytes for IPv6 with AES-GCM.
 IPv4-mapped destinations on a dual-stack socket use IPv4 accounting.
+
+`PacketPacer` and `SRTO_MAXREXMITBW` count the SRT header and any AES-GCM tag
+but exclude IP and UDP headers by default. This can make `mbpsSendRate` exceed
+the configured bandwidth cap. Set `SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP=true`
+before connecting or opening a group to include the same 28 bytes on IPv4 or
+48 bytes on IPv6 that the statistics already count. See
+[Bandwidth pacing](socket-options.md#bandwidth-pacing-wire-byte-accounting-and-transport-telemetry).
 
 Undecryptable byte fields count protected payload bytes only. ACK and NAK
 control traffic uses its dedicated packet counters rather than DATA byte

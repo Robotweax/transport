@@ -6,6 +6,100 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+## 0.5.2 — Broadcast Platform extensions, transport hardening, and ABI 0.5 drop-in gates
+
+- Shared-library ABI line remains `0.5` with the exact 97 exported C symbols and
+  frozen public C struct layouts of `0.5.0` and `0.5.1` (frozen in
+  `cmake/abi/robotweax-srt-0.5.2.txt`, verified in CI against unmodified
+  `v0.5.0` binaries by `REG-ABI-01`). `include/srt/srt.h` adds strictly
+  additive options (`SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS` `0x0100002c`,
+  `SRTO_ROBOTWEAX_PEERAUTH_STALE_MS` `0x0100002d`,
+  `SRTO_ROBOTWEAX_PEERAUTH_SIGNER` `0x0100002e`,
+  `SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY` `0x01000031`,
+  `SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP` `0x01000032`, plus compile-time test-only
+  `SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS` `0x0100002f` and
+  `SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY` `0x01000030` returning `SRT_EINVOP`
+  in all default/release builds), their versioned structs, callback types,
+  `ROBOTWEAX_SRT_ESIGNER` (`1064`), and reject codes `64`/`65`. See the
+  [release notes](docs/release-notes-0.5.2.md) for full scope and behavioral
+  notes.
+- Offline post-quantum release signing workflow
+  ([#671](https://github.com/Robotweax/transport/pull/671),
+  [#681](https://github.com/Robotweax/transport/pull/681)):
+  published offline `ML-DSA-87` and `SLH-DSA-SHA2-256f` release public keys
+  under `keys/` with documented fingerprints in `SECURITY.md` and
+  `keys/README.md`, added `tools/sign_github_release.py` and
+  `.github/workflows/verify-release-signatures.yml` (checking out the default
+  branch on `release` events), guarded `packaging/windows/upload_draft_assets.py`
+  against adding assets after PQC signing, and enforced fail-closed asset
+  size/digest and `--commit` validation.
+- Monotonic wait primitives and custom-prefix install RPATH
+  ([#672](https://github.com/Robotweax/transport/pull/672)):
+  replaced wall-clock-sensitive timed waits across `src/` with
+  `MonotonicConditionVariable` / `MonotonicTimedMutex` (guarded by
+  `interop/tests/test_monotonic_clock_contract.py`), and added CMake option
+  `ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH` (default `OFF`) for `$ORIGIN` /
+  `@loader_path` RUNPATH on custom-prefix shared installs.
+- Peer-authentication flood fairness, explicit backlog rejections, and
+  admission stats ([#674](https://github.com/Robotweax/transport/pull/674),
+  [#681](https://github.com/Robotweax/transport/pull/681)):
+  added per-IP flood fairness, configurable stale-setup eviction
+  (`SRTO_ROBOTWEAX_PEERAUTH_STALE_MS`), cumulative listener admission counters
+  (`SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS`), one-shot `evictions_stale`
+  accounting, rate-limited `SRT_REJ_BACKLOG` (wire `1005`) rejections on full
+  accept queues, and `SRT_ESECFAIL` on PeerAuth caller `SRT_REJ_BADSECRET`
+  rejections. When the rejection budget runs out, the listener silently drops
+  further requests to the full queue and increments `drops_backlog_full`.
+- External P-256 ECDSA signer, signing-context registry, and accepted-socket
+  reporting ([#675](https://github.com/Robotweax/transport/pull/675),
+  [#681](https://github.com/Robotweax/transport/pull/681)):
+  added `SRTO_ROBOTWEAX_PEERAUTH_SIGNER` / `ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1`
+  with fail-closed low-S canonicalization and self-verification, bounded
+  64-thread pool isolation (48 listener aggregate, 16 per listener, 16 reserved
+  for outgoing callers), unlocked `release(user_data)` outside
+  `SocketRecord::mutex`, `SRTS_BROKEN` signer-mutation refusal, documented
+  thread-safety requirements and formal signing-context registry in
+  `docs/peer-authentication.md`, and post-connect / `SRTS_BROKEN` peer-auth
+  metadata queries on accepted sockets and mirror groups.
+- Order-free PeerAuth configuration and opt-in test hooks
+  ([#676](https://github.com/Robotweax/transport/pull/676)):
+  validated PeerAuth option combinations holistically at `srt_connect`,
+  `srt_listen`, and listen-callback exit regardless of setting order, and added
+  compile-time opt-in `ROBOTWEAX_SRT_ENABLE_TEST_HOOKS` (default `OFF`) for
+  negative PeerAuth wire-fault tests.
+- Directional KMREQ pre-RTT retry cap and LiveCC/FileCC flow-control hardening
+  ([#677](https://github.com/Robotweax/transport/pull/677),
+  [#681](https://github.com/Robotweax/transport/pull/681)):
+  capped pre-RTT directional KMREQ retry intervals for lossy high-RTT
+  listener-sender startup (`REG-J-02`), enforced `min(local, peer)` FileCC
+  window ceilings, fixed out-of-order and dropped-tombstone window accounting,
+  retried lost initial full ACKs under `SRTO_TLPKTDROP=0`, bounded
+  total-abandonment probe deadlines, and aligned `!crypto_blocked` in
+  `quiet_receive_wait()` (`REG-F-04`).
+- MPEG-TS ServiceFilter PCR and PAT continuity fixes
+  ([#678](https://github.com/Robotweax/transport/pull/678),
+  [#681](https://github.com/Robotweax/transport/pull/681)):
+  preserved PCR adaptation fields when `PCR_PID == PMT_PID` without leaking
+  unselected PMT sections (including `> 250 B` multi-packet PMTs, clock-only
+  unselected PMT PIDs, and live service switches; `REG-M-01`), and fixed PAT
+  continuity counters to increment once per emitted PID 0 packet when multiple
+  complete PAT sections share one TS packet.
+- AES-GCM wire byte accounting, transport telemetry, and IP/UDP pacing option
+  ([#679](https://github.com/Robotweax/transport/pull/679)):
+  included the 16-byte AES-GCM authentication tag in `SRT_TRACEBSTATS`
+  (`byteSent*`, `byteRecv*`, `byteRecvUnique*`), `PacketPacer`, and
+  `SRTO_MAXREXMITBW` accounting (updated `docs/statistics.md`), guarded pacer
+  schedule credit against overflow, and added
+  `SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY` (`0x01000031`) and
+  `SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP` (`0x01000032`) with `REG-L-01` coverage.
+- Permanent hardening and ABI drop-in CI gates
+  ([#680](https://github.com/Robotweax/transport/pull/680)):
+  added `REG-J-03` (`SECDIST` wire isolation matrix + policy-before-KM rejection
+  proof), `REG-K-01` (12-wrap TSBPD verifier), `REG-M-02` (fast `< 1 s` H.264
+  Multi-PPS CI gate over direct SRT and `ServiceFilter`), and `REG-ABI-01`
+  (PR-gating `v0.5.0` binary drop-in compatibility verifier in CI on Linux and
+  macOS).
+
 ## 0.5.1 — MPEG-TS Service Filter, Stage B hardening, PQC manifest signer, and Mbed TLS deprecation
 
 - Shared-library ABI line remains `0.5` with the exact 97 exported C symbols of

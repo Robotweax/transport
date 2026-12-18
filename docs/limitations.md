@@ -1,13 +1,13 @@
 # Known limitations
 
-Robotweax Transport 0.5.1 is a pre-1.0 release, with an explicit
+Robotweax Transport 0.5.2 is a pre-1.0 release, with an explicit
 support boundary. This document summarizes limits that application developers
 and integrators should account for. Unsupported operations are intended to fail
 with defined errors rather than being silently approximated.
 
 ## Version and ABI boundaries
 
-- The project version is 0.5.1 and the shared-library ABI line is 0.5.
+- The project version is 0.5.2 and the shared-library ABI line is 0.5.
 - Binary compatibility with the 0.1, 0.2, 0.3 or 0.4 ABI is not promised. Rebuild
   applications and dependencies against the 0.5 package.
 - The default compatible API target and `srt_getversion()` value are 1.5.7;
