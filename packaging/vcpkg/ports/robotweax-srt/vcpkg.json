@@ -1,6 +1,6 @@
 {
   "name": "robotweax-srt",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Independent Secure Reliable Transport implementation",
   "homepage": "https://github.com/Robotweax/transport",
   "license": "MIT",

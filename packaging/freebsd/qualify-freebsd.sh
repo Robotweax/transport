@@ -11,7 +11,7 @@ source_archive=$2
 out=$3
 ports_branch=${PORTS_BRANCH:-2026Q4}
 
-test "$(sha256 -q "$source_archive")" = 8d115cb39a068805ce68386b714742d24b61df75ef4a0fc48249b4703ec2cd18
+test "$(sha256 -q "$source_archive")" = 0e10a8bf479ef1c7b9ea64491f61262035f89cab01ba127783ed42dca61d49f1
 
 export ASSUME_ALWAYS_YES=yes
 pkg install -y git-lite cmake-core ninja pkgconf portlint
@@ -43,10 +43,10 @@ mkdir -p "$out"
 # Without /usr/ports/packages, "make package" leaves the file in work/pkg.
 package=$(make -V WRKDIR_PKGFILE)
 abi=$(pkg config ABI | tr ':' '\n' | sed -n '2p;3p' | paste -sd- -)
-cp "$package" "$out/robotweax-srt-0.5.1-freebsd$abi.pkg"
+cp "$package" "$out/robotweax-srt-0.5.2-freebsd$abi.pkg"
 
 pkg add "$package"
-test "$(pkg-config --modversion robotweax-srt)" = 0.5.1
+test "$(pkg-config --modversion robotweax-srt)" = 0.5.2
 test "$(pkg-config --variable=libdir robotweax-srt)" -ef /usr/local/lib
 cmake -S "$work/packaging/tests" -B /tmp/standalone -DTEST_HAIVISION=OFF -DCMAKE_BUILD_TYPE=Release
 cmake --build /tmp/standalone
