@@ -779,6 +779,7 @@ class CiTestRegistrationTests(unittest.TestCase):
             "tests/test_m2_group_bound_handshake.cpp",
             "tests/test_m4_peerauth_flood_hardening.cpp",
             "tests/test_peerauth_flood_backlog_rejects.cpp",
+            "tests/test_peerauth_external_signer_reporting.cpp",
             "tests/test_ag1_live_prepared.cpp",
             "tests/test_ag1_live_member_api.cpp",
         ]

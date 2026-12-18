@@ -405,6 +405,7 @@ if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
         src/peer_authentication_object_id.cpp
         src/peer_authentication_admission.cpp
         src/compat/peer_authentication_handshake.cpp
+        src/compat/peer_authentication_signer.cpp
         src/compat/ag1_channel_lease.cpp
         src/compat/ag1_observer.cpp
         src/compat/ag1_configuration.cpp)
@@ -960,7 +961,8 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             tests/test_m2_gate1_crypto_replay.cpp
             tests/test_m2_group_bound_handshake.cpp
             tests/test_m4_peerauth_flood_hardening.cpp
-            tests/test_peerauth_flood_backlog_rejects.cpp)
+            tests/test_peerauth_flood_backlog_rejects.cpp
+            tests/test_peerauth_external_signer_reporting.cpp)
         if(CMAKE_DL_LIBS)
             target_link_libraries(robotweax_srt_tests PRIVATE ${CMAKE_DL_LIBS})
         endif()

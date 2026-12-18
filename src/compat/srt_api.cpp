@@ -996,6 +996,16 @@ int srt_getrejectreason(SRTSOCKET socket)
     if (!stateful_api_available()) {
         return SRT_REJ_UNKNOWN;
     }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    if (robotweax::srt::compat::is_group_handle(socket)) {
+        const auto group =
+            robotweax::srt::compat::GroupRegistry::instance().find(socket);
+        if (!group)
+            return SRT_REJ_UNKNOWN;
+        std::lock_guard lock(group->mutex);
+        return group->signer_rejection_reason;
+    }
+#endif
     const auto record =
         robotweax::srt::compat::SocketRegistry::instance().find(socket);
     if (record == nullptr) {
@@ -1029,6 +1039,12 @@ const char* srt_rejectreason_str(int id)
 {
     if (id >= SRT_REJC_PREDEFINED) {
         return "Application-defined rejection reason";
+    }
+    if (id == ROBOTWEAX_SRT_REJ_SIGNER_FAILED) {
+        return "External peer-authentication signer failure";
+    }
+    if (id == ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT) {
+        return "External peer-authentication signer timeout";
     }
     if (id < 0 || id >= SRT_REJ_E_SIZE) {
         return srt_rejectreason_msg[SRT_REJ_UNKNOWN];

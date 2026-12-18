@@ -10,6 +10,7 @@
 #endif
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "compat/ag1_observer.hpp"
+#include "compat/peer_authentication_signer.hpp"
 #endif
 #include "compat/thread_name.hpp"
 #include "compat/process_owned.hpp"
@@ -132,9 +133,19 @@ void finish_close(DeferredClose close) noexcept
         }
     }
     bool retire_now = true;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    RuntimeCallbackScope callback_scope;
+    std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_signer;
+#endif
     if (close.record != nullptr) {
         std::lock_guard lock(close.record->mutex);
         close.record->state = SRTS_CLOSED;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+        displaced_signer = std::move(close.record->retained_signer);
+        close.record->native_options.clear_peer_authentication();
+        close.record->has_authenticated_peer = false;
+        close.record->authenticated_peer = {};
+#endif
         if (close.record->callback_retire_deferred) {
             const bool break_active = close.record->break_callback
                 && close.record->break_callback->pending_or_running();
@@ -730,12 +741,11 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
     {
         // Setup workers have been cancelled/joined (or this is their own
         // terminal callback). Established runtimes own their crypto state;
-        // asynchronous linger does not need the configured passphrase.
+        // asynchronous linger needs no private scalar or passphrase. Retain
+        // signer ownership and peer metadata until SRTS_CLOSED.
         std::lock_guard lock(record->mutex);
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-        record->native_options.clear_peer_authentication();
-        record->has_authenticated_peer = false;
-        record->authenticated_peer = {};
+        record->consume_peer_authentication_identity();
         record->has_incoming_peer_authentication = false;
         record->incoming_peer_authentication = {};
 #endif
@@ -814,6 +824,9 @@ SocketRegistry::SocketRegistry()
     prepare_runtime_scheduler_service();
     prepare_runtime_work_executor_service();
     prepare_connect_callback_executor();
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    prepare_external_peer_auth_signer_pool();
+#endif
     epoll_initialize();
     (void)GroupRegistry::instance();
 }
@@ -1258,12 +1271,19 @@ void finish_runtime_cleanup() noexcept
     // Reopen admission and detach their executor under the lifecycle lock,
     // then join outside it so a new generation cannot inherit the old pool.
     std::unique_lock lock(lifecycle.mutex);
-    lifecycle.cleaning = false;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    ExternalSignerWorkers retired_signers;
+    retire_external_peer_auth_signer_pool(retired_signers);
+#endif
     auto retired_callbacks = retire_connect_callback_executor();
+    lifecycle.cleaning = false;
     lock.unlock();
     lifecycle.changed.notify_all();
     if (retired_callbacks)
         retired_callbacks->stop();
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    join_external_peer_auth_signers(retired_signers);
+#endif
 }
 } // namespace
 

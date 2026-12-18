@@ -189,6 +189,16 @@ public:
         std::span<const std::byte> pinned_public_keys,
         std::span<const Digest> validated_identifiers = {},
         std::uint8_t expected_flags = 0) noexcept;
+    [[nodiscard]] Error configure_external(
+        std::span<const std::byte, 64> own_public_key,
+        std::span<const std::byte, 32> own_key_identifier,
+        std::span<const std::byte> pinned_public_keys,
+        std::span<const Digest> validated_identifiers = {},
+        std::uint8_t expected_flags = 0) noexcept;
+    [[nodiscard]] bool using_external_signer() const noexcept
+    {
+        return external_identity_;
+    }
     [[nodiscard]] Error select_ag1(
         const Ag1Binding& binding, bool create = false) noexcept;
     [[nodiscard]] Error configure_ag1(std::span<const std::byte, 32> identity,
@@ -214,10 +224,23 @@ public:
     [[nodiscard]] Error prepare_response(std::span<const std::byte> offer,
         std::uint8_t local_key_length, Record& response) noexcept;
     [[nodiscard]] Error seal_response(std::span<std::byte> response) noexcept;
+    [[nodiscard]] Error begin_external_response(std::span<std::byte> response,
+        std::span<std::byte, 160> message_out,
+        std::size_t& message_size_out) noexcept;
+    [[nodiscard]] Error finish_external_response(std::span<std::byte> response,
+        std::span<const std::byte, 64> signature) noexcept;
     [[nodiscard]] Error prepare_confirmation(
         std::span<const std::byte> response, Record& confirmation) noexcept;
     [[nodiscard]] Error seal_confirmation(std::span<std::byte> confirmation,
         std::span<const std::byte> passphrase) noexcept;
+    [[nodiscard]] Error begin_external_confirmation(
+        std::span<std::byte> confirmation,
+        std::span<const std::byte> passphrase,
+        std::span<std::byte, 160> message_out,
+        std::size_t& message_size_out) noexcept;
+    [[nodiscard]] Error finish_external_confirmation(
+        std::span<std::byte> confirmation,
+        std::span<const std::byte, 64> signature) noexcept;
     [[nodiscard]] Error accept_confirmation(
         std::span<const std::byte> confirmation,
         std::span<const std::byte> passphrase) noexcept;
@@ -225,7 +248,8 @@ public:
     // Private copied value; not remote proof or policy authorization.
     [[nodiscard]] std::optional<Digest> selected_local_identity() const noexcept
     {
-        if (state_ == State::fresh || state_ == State::failed || !identity_)
+        if (state_ == State::fresh || state_ == State::failed
+            || (!identity_ && !external_identity_))
             return std::nullopt;
         return identity_identifier_;
     }
@@ -266,8 +290,10 @@ private:
         offer_prepared,
         offered,
         response_prepared,
+        response_signing,
         responded,
         confirmation_prepared,
+        confirmation_signing,
         ready,
         failed
     };
@@ -300,6 +326,11 @@ private:
     [[maybe_unused]] bool ag1_create_ = false;
     [[maybe_unused]] std::array<std::byte, 16> ag1_local_id_ {};
     std::unique_ptr<P256Key> identity_, ephemeral_;
+    bool external_identity_ = false;
+    std::array<std::byte, 64> external_public_key_ {};
+    std::array<std::byte, 160> pending_sign_message_ {};
+    std::size_t pending_sign_message_size_ = 0;
+    std::size_t pending_sign_record_offset_ = 0;
     Digest identity_identifier_ {};
     std::array<std::array<std::byte, 64>, 16> pins_ {};
     std::array<Digest, 16> pin_identifiers_ {};

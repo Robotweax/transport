@@ -202,6 +202,21 @@ Error transcript(CryptoProvider& provider, std::string_view prefix,
 }
 } // namespace
 
+bool valid_signature_components(
+    std::span<const std::byte, 64> signature) noexcept
+{
+    const auto in_range = [](std::span<const std::byte, 32> component) {
+        if (zero(component))
+            return false;
+        for (std::size_t i = 0; i < component.size(); ++i) {
+            const auto value = std::to_integer<unsigned char>(component[i]);
+            if (value != group_order[i])
+                return value < group_order[i];
+        }
+        return false;
+    };
+    return in_range(signature.first<32>()) && in_range(signature.last<32>());
+}
 bool canonical_signature(std::span<const std::byte, 64> signature) noexcept
 {
     // Signatures are public, so this comparison need not be constant time.
@@ -661,6 +676,11 @@ Exchange::~Exchange()
 void Exchange::abort() noexcept
 {
     identity_.reset();
+    external_identity_ = false;
+    external_public_key_ = {};
+    pending_sign_message_ = {};
+    pending_sign_message_size_ = 0U;
+    pending_sign_record_offset_ = 0U;
     ephemeral_.reset();
     schedule_.reset();
     for (auto& flight : flights_)
@@ -699,6 +719,8 @@ Error Exchange::configure(std::span<const std::byte, 32> identity,
             && validated_identifiers.size() != pins.size() / 64))
         return fail(Error::invalid_key_material);
     expected_flags_ = expected_flags;
+    external_identity_ = false;
+    external_public_key_ = {};
     auto error = provider_.import_p256_key(identity, identity_);
     if (error != Error::none || !identity_)
         return fail(
@@ -709,6 +731,49 @@ Error Exchange::configure(std::span<const std::byte, 32> identity,
         error = provider_.sha256(own_public, identity_identifier_);
     if (error != Error::none)
         return fail(error);
+    pin_count_ = pins.size() / 64;
+    for (std::size_t i = 0; i < pin_count_; ++i) {
+        std::copy_n(pins.data() + i * 64, 64, pins_[i].begin());
+        if (!validated_identifiers.empty()) {
+            pin_identifiers_[i] = validated_identifiers[i];
+            continue;
+        }
+        error = provider_.validate_p256_public_key(pins_[i]);
+        if (error == Error::none)
+            error = provider_.sha256(pins_[i], pin_identifiers_[i]);
+        if (error != Error::none)
+            return fail(error);
+    }
+    state_ = State::configured;
+    return Error::none;
+}
+Error Exchange::configure_external(
+    std::span<const std::byte, 64> own_public_key,
+    std::span<const std::byte, 32> own_key_identifier,
+    std::span<const std::byte> pins,
+    std::span<const Digest> validated_identifiers,
+    std::uint8_t expected_flags) noexcept
+{
+    if (state_ != State::fresh)
+        return Error::invalid_state;
+    if (!valid_flags(expected_flags) || (ag1_ && expected_flags != 0)
+        || pins.empty() || pins.size() % 64 != 0 || pins.size() > 16 * 64
+        || (!validated_identifiers.empty()
+            && validated_identifiers.size() != pins.size() / 64))
+        return fail(Error::invalid_key_material);
+    expected_flags_ = expected_flags;
+    identity_.reset();
+    auto error = provider_.validate_p256_public_key(own_public_key);
+    if (error != Error::none)
+        return fail(error);
+    Digest computed_id {};
+    error = provider_.sha256(own_public_key, computed_id);
+    if (error != Error::none || !same(computed_id, own_key_identifier))
+        return fail(error == Error::none ? Error::invalid_key_material : error);
+    std::copy(own_public_key.begin(), own_public_key.end(),
+        external_public_key_.begin());
+    identity_identifier_ = computed_id;
+    external_identity_ = true;
     pin_count_ = pins.size() / 64;
     for (std::size_t i = 0; i < pin_count_; ++i) {
         std::copy_n(pins.data() + i * 64, 64, pins_[i].begin());
@@ -1028,7 +1093,7 @@ Error Exchange::seal_response(std::span<std::byte> input) noexcept
     if (state_ == State::responded || state_ == State::ready)
         return same(input, flights_[1].view()) ? Error::none
                                                : Error::invalid_state;
-    if (state_ != State::response_prepared)
+    if (state_ != State::response_prepared || !identity_)
         return Error::invalid_state;
     Record record;
     std::size_t offset = 0;
@@ -1054,6 +1119,63 @@ Error Exchange::seal_response(std::span<std::byte> input) noexcept
             response_.signature, response_.confirmation);
     if (error == Error::none)
         error = replace_record(input, offset, response_);
+    if (error != Error::none)
+        return fail(error);
+    flights_[1].assign(input);
+    state_ = State::responded;
+    return Error::none;
+}
+Error Exchange::begin_external_response(std::span<std::byte> input,
+    std::span<std::byte, 160> message_out,
+    std::size_t& message_size_out) noexcept
+{
+    message_size_out = 0U;
+    if (caller_ || !external_identity_ || state_ != State::response_prepared)
+        return Error::invalid_state;
+    Record record;
+    std::size_t offset = 0;
+    auto error = inspect_flight(input, Message::response, record, offset);
+    if (error != Error::none)
+        return fail(error);
+    if (!same_record(record, response_))
+        return fail(Error::invalid_key_material);
+    Digest hash {};
+    error = hash_flights(input, false, hash);
+    if (error == Error::none)
+        error = establish(offer_, hash);
+    if (error != Error::none)
+        return fail(error);
+    const auto view =
+        signed_message(false, ag1_.has_value(), hash, pending_sign_message_);
+    pending_sign_message_size_ = view.size();
+    pending_sign_record_offset_ = offset;
+    std::copy(view.begin(), view.end(), message_out.begin());
+    message_size_out = view.size();
+    state_ = State::response_signing;
+    return Error::none;
+}
+Error Exchange::finish_external_response(std::span<std::byte> input,
+    std::span<const std::byte, 64> signature) noexcept
+{
+    if (caller_ || !external_identity_ || state_ != State::response_signing)
+        return Error::invalid_state;
+    if (!valid_signature_components(signature))
+        return fail(Error::authentication_failure);
+    std::copy(signature.begin(), signature.end(), response_.signature.begin());
+    canonicalize_signature(response_.signature);
+    if (!canonical_signature(response_.signature))
+        return fail(Error::authentication_failure);
+    auto error = provider_.verify_p256_sha256(external_public_key_,
+        std::span {pending_sign_message_}.first(pending_sign_message_size_),
+        response_.signature);
+    pending_sign_message_ = {};
+    pending_sign_message_size_ = 0U;
+    if (error != Error::none)
+        return fail(Error::authentication_failure);
+    error = schedule_.listener_confirmation(
+        response_.signature, response_.confirmation);
+    if (error == Error::none)
+        error = replace_record(input, pending_sign_record_offset_, response_);
     if (error != Error::none)
         return fail(error);
     flights_[1].assign(input);
@@ -1122,7 +1244,7 @@ Error Exchange::seal_confirmation(
     if (state_ == State::ready)
         return same(input, flights_[2].view()) ? Error::none
                                                : Error::invalid_state;
-    if (state_ != State::confirmation_prepared)
+    if (state_ != State::confirmation_prepared || !identity_)
         return Error::invalid_state;
     Record record;
     std::size_t offset = 0;
@@ -1149,6 +1271,69 @@ Error Exchange::seal_confirmation(
             confirmation_.signature, confirmation_.confirmation);
     if (error == Error::none)
         error = replace_record(input, offset, confirmation_);
+    if (error != Error::none)
+        return fail(error);
+    flights_[2].assign(input);
+    state_ = State::ready;
+    return Error::none;
+}
+Error Exchange::begin_external_confirmation(std::span<std::byte> input,
+    std::span<const std::byte> passphrase,
+    std::span<std::byte, 160> message_out,
+    std::size_t& message_size_out) noexcept
+{
+    message_size_out = 0U;
+    if (!caller_ || !external_identity_
+        || state_ != State::confirmation_prepared)
+        return Error::invalid_state;
+    Record record;
+    std::size_t offset = 0;
+    auto error = inspect_flight(input, Message::confirmation, record, offset);
+    if (error != Error::none)
+        return fail(error);
+    if (!same_record(record, confirmation_))
+        return fail(Error::invalid_key_material);
+    Digest hash {};
+    error = hash_flights(input, true, hash);
+    if (error == Error::none)
+        error = schedule_.derive_authenticated_keys(passphrase, offer_.nonce,
+            response_.nonce, hash, response_.key_length, expected_flags_);
+    if (error != Error::none)
+        return fail(error);
+    const auto view =
+        signed_message(true, ag1_.has_value(), hash, pending_sign_message_);
+    pending_sign_message_size_ = view.size();
+    pending_sign_record_offset_ = offset;
+    std::copy(view.begin(), view.end(), message_out.begin());
+    message_size_out = view.size();
+    state_ = State::confirmation_signing;
+    return Error::none;
+}
+Error Exchange::finish_external_confirmation(std::span<std::byte> input,
+    std::span<const std::byte, 64> signature) noexcept
+{
+    if (!caller_ || !external_identity_
+        || state_ != State::confirmation_signing)
+        return Error::invalid_state;
+    if (!valid_signature_components(signature))
+        return fail(Error::authentication_failure);
+    std::copy(
+        signature.begin(), signature.end(), confirmation_.signature.begin());
+    canonicalize_signature(confirmation_.signature);
+    if (!canonical_signature(confirmation_.signature))
+        return fail(Error::authentication_failure);
+    auto error = provider_.verify_p256_sha256(external_public_key_,
+        std::span {pending_sign_message_}.first(pending_sign_message_size_),
+        confirmation_.signature);
+    pending_sign_message_ = {};
+    pending_sign_message_size_ = 0U;
+    if (error != Error::none)
+        return fail(Error::authentication_failure);
+    error = schedule_.caller_confirmation(
+        confirmation_.signature, confirmation_.confirmation);
+    if (error == Error::none)
+        error =
+            replace_record(input, pending_sign_record_offset_, confirmation_);
     if (error != Error::none)
         return fail(error);
     flights_[2].assign(input);
@@ -1264,6 +1449,56 @@ bool Exchange::group_bound() const noexcept
 
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 namespace robotweax::srt {
+Error PeerAuthenticationExternalSigner::create(
+    std::span<const std::byte, 64> public_key, SignCallback sign,
+    ReleaseCallback release, void* user_data,
+    std::shared_ptr<const PeerAuthenticationExternalSigner>& output) noexcept
+{
+    output.reset();
+    if (sign == nullptr)
+        return Error::invalid_state;
+    auto error = default_crypto_provider().validate_p256_public_key(public_key);
+    if (error != Error::none)
+        return error;
+    std::array<std::byte, 32> key_id {};
+    error = default_crypto_provider().sha256(public_key, key_id);
+    if (error != Error::none)
+        return error;
+    std::array<std::byte, 64> pub_copy {};
+    std::copy(public_key.begin(), public_key.end(), pub_copy.begin());
+    try {
+        // The shared_ptr constructor deletes its argument if allocating its
+        // control block fails. Ownership of user_data transfers only on success.
+        auto signer = std::shared_ptr<PeerAuthenticationExternalSigner>(
+            new PeerAuthenticationExternalSigner(
+                pub_copy, key_id, sign, nullptr, user_data));
+        signer->release_ = release;
+        output = std::move(signer);
+    } catch (...) {
+        return Error::cryptographic_failure;
+    }
+    return Error::none;
+}
+PeerAuthenticationExternalSigner::~PeerAuthenticationExternalSigner()
+{
+    if (release_ != nullptr) {
+        release_(user_data_);
+    }
+}
+int PeerAuthenticationExternalSigner::invoke_sign(
+    std::span<const std::byte> message, std::span<std::byte, 64> signature,
+    std::uint32_t timeout_ms) const noexcept
+{
+    if (sign_ == nullptr)
+        return -1;
+    signature[0] = std::byte {};
+    std::fill(signature.begin(), signature.end(), std::byte {});
+    return sign_(user_data_,
+        reinterpret_cast<const std::uint8_t*>(message.data()), message.size(),
+        reinterpret_cast<std::uint8_t*>(signature.data()), signature.size(),
+        timeout_ms);
+}
+
 PeerAuthenticationCredentials::~PeerAuthenticationCredentials()
 {
     clear();
@@ -1274,6 +1509,7 @@ PeerAuthenticationCredentials& PeerAuthenticationCredentials::operator=(
     if (this != &other) {
         clear();
         identity_ = other.identity_;
+        external_signer_ = other.external_signer_;
         trusted_ = other.trusted_;
         trusted_identifiers_ = other.trusted_identifiers_;
         trusted_size_ = other.trusted_size_;
@@ -1281,17 +1517,24 @@ PeerAuthenticationCredentials& PeerAuthenticationCredentials::operator=(
     }
     return *this;
 }
-void PeerAuthenticationCredentials::clear() noexcept
+void PeerAuthenticationCredentials::clear(
+    std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced) noexcept
 {
-    forget_identity();
+    forget_identity(displaced);
     trusted_.fill(std::byte {});
     trusted_identifiers_ = {};
     trusted_size_ = 0;
 }
-void PeerAuthenticationCredentials::forget_identity() noexcept
+void PeerAuthenticationCredentials::forget_identity(
+    std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced) noexcept
 {
     default_crypto_provider().secure_erase(identity_);
     has_identity_ = false;
+    if (displaced != nullptr) {
+        *displaced = std::move(external_signer_);
+    } else {
+        external_signer_.reset();
+    }
 }
 bool PeerAuthenticationCredentials::trusts(
     std::span<const std::byte, 32> identifier) const noexcept
@@ -1310,7 +1553,8 @@ bool PeerAuthenticationCredentials::trusts(
     return matched != 0;
 }
 Error PeerAuthenticationCredentials::set_identity(
-    std::span<const std::byte> key) noexcept
+    std::span<const std::byte> key,
+    std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced) noexcept
 {
     if (key.size() != identity_.size())
         return Error::invalid_state;
@@ -1324,6 +1568,25 @@ Error PeerAuthenticationCredentials::set_identity(
     default_crypto_provider().secure_erase(identity_);
     std::copy(key.begin(), key.end(), identity_.begin());
     has_identity_ = true;
+    if (displaced != nullptr) {
+        *displaced = std::move(external_signer_);
+    } else {
+        external_signer_.reset();
+    }
+    return Error::none;
+}
+Error PeerAuthenticationCredentials::set_external_signer(
+    std::shared_ptr<const PeerAuthenticationExternalSigner> signer,
+    std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced) noexcept
+{
+    if (signer == nullptr)
+        return Error::invalid_state;
+    default_crypto_provider().secure_erase(identity_);
+    has_identity_ = false;
+    if (displaced != nullptr) {
+        *displaced = std::move(external_signer_);
+    }
+    external_signer_ = std::move(signer);
     return Error::none;
 }
 Error PeerAuthenticationCredentials::set_trusted(
@@ -1355,9 +1618,12 @@ Error PeerAuthenticationCredentials::configure(
 {
     if (!complete())
         return Error::invalid_state;
-    return exchange.configure(identity_, trusted(),
-        std::span {trusted_identifiers_}.first(trusted_size_ / 64),
-        expected_flags);
+    const auto ids = std::span {trusted_identifiers_}.first(trusted_size_ / 64);
+    if (external_signer_ != nullptr) {
+        return exchange.configure_external(external_signer_->public_key(),
+            external_signer_->key_identifier(), trusted(), ids, expected_flags);
+    }
+    return exchange.configure(identity_, trusted(), ids, expected_flags);
 }
 Error SocketOptions::validate_peer_authentication_setup(
     bool listener_provisional_child, bool ag1, bool group_bound) const noexcept

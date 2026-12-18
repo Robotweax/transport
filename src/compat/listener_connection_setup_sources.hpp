@@ -4,6 +4,7 @@
 #include "compat/listener_connection_setup.hpp"
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "compat/peer_authentication_handshake.hpp"
+#include "compat/peer_authentication_signer.hpp"
 #include "compat/peer_setup_observation.hpp"
 #include "compat/runtime_work_executor.hpp"
 #endif
@@ -200,6 +201,10 @@ public:
     {
         return peer_proof_verified_.load(std::memory_order_acquire);
     }
+    [[nodiscard]] bool peer_signing_in_flight() const noexcept
+    {
+        return peer_signing_in_flight_.load(std::memory_order_acquire);
+    }
 #endif
 #ifdef ROBOTWEAX_SRT_AG1_R6_FIXTURES
     // Call before start(); the actor reads it without synchronization.
@@ -229,6 +234,13 @@ private:
     void run() noexcept;
     void initialize() noexcept;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    static void external_sign_ready(const std::shared_ptr<void>& context,
+        const std::shared_ptr<ExternalSignTask>& task,
+        const ExternalSignOutcome& outcome) noexcept;
+    void on_external_sign_complete(
+        const std::shared_ptr<ExternalSignTask>& task,
+        const ExternalSignOutcome& outcome) noexcept;
+    void cancel_external_sign_locked() noexcept;
     void handle_peer_result(PeerAuthenticationHandshake::Result result,
         bool acknowledge_inbox, const ControlHeader* control = nullptr,
         std::size_t inbound_wire_bytes = 0) noexcept;
@@ -263,6 +275,10 @@ private:
     std::chrono::steady_clock::time_point peer_deadline_ {};
     std::uint32_t peer_retry_milliseconds_ = 250;
     std::atomic<bool> peer_proof_verified_ {false};
+    std::atomic<bool> peer_signing_in_flight_ {false};
+    std::shared_ptr<ExternalSignTask> active_sign_;
+    std::shared_ptr<ExternalSignTask> completed_sign_task_;
+    std::optional<ExternalSignOutcome> completed_sign_;
     std::vector<DatagramEnvelope> early_data_;
 #endif
 #ifdef ROBOTWEAX_SRT_AG1_R6_FIXTURES

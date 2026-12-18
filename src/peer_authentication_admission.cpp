@@ -139,6 +139,23 @@ Error Admission::seal_response(std::span<std::byte> payload, Time now) noexcept
         return Error::invalid_state;
     return proof_result(exchange_.seal_response(payload));
 }
+Error Admission::begin_external_response(std::span<std::byte> payload,
+    std::span<std::byte, 160> message_out, std::size_t& message_size_out,
+    Time now) noexcept
+{
+    message_size_out = 0U;
+    if (!active(now) || state_ != State::proofs)
+        return Error::invalid_state;
+    return proof_result(exchange_.begin_external_response(
+        payload, message_out, message_size_out));
+}
+Error Admission::finish_external_response(std::span<std::byte> payload,
+    std::span<const std::byte, 64> signature, Time now) noexcept
+{
+    if (!active(now) || state_ != State::proofs)
+        return Error::invalid_state;
+    return proof_result(exchange_.finish_external_response(payload, signature));
+}
 Error Admission::prepare_confirmation(
     std::span<const std::byte> response, Record& output, Time now) noexcept
 {
@@ -200,6 +217,26 @@ Error Admission::seal_confirmation(
         return Error::invalid_state;
     const auto error = proof_result(exchange_.seal_confirmation(payload,
         std::as_bytes(std::span {passphrase_}.first(passphrase_size_))));
+    return error == Error::none ? install_keys() : error;
+}
+Error Admission::begin_external_confirmation(std::span<std::byte> payload,
+    std::span<std::byte, 160> message_out, std::size_t& message_size_out,
+    Time now) noexcept
+{
+    message_size_out = 0U;
+    if (!active(now) || state_ != State::proofs)
+        return Error::invalid_state;
+    return proof_result(exchange_.begin_external_confirmation(payload,
+        std::as_bytes(std::span {passphrase_}.first(passphrase_size_)),
+        message_out, message_size_out));
+}
+Error Admission::finish_external_confirmation(std::span<std::byte> payload,
+    std::span<const std::byte, 64> signature, Time now) noexcept
+{
+    if (!active(now) || state_ != State::proofs)
+        return Error::invalid_state;
+    const auto error = proof_result(
+        exchange_.finish_external_confirmation(payload, signature));
     return error == Error::none ? install_keys() : error;
 }
 Error Admission::accept_confirmation(

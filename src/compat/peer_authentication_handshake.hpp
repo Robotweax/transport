@@ -58,6 +58,11 @@ public:
             return std::span {bytes}.first(size);
         }
     };
+    enum class SignerFailure : std::uint8_t {
+        none = 0,
+        failed = 1,
+        timeout = 2,
+    };
     struct Result {
         Error error = Error::none;
         std::array<Datagram, 2> outgoing {};
@@ -70,6 +75,10 @@ public:
         bool private_changed_m1_refused = false;
         bool bad_secret = false;
         bool proof_timed_out = false;
+        bool pending_sign = false;
+        std::array<std::byte, 160> sign_message {};
+        std::size_t sign_message_size = 0;
+        SignerFailure signer_failure = SignerFailure::none;
         bool failed = false;
         // Set with failed on a caller when the peer sent an explicit
         // rejection. It is unauthenticated, as in the legacy handshake.
@@ -122,6 +131,17 @@ public:
     [[nodiscard]] Result receive(
         std::span<const std::byte> datagram, Time now) noexcept;
     [[nodiscard]] Result retry(Time now) noexcept;
+    [[nodiscard]] Result complete_external_sign(SignerFailure failure,
+        std::span<const std::byte, 64> signature, Time now) noexcept;
+    [[nodiscard]] std::shared_ptr<const PeerAuthenticationExternalSigner>
+    external_signer() const noexcept
+    {
+        return external_signer_;
+    }
+    [[nodiscard]] bool awaiting_external_sign() const noexcept
+    {
+        return state_ == State::signing;
+    }
     void abort() noexcept;
     [[nodiscard]] bool ready(Time now) noexcept;
     [[nodiscard]] std::shared_ptr<CryptoSession> release_crypto(
@@ -155,6 +175,7 @@ private:
     enum class State {
         fresh,
         discovery,
+        signing,
         proofs,
         keys,
         ready,
@@ -167,6 +188,7 @@ private:
     [[nodiscard]] bool active(Time now) noexcept;
     [[nodiscard]] Result finish(Result result) noexcept;
     void fail(Result& result, Error error) noexcept;
+    void fail_signer(Result& result, SignerFailure failure) noexcept;
     void clear_credentials() noexcept;
     [[nodiscard]] bool configure_admission(Result& result, Time now) noexcept;
     [[nodiscard]] PacketTimestamp timestamp(Time now) const noexcept;
@@ -191,6 +213,9 @@ private:
         const HandshakeActions& actions, Result& result) noexcept;
     HandshakeMachine::Configuration configuration_;
     SocketOptions options_;
+    std::shared_ptr<const PeerAuthenticationExternalSigner> external_signer_;
+    Datagram pending_sign_datagram_ {};
+    SignerFailure signer_failure_ = SignerFailure::none;
     HandshakeMachine transport_;
     peer_authentication::Admission admission_;
     bool caller_;

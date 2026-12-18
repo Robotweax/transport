@@ -368,6 +368,17 @@ typedef enum SRT_SOCKOPT {
      * when built with ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH; returns
      * SRT_EINVOP otherwise. */
     SRTO_ROBOTWEAX_PEERAUTH_STALE_MS = 0x0100002d,
+    /** PRE write-only ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1 external P-256 ECDSA
+     * signer configuration, alternative to SRTO_ROBOTWEAX_PEERAUTH_KEY. No
+     * private scalar is required, copied, or stored. Supply abi_version=1,
+     * struct_size=sizeof(V1), flags=0, reserved0=0, the 64-byte raw X||Y
+     * public key, and a non-null sign callback (plus optional release callback
+     * for user_data). Works on callers, listeners, group handles, and
+     * provisional children inside srt_listen_callback. Setting this option
+     * replaces any prior SRTO_ROBOTWEAX_PEERAUTH_KEY and vice versa. Available
+     * only when built with ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH; returns
+     * SRT_EINVOP otherwise. */
+    SRTO_ROBOTWEAX_PEERAUTH_SIGNER = 0x0100002e,
 #ifdef ENABLE_AEAD_API_PREVIEW
     SRTO_CRYPTOMODE = 62,
 #endif
@@ -501,6 +512,43 @@ typedef struct ROBOTWEAX_SRT_PeerHandshakeV1_ {
 #define ROBOTWEAX_SRT_PEERAUTH_FLAG_ACP1_CONTROLS 0x01u
 #define ROBOTWEAX_SRT_PEERAUTH_FLAG_PASSWORDLESS 0x02u
 #define ROBOTWEAX_SRT_PEERAUTH_FLAG_GROUP_BOUND 0x04u
+
+/* External P-256 ECDSA signer registration (SRTO_ROBOTWEAX_PEERAUTH_SIGNER). */
+#define ROBOTWEAX_SRT_PEERAUTH_SIGNER_VERSION 1u
+#define ROBOTWEAX_SRT_SIGNER_OK 0
+#define ROBOTWEAX_SRT_SIGNER_FAILED (-1)
+#define ROBOTWEAX_SRT_SIGNER_TIMEOUT (-2)
+
+/** External ECDSA P-256/SHA-256 signing callback invoked on a dedicated
+ * bounded signer thread outside all internal locks. Transport passes the exact
+ * RFC 8446 sec 4.4.3 message bytes to hash with SHA-256 and sign. Write the
+ * 64-byte raw big-endian r || s signature into signature_out (capacity is
+ * always 64; Transport canonicalizes to low-S and verifies against public_key
+ * before transmitting). timeout_ms is the remaining handshake signing budget
+ * in milliseconds. Return ROBOTWEAX_SRT_SIGNER_OK (0) on success,
+ * ROBOTWEAX_SRT_SIGNER_TIMEOUT (-2) on timeout, or ROBOTWEAX_SRT_SIGNER_FAILED
+ * (-1) (or any other non-zero code) on failure. */
+typedef int (*robotweax_srt_peerauth_sign_fn)(void* user_data,
+    const uint8_t* message, size_t message_len, uint8_t* signature_out,
+    size_t signature_capacity, uint32_t timeout_ms);
+
+/** Optional release callback invoked once outside internal locks when
+ * the registration is replaced or its socket closes and the last derived
+ * socket, handshake, and in-flight signer call have completed. Never
+ * invoked if srt_setsockflag(SRTO_ROBOTWEAX_PEERAUTH_SIGNER) returns an error.
+ */
+typedef void (*robotweax_srt_peerauth_signer_release_fn)(void* user_data);
+
+typedef struct ROBOTWEAX_SRT_PeerAuthSignerV1_ {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    uint32_t flags;
+    uint32_t reserved0;
+    uint8_t public_key[64];
+    robotweax_srt_peerauth_sign_fn sign;
+    robotweax_srt_peerauth_signer_release_fn release;
+    void* user_data;
+} ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1;
 
 #define ROBOTWEAX_SRT_IDENTITY_OFF 0
 #define ROBOTWEAX_SRT_IDENTITY_NAME 1
@@ -856,6 +904,11 @@ typedef enum SRT_ERRNO {
     SRT_ESOCKFAIL = 1003,
     SRT_ESECFAIL = 1004,
     SRT_ESCLOSED = 1005,
+    /** Local external peer-authentication signer failure or timeout (MJ_SETUP
+     * extension). Inspect srt_getrejectreason() for
+     * ROBOTWEAX_SRT_REJ_SIGNER_FAILED (64) or
+     * ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT (65). */
+    ROBOTWEAX_SRT_ESIGNER = 1064,
 
     SRT_ECONNFAIL = 2000,
     SRT_ECONNLOST = 2001,
@@ -927,6 +980,11 @@ typedef enum SRT_REJECT_REASON {
 #define SRT_REJC_INTERNAL 0
 #define SRT_REJC_PREDEFINED 1000
 #define SRT_REJC_USERDEFINED 2000
+
+/* Robotweax extension reject reasons outside standard SRT_REJ_E_SIZE.
+ * On the wire these map to the predefined range 1000 + reason (1064, 1065). */
+#define ROBOTWEAX_SRT_REJ_SIGNER_FAILED 64
+#define ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT 65
 
 /* Logger functional-area values are part of the v1.5.7 source API. */
 #define SRT_LOGFA_GENERAL 0

@@ -51,6 +51,8 @@ void PeerAuthenticationHandshake::abort() noexcept
 {
     admission_.abort();
     clear_credentials();
+    external_signer_.reset();
+    pending_sign_datagram_.size = 0U;
     state_ = State::failed;
 }
 bool PeerAuthenticationHandshake::active(Time now) noexcept
@@ -61,7 +63,9 @@ bool PeerAuthenticationHandshake::active(Time now) noexcept
     if (now >= deadline_
         || (!caller_ && state_ == State::proofs && now >= proof_deadline_)
         || (!caller_ && state_ == State::keys && now >= km_deadline_)) {
-        if (!caller_ && state_ == State::proofs
+        if (state_ == State::signing) {
+            signer_failure_ = SignerFailure::timeout;
+        } else if (!caller_ && state_ == State::proofs
             && (now >= proof_deadline_ || now >= deadline_)) {
             proof_timed_out_ = true;
         }
@@ -80,6 +84,14 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::finish(
     result.private_changed_m1_refused = changed_m1_refused_;
     result.bad_secret = bad_secret_;
     result.proof_timed_out = proof_timed_out_;
+    result.signer_failure = signer_failure_;
+    if (result.signer_failure != SignerFailure::none
+        && result.rejection_reason < 0) {
+        result.rejection_reason =
+            result.signer_failure == SignerFailure::timeout
+            ? ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT
+            : ROBOTWEAX_SRT_REJ_SIGNER_FAILED;
+    }
     result.failed = state_ == State::failed;
     return result;
 }
@@ -88,6 +100,15 @@ void PeerAuthenticationHandshake::fail(Result& result, Error error) noexcept
     abort();
     result.error = error;
     result.size = 0;
+}
+void PeerAuthenticationHandshake::fail_signer(
+    Result& result, SignerFailure failure) noexcept
+{
+    signer_failure_ = failure;
+    result.rejection_reason = failure == SignerFailure::timeout
+        ? ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT
+        : ROBOTWEAX_SRT_REJ_SIGNER_FAILED;
+    fail(result, Error::authentication_failure);
 }
 PacketTimestamp PeerAuthenticationHandshake::timestamp(Time now) const noexcept
 {
@@ -98,11 +119,13 @@ PacketTimestamp PeerAuthenticationHandshake::timestamp(Time now) const noexcept
 bool PeerAuthenticationHandshake::configure_admission(
     Result& result, Time now) noexcept
 {
+    external_signer_ = options_.peer_authentication_signer();
     const auto error = admission_.configure(options_, deadline_, now,
         ag1_ ? &*ag1_ : nullptr, ag1_mode_, group_bound_);
     clear_credentials();
     if (error == Error::none)
         return true;
+    external_signer_.reset();
     fail(result, error);
     return false;
 }
@@ -265,9 +288,33 @@ void PeerAuthenticationHandshake::emit_proof(HandshakeAction action,
         offer_header_ = decode_handshake_payload(payload).handshake;
         error = admission_.bind_offer(payload, now);
     } else if (record.message == pa::Message::response) {
-        error = admission_.seal_response(payload, now);
+        if (admission_.using_external_signer()) {
+            error = admission_.begin_external_response(
+                payload, result.sign_message, result.sign_message_size, now);
+            if (error == Error::none) {
+                pending_sign_datagram_ = output;
+                --result.size;
+                result.pending_sign = true;
+                state_ = State::signing;
+                return;
+            }
+        } else {
+            error = admission_.seal_response(payload, now);
+        }
     } else {
-        error = admission_.seal_confirmation(payload, now);
+        if (admission_.using_external_signer()) {
+            error = admission_.begin_external_confirmation(
+                payload, result.sign_message, result.sign_message_size, now);
+            if (error == Error::none) {
+                pending_sign_datagram_ = output;
+                --result.size;
+                result.pending_sign = true;
+                state_ = State::signing;
+                return;
+            }
+        } else {
+            error = admission_.seal_confirmation(payload, now);
+        }
     }
     if (error != Error::none)
         fail(result, error);
@@ -443,7 +490,7 @@ PeerAuthenticationHandshake::start_admitted_listener(
         receive(std::span {datagram.bytes}.first(encoded.bytes_written), now);
     result.peer_progress = false;
     result.duplicate_offer_accepted = false;
-    if (!result.failed && state_ != State::proofs)
+    if (!result.failed && state_ != State::proofs && state_ != State::signing)
         fail(result, Error::invalid_state);
     return finish(result);
 }
@@ -453,6 +500,9 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::receive(
     Result result;
     if (!active(now)) {
         result.error = Error::invalid_state;
+        return finish(result);
+    }
+    if (state_ == State::signing) {
         return finish(result);
     }
     const auto packet = decode_packet(datagram);
@@ -741,7 +791,7 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::receive(
         action.packet.request = HandshakeRequest::agreement;
         action.packet.extension_field = handshake_extension_flag_config;
         emit_proof(action, record, result, now);
-        if (state_ != State::failed) {
+        if (state_ != State::failed && state_ != State::signing) {
             state_ = State::keys;
             emit_key_request(result, now);
         }
@@ -810,7 +860,7 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::retry(
         result.error = Error::invalid_state;
         return finish(result);
     }
-    if (state_ == State::ready)
+    if (state_ == State::ready || state_ == State::signing)
         return finish(result);
     if (++retries_ > configuration_.maximum_retries) {
         fail(result, Error::invalid_state);
@@ -830,6 +880,53 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::retry(
             result, now);
         if (state_ == State::keys)
             emit_key_request(result, now);
+    }
+    return finish(result);
+}
+PeerAuthenticationHandshake::Result
+PeerAuthenticationHandshake::complete_external_sign(SignerFailure failure,
+    std::span<const std::byte, 64> signature, Time now) noexcept
+{
+    Result result;
+    external_signer_.reset();
+    if (state_ != State::signing) {
+        result.error = Error::invalid_state;
+        return finish(result);
+    }
+    if (failure != SignerFailure::none) {
+        fail_signer(result, failure);
+        return finish(result);
+    }
+    if (!active(now)) {
+        result.error = Error::invalid_state;
+        return finish(result);
+    }
+    if (pending_sign_datagram_.size <= packet_header_size) {
+        fail_signer(result, SignerFailure::failed);
+        return finish(result);
+    }
+    auto payload = std::span {pending_sign_datagram_.bytes}.subspan(
+        packet_header_size, pending_sign_datagram_.size - packet_header_size);
+    const auto error = caller_
+        ? admission_.finish_external_confirmation(payload, signature, now)
+        : admission_.finish_external_response(payload, signature, now);
+    if (error != Error::none) {
+        fail_signer(result, SignerFailure::failed);
+        return finish(result);
+    }
+    result.outgoing[0] = pending_sign_datagram_;
+    result.size = 1U;
+    pending_sign_datagram_.size = 0U;
+    if (!caller_) {
+        state_ = State::proofs;
+        proof_deadline_ = std::min(deadline_,
+            now
+                + listener_proof_wait(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        deadline_ - started_)));
+    } else {
+        state_ = State::keys;
+        emit_key_request(result, now);
     }
     return finish(result);
 }
