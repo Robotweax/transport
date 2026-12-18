@@ -8,13 +8,23 @@ Version **0.5.2** is an ABI-compatible patch release on shared-library ABI line
 `0.5.0` and `0.5.1`; `srt_getversion()` still reports SRT API `1.5.7`).
 Applications compiled and linked against `0.5.0` or `0.5.1` can drop in the
 `0.5.2` shared library without recompiling (`find_package(RobotweaxSRT 0.5
-CONFIG REQUIRED)`), verified automatically by the new `REG-ABI-01` CI gate. To
-upgrade from `0.4.0` or earlier, rebuild applications and dependencies against
+CONFIG REQUIRED)`). On Linux and macOS, the `REG-ABI-01` CI gate runs an
+unchanged C11 binary built against `0.5.0` with the `0.5.2` shared library.
+The gate does not run a separate `0.5.1` binary.
+
+To upgrade from `0.4.0` or earlier, rebuild applications and dependencies against
 ABI line `0.5`. On Windows, run the `0.5.2` SDK installer for each installed
 crypto backend; it reuses the registered installation directory and
 backend-specific SDK environment variable. OpenSSL remains the default crypto
 backend. The [changelog](../CHANGELOG.md) lists every change with its pull
 request.
+
+## Security audit and release scope
+
+The project owner conducted the Stage B security review of peer authentication,
+ACP1, and authenticated connection groups for `0.5.0`. An independent external
+security audit remains planned for a later release. See the
+[security policy](../SECURITY.md) for details.
 
 ## Highlights and migration checks
 
@@ -33,13 +43,17 @@ request.
 - **AES-GCM byte statistics now include the 16-byte authentication tag ([#679](https://github.com/Robotweax/transport/pull/679)):**
   When `SRTO_CRYPTOMODE=2` (`AES-GCM`) is active, `byteSent*`, `byteRecv*`, and
   `byteRecvUnique*` in `SRT_TRACEBSTATS` include the 16-byte wire authentication
-  tag (`+16` bytes per DATA packet; total per-DATA overhead is 60 bytes on IPv4
-  and 80 bytes on IPv6), matching `PacketPacer` and `SRTO_MAXREXMITBW`. See
+  tag. Total overhead per DATA packet is 60 bytes on IPv4 and 80 bytes on IPv6.
+  `PacketPacer` and `SRTO_MAXREXMITBW` also count the tag but exclude IP and UDP
+  headers by default. Set `SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP=true` before
+  connecting to include those headers in both bandwidth limits. See
   [Statistics](statistics.md#packet-and-byte-accounting).
 - **Explicit `SRT_REJ_BACKLOG` on full accept queue ([#674](https://github.com/Robotweax/transport/pull/674)):**
-  When a listener's accept queue is full, incoming handshakes now receive an
-  explicit `SRT_REJ_BACKLOG` (wire code `1005`) rejection instead of being
-  dropped silently, enabling faster caller failover and diagnostics.
+  When the accept queue is full, the listener sends `SRT_REJ_BACKLOG` (wire
+  code `1005`) while its per-source and global rejection budgets allow.
+  If either budget runs out, the listener silently drops the request and
+  increments `drops_backlog_full`. Callers should handle both an explicit
+  rejection and a connection timeout.
 - **Peer-authentication caller error on `SRT_REJ_BADSECRET` ([#674](https://github.com/Robotweax/transport/pull/674)):**
   When a peer-authenticated listener rejects a caller with `SRT_REJ_BADSECRET`,
   `srt_connect()` now reports `SRT_ESECFAIL` (with `srt_getrejectreason()`

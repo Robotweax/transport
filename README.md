@@ -32,8 +32,8 @@ automated offline post-quantum release signing (`ML-DSA-87` /
 authentication, and the MPEG-TS Service Filter are compiled in by default while
 staying runtime opt-in and off by default on new sockets. Connection group
 admission remains disabled by default on listeners. See the
-[release notes](docs/release-notes-0.5.2.md) for details and audit-scope
-disclosures.
+[release notes](docs/release-notes-0.5.2.md) for details, including the
+[scope of the security review](docs/release-notes-0.5.2.md#security-audit-and-release-scope).
 
 | Axis | Robotweax Transport 0.5.2 |
 | --- | --- |

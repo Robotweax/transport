@@ -46,9 +46,10 @@ version returned by `srt_getversion()`.
   added per-IP flood fairness, configurable stale-setup eviction
   (`SRTO_ROBOTWEAX_PEERAUTH_STALE_MS`), cumulative listener admission counters
   (`SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS`), one-shot `evictions_stale`
-  accounting, explicit `SRT_REJ_BACKLOG` (wire `1005`) rejections on full
-  accept queues instead of silent drops, and `SRT_ESECFAIL` on PeerAuth caller
-  `SRT_REJ_BADSECRET` rejections.
+  accounting, rate-limited `SRT_REJ_BACKLOG` (wire `1005`) rejections on full
+  accept queues, and `SRT_ESECFAIL` on PeerAuth caller `SRT_REJ_BADSECRET`
+  rejections. When the rejection budget runs out, the listener silently drops
+  further requests to the full queue and increments `drops_backlog_full`.
 - External P-256 ECDSA signer, signing-context registry, and accepted-socket
   reporting ([#675](https://github.com/Robotweax/transport/pull/675),
   [#681](https://github.com/Robotweax/transport/pull/681)):
