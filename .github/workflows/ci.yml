@@ -1326,6 +1326,7 @@ jobs:
           grep -Fqx 'ENABLE_AEAD_API_PREVIEW:BOOL=ON' build-default-shared/CMakeCache.txt
           grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1:BOOL=ON' build-default-shared/CMakeCache.txt
           grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH:BOOL=ON' build-default-shared/CMakeCache.txt
+          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2:BOOL=OFF' build-default-shared/CMakeCache.txt
       - name: Test minimal AEAD opt-out shared library (Linux)
         if: runner.os == 'Linux' && (needs.changes.outputs.aead_platform == 'true' || needs.changes.outputs.shared == 'true')
         shell: bash
@@ -1340,6 +1341,7 @@ jobs:
           grep -Fqx 'ENABLE_AEAD_API_PREVIEW:BOOL=OFF' build-minimal-aead-off/CMakeCache.txt
           grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1:BOOL=OFF' build-minimal-aead-off/CMakeCache.txt
           grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH:BOOL=OFF' build-minimal-aead-off/CMakeCache.txt
+          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2:BOOL=OFF' build-minimal-aead-off/CMakeCache.txt
           cmake --build build-minimal-aead-off --parallel 4 \
             --target robotweax_srt_shared_lifecycle_tests \
             robotweax_srt_global_lifecycle_tests \
@@ -1455,6 +1457,7 @@ jobs:
           -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON
           -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON
           -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON
+          -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON
           -DROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES=ON
@@ -2828,6 +2831,26 @@ jobs:
           grep -q public_test_hooks "$RUNNER_TEMP/peerauth-hooks-symbols.txt"
           ./build-peerauth-hooks/robotweax_srt_tests --include order_free
           ./build-peerauth-hooks/robotweax_srt_tests --include peer_auth_public_opt_in_test_hooks
+      - name: Test experimental PEERAUTH v2-KEM foundation and Draft-11 KATs (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2:BOOL=OFF' build-experimental/CMakeCache.txt
+          cmake -S . -B build-peerauth-v2 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_AEAD_API_PREVIEW=ON \
+            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
+            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
+            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON \
+            -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
+            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
+          cmake --build build-peerauth-v2 \
+            --parallel ${{ runner.os == 'macOS' && '3' || '4' }} \
+            --target robotweax_srt_peer_auth_v2_kat_tests
+          ctest --test-dir build-peerauth-v2 -C Release \
+            --no-tests=error --output-on-failure \
+            -R "^robotweax_srt_peer_auth_v2_kat_tests$"
       - name: Run targeted Hybrid control gates and soak (Unix)
         if: runner.os != 'Windows'
         shell: bash

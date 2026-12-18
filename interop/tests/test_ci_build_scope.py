@@ -190,6 +190,7 @@ class CiBuildScopeTests(unittest.TestCase):
             "-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON",
             "-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON",
             "-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON",
+            "-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON",
             "-DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON",
             "-DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON",
             "-DROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES=ON",
@@ -227,6 +228,7 @@ class CiBuildScopeTests(unittest.TestCase):
         self.assertIn("ENABLE_AEAD_API_PREVIEW:BOOL=ON", body)
         self.assertIn("ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1:BOOL=ON", body)
         self.assertIn("ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH:BOOL=ON", body)
+        self.assertIn("ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2:BOOL=OFF", body)
         self.assertIn("build-minimal-aead-off", body)
         self.assertIn("-DENABLE_AEAD_API_PREVIEW=OFF", body)
         self.assertIn("for mode in ON OFF; do", body)

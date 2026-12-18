@@ -75,6 +75,93 @@ public:
 };
 #endif
 
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+// A prepared keyed authenticator owning provider-specific HMAC-SHA384 state.
+// compute() accepts multi-chunk inputs to avoid contiguous staging copies and
+// is allocation-free.
+class MessageAuthenticator384 {
+public:
+    virtual ~MessageAuthenticator384() = default;
+
+    [[nodiscard]] virtual Error compute(
+        std::span<const std::span<const std::byte>> chunks,
+        std::span<std::byte, 48> output) noexcept = 0;
+};
+
+// Owns a provider-native X25519 private key; destruction releases/erases it.
+// No raw private-key export. agree() enforces canonical peer public-key
+// validation (bit 255 == 0, u < 2^255 - 19, not a low-order point) and rejects
+// an all-zero shared secret before returning.
+class X25519Key {
+public:
+    virtual ~X25519Key() = default;
+
+    [[nodiscard]] virtual Error public_key(
+        std::span<std::byte, 32> output) noexcept = 0;
+    [[nodiscard]] virtual Error agree(std::span<const std::byte, 32> peer,
+        std::span<std::byte, 32> secret) noexcept = 0;
+};
+
+// Owns a provider-native NIST P-384 private key; destruction releases/erases
+// it. Public keys use the canonical 97-byte uncompressed SEC1 format
+// (0x04 || X[48] || Y[48]). agree() enforces the raw 0x04 prefix and curve
+// membership before ECDH and rejects an all-zero shared secret.
+class P384Key {
+public:
+    virtual ~P384Key() = default;
+
+    [[nodiscard]] virtual Error public_key(
+        std::span<std::byte, 97> output) noexcept = 0;
+    [[nodiscard]] virtual Error agree(std::span<const std::byte, 97> peer,
+        std::span<std::byte, 48> secret) noexcept = 0;
+};
+
+enum class MlKemParameterSet : std::uint8_t {
+    ml_kem_768 = 1,
+    ml_kem_1024 = 2,
+};
+
+[[nodiscard]] constexpr std::size_t mlkem_encapsulation_key_size(
+    MlKemParameterSet parameter_set) noexcept
+{
+    switch (parameter_set) {
+    case MlKemParameterSet::ml_kem_768:
+        return 1184U;
+    case MlKemParameterSet::ml_kem_1024:
+        return 1568U;
+    }
+    return 0U;
+}
+
+[[nodiscard]] constexpr std::size_t mlkem_ciphertext_size(
+    MlKemParameterSet parameter_set) noexcept
+{
+    switch (parameter_set) {
+    case MlKemParameterSet::ml_kem_768:
+        return 1088U;
+    case MlKemParameterSet::ml_kem_1024:
+        return 1568U;
+    }
+    return 0U;
+}
+
+// Owns a provider-native FIPS 203 ML-KEM decapsulation key. Destruction
+// releases/erases key material. decapsulate() rejects ciphertexts whose length
+// does not match the parameter set and delegates FIPS 203 implicit rejection
+// to the underlying provider.
+class MlKemKey {
+public:
+    virtual ~MlKemKey() = default;
+
+    [[nodiscard]] virtual MlKemParameterSet parameter_set() const noexcept = 0;
+    [[nodiscard]] virtual Error encapsulation_key(
+        std::span<std::byte> output, std::size_t& bytes_written) noexcept = 0;
+    [[nodiscard]] virtual Error decapsulate(
+        std::span<const std::byte> ciphertext,
+        std::span<std::byte, 32> shared_secret) noexcept = 0;
+};
+#endif
+
 // This is the only boundary between the SRT protocol implementation and a
 // cryptographic library. Expensive key setup happens when a key is installed,
 // not in the per-packet path.
@@ -140,6 +227,147 @@ public:
         std::span<const std::byte>, std::span<std::byte, 32> output) noexcept
     {
         secure_erase(output);
+        return Error::unsupported;
+    }
+#endif
+
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    // Optional primitives for experimental PEERAUTH v2-KEM, ACP1 v2, and
+    // session key exporter (requires OpenSSL >= 3.5). Providers without support
+    // fail closed and erase outputs.
+    [[nodiscard]] virtual Error sha384(
+        std::span<const std::byte>, std::span<std::byte, 48> output) noexcept
+    {
+        secure_erase(output);
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error hmac_sha384(std::span<const std::byte>,
+        std::span<const std::byte>, std::span<std::byte, 48> output) noexcept
+    {
+        secure_erase(output);
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error make_hmac_sha384(std::span<const std::byte>,
+        std::unique_ptr<MessageAuthenticator384>& authenticator) noexcept
+    {
+        authenticator.reset();
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error hkdf_extract_sha384(std::span<const std::byte>,
+        std::span<const std::byte>, std::span<std::byte, 48> prk) noexcept
+    {
+        secure_erase(prk);
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error hkdf_expand_sha384(std::span<const std::byte>,
+        std::span<const std::byte>, std::span<std::byte> output) noexcept
+    {
+        secure_erase(output);
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error hkdf_extract_and_expand_sha384(
+        std::span<const std::byte>, std::span<const std::byte>,
+        std::span<const std::byte>, std::span<std::byte> output) noexcept
+    {
+        secure_erase(output);
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error generate_x25519_key(
+        std::unique_ptr<X25519Key>& key) noexcept
+    {
+        key.reset();
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error import_x25519_key(
+        std::span<const std::byte, 32>,
+        std::unique_ptr<X25519Key>& key) noexcept
+    {
+        key.reset();
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error validate_x25519_public_key(
+        std::span<const std::byte, 32>) noexcept
+    {
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error validate_x25519_static_public_key(
+        std::span<const std::byte, 32>) noexcept
+    {
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error generate_p384_key(
+        std::unique_ptr<P384Key>& key) noexcept
+    {
+        key.reset();
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error import_p384_key(
+        std::span<const std::byte, 48>, std::unique_ptr<P384Key>& key) noexcept
+    {
+        key.reset();
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error validate_p384_public_key(
+        std::span<const std::byte>) noexcept
+    {
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error generate_mlkem_key(
+        MlKemParameterSet, std::unique_ptr<MlKemKey>& key) noexcept
+    {
+        key.reset();
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error import_mlkem_seed(MlKemParameterSet,
+        std::span<const std::byte, 64>, std::unique_ptr<MlKemKey>& key) noexcept
+    {
+        key.reset();
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error validate_mlkem_encapsulation_key(
+        MlKemParameterSet, std::span<const std::byte>) noexcept
+    {
+        return Error::unsupported;
+    }
+
+    [[nodiscard]] virtual Error encapsulate_mlkem(MlKemParameterSet,
+        std::span<const std::byte>, std::span<std::byte> ciphertext,
+        std::size_t& ciphertext_written,
+        std::span<std::byte, 32> shared_secret) noexcept
+    {
+        ciphertext_written = 0U;
+        secure_erase(ciphertext);
+        secure_erase(shared_secret);
+        return Error::unsupported;
+    }
+
+    // Deterministic FIPS 203 ML-KEM.Encaps_internal(ek, m) using a caller-
+    // supplied 32-byte randomness seed (for Known-Answer Tests only; live
+    // protocol handshakes must always call encapsulate_mlkem()).
+    [[nodiscard]] virtual Error encapsulate_mlkem_deterministic(
+        MlKemParameterSet, std::span<const std::byte>,
+        std::span<const std::byte, 32>, std::span<std::byte> ciphertext,
+        std::size_t& ciphertext_written,
+        std::span<std::byte, 32> shared_secret) noexcept
+    {
+        ciphertext_written = 0U;
+        secure_erase(ciphertext);
+        secure_erase(shared_secret);
         return Error::unsupported;
     }
 #endif
