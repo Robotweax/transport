@@ -130,6 +130,21 @@ struct Bw02Measurement {
     ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1 sender_telemetry {};
 };
 
+// Keep polling the receiver at least every 500 us, but wake exactly at
+// earlier send deadlines. On Windows each interval starts at the actual
+// submission time, so rounding every wake to a fixed tick lowers the rate.
+void advance_pacing_clock(std::uint64_t& now_us, std::uint64_t end_us,
+    const RuntimePollResult& sender_poll)
+{
+    auto step = std::min<std::uint64_t>(500U, end_us - now_us);
+    if (sender_poll.next_work_delay
+        && sender_poll.next_work_delay->count() > 0) {
+        step = std::min(step,
+            static_cast<std::uint64_t>(sender_poll.next_work_delay->count()));
+    }
+    now_us += step;
+}
+
 Bw02Measurement run_bw02_deterministic(
     CryptoMode mode, bool include_ip_udp, IpAddressFamily family)
 {
@@ -217,10 +232,8 @@ Bw02Measurement run_bw02_deterministic(
     }
 
     Bw02Measurement result {};
-    // Step 1.000 s at 500 us ticks, feeding sender whenever send ring has room
-    // and relaying every datagram immediately so ACKs keep the window open.
+    // Keep the sender backlogged for one second and relay ACKs immediately.
     constexpr std::uint64_t duration_us = 1'000'000U;
-    constexpr std::uint64_t step_us = 500U;
     const std::uint64_t end_us = now_us + duration_us;
     std::array<std::byte, 2048> drain_buf {};
 
@@ -232,7 +245,7 @@ Bw02Measurement run_bw02_deterministic(
                 break;
             }
         }
-        (void)sender.poll();
+        const auto sender_poll = sender.poll();
         for (const auto& datagram : take_datagrams(sender_out)) {
             const auto decoded = decode_packet(datagram);
             if (decoded && decoded.packet.kind == PacketKind::data) {
@@ -248,7 +261,7 @@ Bw02Measurement run_bw02_deterministic(
         for (const auto& datagram : take_datagrams(receiver_out)) {
             deliver_datagram(sender, datagram, sender_peer);
         }
-        now_us += step_us;
+        advance_pacing_clock(now_us, end_us, sender_poll);
     }
 
     populate_trace_statistics(
@@ -506,7 +519,7 @@ TEST(reg_l01_post_2s_stall_reopen_burst_and_late_wake_telemetry)
                         }
                     }
                 }
-                (void)sender.poll();
+                const auto sender_poll = sender.poll();
                 for (const auto& datagram : take_datagrams(sender_out)) {
                     deliver_datagram(receiver, datagram, receiver_peer);
                 }
@@ -517,7 +530,7 @@ TEST(reg_l01_post_2s_stall_reopen_burst_and_late_wake_telemetry)
                 for (const auto& datagram : take_datagrams(receiver_out)) {
                     deliver_datagram(sender, datagram, sender_peer);
                 }
-                now_us += 500U;
+                advance_pacing_clock(now_us, target, sender_poll);
             }
             return sender.transport_telemetry().wire_bytes_sent - start_bytes;
         };
