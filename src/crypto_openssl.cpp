@@ -16,6 +16,9 @@
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "crypto_openssl_p256.hpp"
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#include "crypto_openssl_peerauth_v2.hpp"
+#endif
 
 namespace robotweax::srt {
 namespace {
@@ -583,6 +586,135 @@ public:
             return Error::none;
         secure_erase(output);
         return Error::cryptographic_failure;
+    }
+#endif
+
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    Error sha384(std::span<const std::byte> input,
+        std::span<std::byte, 48> output) noexcept override
+    {
+        return openssl_peer_auth_v2::sha384(input, output);
+    }
+
+    Error hmac_sha384(std::span<const std::byte> key,
+        std::span<const std::byte> input,
+        std::span<std::byte, 48> output) noexcept override
+    {
+        return openssl_peer_auth_v2::hmac_sha384(key, input, output);
+    }
+
+    Error make_hmac_sha384(std::span<const std::byte> key,
+        std::unique_ptr<MessageAuthenticator384>& authenticator) noexcept
+        override
+    {
+        return openssl_peer_auth_v2::make_hmac_sha384(key, authenticator);
+    }
+
+    Error hkdf_extract_sha384(std::span<const std::byte> salt,
+        std::span<const std::byte> ikm,
+        std::span<std::byte, 48> prk) noexcept override
+    {
+        return openssl_peer_auth_v2::hkdf_extract_sha384(salt, ikm, prk);
+    }
+
+    Error hkdf_expand_sha384(std::span<const std::byte> prk,
+        std::span<const std::byte> info,
+        std::span<std::byte> output) noexcept override
+    {
+        return openssl_peer_auth_v2::hkdf_expand_sha384(prk, info, output);
+    }
+
+    Error hkdf_extract_and_expand_sha384(std::span<const std::byte> salt,
+        std::span<const std::byte> ikm, std::span<const std::byte> info,
+        std::span<std::byte> output) noexcept override
+    {
+        return openssl_peer_auth_v2::hkdf_extract_and_expand_sha384(
+            salt, ikm, info, output);
+    }
+
+    Error generate_x25519_key(std::unique_ptr<X25519Key>& key) noexcept override
+    {
+        return openssl_peer_auth_v2::generate_x25519(key);
+    }
+
+    Error import_x25519_key(std::span<const std::byte, 32> private_key,
+        std::unique_ptr<X25519Key>& key) noexcept override
+    {
+        return openssl_peer_auth_v2::import_x25519(private_key, key);
+    }
+
+    Error validate_x25519_public_key(
+        std::span<const std::byte, 32> public_key) noexcept override
+    {
+        return openssl_peer_auth_v2::is_canonical_x25519_public_key(public_key)
+            ? Error::none
+            : Error::invalid_key_material;
+    }
+
+    Error validate_x25519_static_public_key(
+        std::span<const std::byte, 32> public_key) noexcept override
+    {
+        return openssl_peer_auth_v2::validate_x25519_static_public(public_key);
+    }
+
+    Error generate_p384_key(std::unique_ptr<P384Key>& key) noexcept override
+    {
+        return openssl_peer_auth_v2::generate_p384(key);
+    }
+
+    Error import_p384_key(std::span<const std::byte, 48> private_scalar,
+        std::unique_ptr<P384Key>& key) noexcept override
+    {
+        return openssl_peer_auth_v2::import_p384(private_scalar, key);
+    }
+
+    Error validate_p384_public_key(
+        std::span<const std::byte> public_key) noexcept override
+    {
+        openssl_peer_auth_v2::Key parsed;
+        return openssl_peer_auth_v2::import_p384_public(public_key, parsed);
+    }
+
+    Error generate_mlkem_key(MlKemParameterSet parameter_set,
+        std::unique_ptr<MlKemKey>& key) noexcept override
+    {
+        return openssl_peer_auth_v2::generate_mlkem(parameter_set, key);
+    }
+
+    Error import_mlkem_seed(MlKemParameterSet parameter_set,
+        std::span<const std::byte, 64> seed,
+        std::unique_ptr<MlKemKey>& key) noexcept override
+    {
+        return openssl_peer_auth_v2::import_mlkem_seed(
+            parameter_set, seed, key);
+    }
+
+    Error validate_mlkem_encapsulation_key(MlKemParameterSet parameter_set,
+        std::span<const std::byte> encapsulation_key) noexcept override
+    {
+        return openssl_peer_auth_v2::validate_mlkem_public(
+            parameter_set, encapsulation_key);
+    }
+
+    Error encapsulate_mlkem(MlKemParameterSet parameter_set,
+        std::span<const std::byte> encapsulation_key,
+        std::span<std::byte> ciphertext, std::size_t& ciphertext_written,
+        std::span<std::byte, 32> shared_secret) noexcept override
+    {
+        return openssl_peer_auth_v2::encapsulate_mlkem_impl(parameter_set,
+            encapsulation_key, {}, ciphertext, ciphertext_written,
+            shared_secret);
+    }
+
+    Error encapsulate_mlkem_deterministic(MlKemParameterSet parameter_set,
+        std::span<const std::byte> encapsulation_key,
+        std::span<const std::byte, 32> randomness_ikme,
+        std::span<std::byte> ciphertext, std::size_t& ciphertext_written,
+        std::span<std::byte, 32> shared_secret) noexcept override
+    {
+        return openssl_peer_auth_v2::encapsulate_mlkem_impl(parameter_set,
+            encapsulation_key, randomness_ikme, ciphertext, ciphertext_written,
+            shared_secret);
     }
 #endif
 

@@ -81,6 +81,9 @@ endif()
 option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH
     "Build pinned-key caller/listener peer authentication (PEERAUTH; runtime opt-in, default OFF)"
     ${ROBOTWEAX_SRT_PEERAUTH_DEFAULT})
+option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2
+    "Enable experimental PEERAUTH v2-KEM, ACP1 v2, and session key exporter (requires OpenSSL >= 3.5)"
+    OFF)
 option(ROBOTWEAX_SRT_ENABLE_TEST_HOOKS
     "Compile test-only public API fault-injection hooks into librobotweax-srt (MUST remain OFF in release builds)"
     OFF)
@@ -147,6 +150,21 @@ if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH AND NOT ROBOTWEAX_SRT_ENABLE_EXPER
     message(FATAL_ERROR "Experimental peer authentication requires ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON")
 endif()
 
+if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+    if(NOT ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
+        message(FATAL_ERROR
+            "Experimental PEERAUTH v2-KEM requires ROBOTWEAX_SRT_CRYPTO_BACKEND=openssl (OpenSSL >= 3.5)")
+    endif()
+    if(NOT ENABLE_AEAD_API_PREVIEW)
+        message(FATAL_ERROR
+            "Experimental PEERAUTH v2-KEM requires ENABLE_AEAD_API_PREVIEW=ON")
+    endif()
+    if(NOT ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1)
+        message(FATAL_ERROR
+            "Experimental PEERAUTH v2-KEM requires ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON")
+    endif()
+endif()
+
 if(ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT AND NOT BUILD_SHARED_LIBS)
     message(FATAL_ERROR
         "ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT currently requires "
@@ -173,10 +191,15 @@ if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH
 endif()
 if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
     set(ROBOTWEAX_SRT_CRYPTO_BACKEND_ID 1)
-    find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+        set(ROBOTWEAX_SRT_OPENSSL_MIN_VERSION "3.5")
+    else()
+        set(ROBOTWEAX_SRT_OPENSSL_MIN_VERSION "3.0")
+    endif()
+    find_package(OpenSSL ${ROBOTWEAX_SRT_OPENSSL_MIN_VERSION} REQUIRED COMPONENTS Crypto)
     set(ROBOTWEAX_SRT_CRYPTO_SOURCE src/crypto_openssl.cpp)
     set(ROBOTWEAX_SRT_CRYPTO_LIBRARY OpenSSL::Crypto)
-    set(ROBOTWEAX_SRT_PC_CRYPTO_REQUIRES "libcrypto >= 3.0")
+    set(ROBOTWEAX_SRT_PC_CRYPTO_REQUIRES "libcrypto >= ${ROBOTWEAX_SRT_OPENSSL_MIN_VERSION}")
     if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
         include(CheckCXXSourceCompiles)
         include(CMakePushCheckState)
@@ -197,6 +220,67 @@ if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
         cmake_pop_check_state()
         if(NOT ROBOTWEAX_SRT_OPENSSL_PEERAUTH_SUPPORTED)
             message(FATAL_ERROR "Experimental peer authentication requires OpenSSL P-256 support")
+        endif()
+    endif()
+    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+        include(CheckCXXSourceCompiles)
+        include(CheckCXXSourceRuns)
+        include(CMakePushCheckState)
+        cmake_push_check_state(RESET)
+        set(CMAKE_REQUIRED_LIBRARIES OpenSSL::Crypto)
+        set(_robotweax_srt_peerauth_v2_probe "
+            #include <openssl/core_names.h>
+            #include <openssl/ec.h>
+            #include <openssl/evp.h>
+            #include <openssl/kdf.h>
+            #include <openssl/obj_mac.h>
+            #include <openssl/params.h>
+            #ifdef OPENSSL_NO_EC
+            #error OpenSSL elliptic curve support is required
+            #endif
+            int main() {
+                EVP_KEM* kem768 = EVP_KEM_fetch(nullptr, \"ML-KEM-768\", nullptr);
+                EVP_KEM* kem1024 = EVP_KEM_fetch(nullptr, \"ML-KEM-1024\", nullptr);
+                EVP_KDF* hkdf = EVP_KDF_fetch(nullptr, \"HKDF\", nullptr);
+                EVP_PKEY_CTX* x25519 = EVP_PKEY_CTX_new_from_name(nullptr, \"X25519\", nullptr);
+                EC_GROUP* p384 = EC_GROUP_new_by_curve_name(NID_secp384r1);
+                const char* seed_param = OSSL_PKEY_PARAM_ML_KEM_SEED;
+                const char* ikme_param = OSSL_KEM_PARAM_IKME;
+                EVP_KDF_CTX* ctx = hkdf ? EVP_KDF_CTX_new(hkdf) : nullptr;
+                int mode = EVP_KDF_HKDF_MODE_EXTRACT_AND_EXPAND;
+                char digest[] = \"SHA384\";
+                unsigned char key[48] = {1};
+                unsigned char output[48] = {};
+                OSSL_PARAM params[] = {
+                    OSSL_PARAM_construct_int(OSSL_KDF_PARAM_MODE, &mode),
+                    OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, digest, 0),
+                    OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, key, sizeof(key)),
+                    OSSL_PARAM_construct_end()
+                };
+                const bool ok = kem768 != nullptr && kem1024 != nullptr
+                    && ctx != nullptr && x25519 != nullptr && p384 != nullptr
+                    && seed_param != nullptr && ikme_param != nullptr
+                    && EVP_KDF_derive(ctx, output, sizeof(output), params) == 1;
+                EVP_KDF_CTX_free(ctx);
+                EC_GROUP_free(p384);
+                EVP_PKEY_CTX_free(x25519);
+                EVP_KDF_free(hkdf);
+                EVP_KEM_free(kem1024);
+                EVP_KEM_free(kem768);
+                return ok ? 0 : 1;
+            }")
+        if(CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
+            # Without an emulator we can only check the target headers and linkage.
+            check_cxx_source_compiles("${_robotweax_srt_peerauth_v2_probe}"
+                ROBOTWEAX_SRT_OPENSSL_PEERAUTH_V2_HKDF_SHA384_SUPPORTED)
+        else()
+            check_cxx_source_runs("${_robotweax_srt_peerauth_v2_probe}"
+                ROBOTWEAX_SRT_OPENSSL_PEERAUTH_V2_HKDF_SHA384_SUPPORTED)
+        endif()
+        cmake_pop_check_state()
+        if(NOT ROBOTWEAX_SRT_OPENSSL_PEERAUTH_V2_HKDF_SHA384_SUPPORTED)
+            message(FATAL_ERROR
+                "Experimental PEERAUTH v2-KEM requires OpenSSL >= 3.5 with ML-KEM-768, ML-KEM-1024, X25519, P-384, and HKDF-SHA384 support")
         endif()
     endif()
 elseif(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
@@ -413,6 +497,12 @@ if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
         src/compat/ag1_observer.cpp
         src/compat/ag1_configuration.cpp)
     target_compile_definitions(robotweax_srt PUBLIC ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)
+endif()
+if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+    target_sources(robotweax_srt PRIVATE
+        src/peer_authentication_v2.cpp
+        src/peer_authentication_v2_codec.cpp)
+    target_compile_definitions(robotweax_srt PUBLIC ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
 endif()
 if(ROBOTWEAX_SRT_ENABLE_AG1_LOCK_DIAGNOSTICS)
     target_compile_definitions(robotweax_srt
@@ -999,6 +1089,35 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1)
             target_compile_definitions(robotweax_srt_tests PRIVATE ROBOTWEAX_SRT_PRIVATE_AG1_P1)
         endif()
+    endif()
+    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+        add_executable(robotweax_srt_peer_auth_v2_kat_tests
+            tests/test_main.cpp
+            tests/test_peerauth_v2_kat.cpp)
+        target_compile_features(robotweax_srt_peer_auth_v2_kat_tests PRIVATE cxx_std_20)
+        target_include_directories(robotweax_srt_peer_auth_v2_kat_tests
+            PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(robotweax_srt_peer_auth_v2_kat_tests PRIVATE
+            ROBOTWEAX_SRT_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+        target_link_libraries(robotweax_srt_peer_auth_v2_kat_tests
+            PRIVATE RobotweaxSRT::srt Threads::Threads)
+        if(MSVC)
+            target_compile_options(robotweax_srt_peer_auth_v2_kat_tests PRIVATE /W4 /permissive-)
+            if(ROBOTWEAX_SRT_WARNINGS_AS_ERRORS)
+                target_compile_options(robotweax_srt_peer_auth_v2_kat_tests PRIVATE /WX)
+            endif()
+        else()
+            target_compile_options(robotweax_srt_peer_auth_v2_kat_tests PRIVATE
+                -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+                -Wshadow -Wold-style-cast -Wnull-dereference)
+            if(ROBOTWEAX_SRT_WARNINGS_AS_ERRORS)
+                target_compile_options(robotweax_srt_peer_auth_v2_kat_tests PRIVATE -Werror)
+            endif()
+        endif()
+        add_test(NAME robotweax_srt_peer_auth_v2_kat_tests
+            COMMAND robotweax_srt_peer_auth_v2_kat_tests)
+        set_tests_properties(robotweax_srt_peer_auth_v2_kat_tests PROPERTIES
+            TIMEOUT 60 LABELS "encryption;experimental;peerauth;peerauth-v2;kat")
     endif()
     target_compile_definitions(robotweax_srt_tests PRIVATE
         ROBOTWEAX_SRT_MAX_GROUP_MEMBERS=${ROBOTWEAX_SRT_MAX_GROUP_MEMBERS}
@@ -3260,6 +3379,9 @@ if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1)
 endif()
 if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
     string(APPEND ROBOTWEAX_SRT_PC_CFLAGS " -DROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH")
+endif()
+if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+    string(APPEND ROBOTWEAX_SRT_PC_CFLAGS " -DROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2")
 endif()
 if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL)
     string(APPEND ROBOTWEAX_SRT_PC_CFLAGS " -DROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL")
