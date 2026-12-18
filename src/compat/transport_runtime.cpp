@@ -3849,7 +3849,10 @@ RuntimePollResult ConnectionRuntime::group_budget_poll_result(
     }
     if (const auto deadline = session_.next_tail_probe_due())
         bound(*deadline);
-    if (const auto deadline = session_.next_total_abandonment_probe_deadline())
+    // A due probe cannot bypass the pending group datagram. Wake for
+    // a future cooldown, then let the group budget govern further waits.
+    if (const auto deadline = session_.next_total_abandonment_probe_deadline();
+        deadline && *deadline > now)
         bound(*deadline);
     return {.immediate_work = delay.count() == 0, .next_work_delay = delay};
 }
@@ -7842,8 +7845,11 @@ RuntimePollResult ConnectionRuntime::poll_locked() noexcept
             if (const auto probe_due = session_.next_tail_probe_due()) {
                 bound_probe(*probe_due);
             }
+            // An abandonment probe sends new DATA. Until KMRSP arrives,
+            // its expired cooldown cannot make the sender runnable.
             if (const auto probe_due =
-                    session_.next_total_abandonment_probe_deadline()) {
+                    session_.next_total_abandonment_probe_deadline();
+                probe_due && !crypto_blocked) {
                 bound_probe(*probe_due);
             }
             return {.next_work_delay = retirement_delay,

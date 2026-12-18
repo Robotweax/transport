@@ -828,7 +828,7 @@ TEST(reg_j02_listener_sender_public_api_non_secdist_relay)
         return srt_connect(cleanup.caller,
             reinterpret_cast<const sockaddr*>(&relay_addr), sizeof(relay_addr));
     });
-    cleanup.accepted = srt_accept(cleanup.listener, nullptr, nullptr);
+    cleanup.accepted = srt_accept_bond(&cleanup.listener, 1, timeout_ms);
     REQUIRE(cleanup.accepted != SRT_INVALID_SOCK);
     REQUIRE_EQ(connect_future.get(), 0);
 
@@ -1339,6 +1339,93 @@ TEST(reg_f04_e4_total_abandonment_probe_deadline_bounds_runtime_poll_wait)
     REQUIRE(saw_probe2);
 }
 
+TEST(reg_f04_e4_abandonment_probe_waits_for_directional_key)
+{
+    const CryptoConfiguration config {
+        .passphrase = "reg-f04-probe-wait",
+        .key_length = 16,
+    };
+    CryptoSession caller {config};
+    auto listener = std::make_shared<CryptoSession>(config);
+    REQUIRE_EQ(caller.start_initiator(), Error::none);
+    REQUIRE_EQ(listener->accept_key_material(
+                   caller.pending_key_material(), true, false),
+        Error::none);
+    REQUIRE_EQ(caller.acknowledge_key_material(
+                   listener->key_material_response(), true),
+        Error::none);
+    REQUIRE(listener->directional_key_pending());
+
+    const auto channel = std::make_shared<DatagramChannel>();
+    CapturedDatagrams output;
+    channel->set_send_hook_for_testing(capture_datagram, &output);
+    std::uint64_t now = 1'000'000U;
+    ConnectionRuntime sender {{
+        .channel = channel,
+        .peer = Ipv4Endpoint {.address = {192, 0, 2, 131}, .port = 9231},
+        .peer_socket_id = 8303,
+        .initial_sequence = SequenceNumber {400U},
+        .flow_window_packets = 2,
+        .peer_flow_window_packets = 2,
+        .negotiated_options =
+            {
+                .send_tsbpd = true,
+                .receive_tsbpd = true,
+                .too_late_packet_drop = true,
+                .sender_too_late_packet_drop = true,
+                .receive_delay_milliseconds = 120U,
+                .peer_receive_delay_milliseconds = 120U,
+            },
+        .origin = ConnectionRuntime::Clock::now(),
+        .handshake_arrival_microseconds = now,
+        .crypto = listener,
+        .now_function = injected_now,
+        .now_context = &now,
+    }};
+
+    // Expire the entire peer window before KMRSP. The third packet is
+    // eligible for an abandonment probe but cannot be encrypted yet.
+    const std::array<std::byte, 16> payload {};
+    for (const int ttl : {20, 20, -1}) {
+        REQUIRE_EQ(
+            sender.queue_message(payload, 0, true, false, -1, ttl).status,
+            MessageIoStatus::success);
+    }
+    (void)sender.poll();
+    const auto initial = take_datagrams(output);
+    REQUIRE(
+        std::any_of(initial.begin(), initial.end(), is_key_material_request));
+    now += 30'000U;
+    (void)sender.poll();
+    (void)sender.poll();
+    for (int i = 0; i < 3; ++i) {
+        const auto wait = sender.poll();
+        REQUIRE(!wait.immediate_work);
+        REQUIRE(!wait.next_work_delay || wait.next_work_delay->count() > 0);
+        now += 1'000U;
+    }
+    const auto blocked = take_datagrams(output);
+    REQUIRE(std::none_of(blocked.begin(), blocked.end(), is_data_packet));
+    REQUIRE(
+        std::any_of(blocked.begin(), blocked.end(), is_key_material_request));
+
+    // The pending probe must still leave as soon as the key is ready.
+    REQUIRE_EQ(
+        caller.accept_key_material(listener->pending_key_material(), false),
+        Error::none);
+    REQUIRE_EQ(listener->acknowledge_key_material(
+                   caller.key_material_response(), false),
+        Error::none);
+    (void)sender.poll();
+    const auto released = take_datagrams(output);
+    REQUIRE(
+        std::any_of(released.begin(), released.end(), [](const auto& datagram) {
+            const auto packet = decode_packet(datagram);
+            return packet && packet.packet.kind == PacketKind::data
+                && packet.packet.data.sequence == SequenceNumber {402U};
+        }));
+}
+
 // REG-F-04 (WI-2 E5): File-mode congestion window ceiling is capped to
 // min(local_flow_window, peer_negotiated_flow_window).
 TEST(reg_f04_e5_file_mode_cwnd_capped_by_peer_negotiated_flow_window)
@@ -1348,7 +1435,8 @@ TEST(reg_f04_e5_file_mode_cwnd_capped_by_peer_negotiated_flow_window)
         std::uint32_t peer_fc;
         int expected_cap;
     };
-    const std::array<Case, 2> cases {{
+    const std::array<Case, 3> cases {{
+        {.local_fc = 256U, .peer_fc = 8U, .expected_cap = 8},
         {.local_fc = 256U, .peer_fc = 32U, .expected_cap = 32},
         {.local_fc = 32U, .peer_fc = 256U, .expected_cap = 32},
     }};
@@ -1394,9 +1482,14 @@ TEST(reg_f04_e5_file_mode_cwnd_capped_by_peer_negotiated_flow_window)
             .now_context = &now_us,
         }};
 
-        // Queue and ACK 128 packets with a high peer receive rate so File
-        // congestion avoidance attempts to compute cwnd >> 256; it must clamp
-        // strictly to min(local_fc, peer_fc) = 32 (not local_fc = 256).
+        const auto congestion_window = [&] {
+            SRT_TRACEBSTATS stats {};
+            populate_trace_statistics(sender.statistics(false, false), stats);
+            return stats.pktCongestionWindow;
+        };
+        REQUIRE_EQ(congestion_window(), std::min(16, tc.expected_cap));
+
+        // Force the controller through slow start and congestion avoidance.
         const std::array<std::byte, 64> payload {std::byte {0x33}};
         for (int i = 0; i < 128; ++i) {
             REQUIRE_EQ(sender.queue_message(payload, 0, true, false, -1).status,
@@ -1405,7 +1498,6 @@ TEST(reg_f04_e5_file_mode_cwnd_capped_by_peer_negotiated_flow_window)
 
         std::uint32_t next_ack_seq = 1000U;
         std::uint32_t ack_num = 1U;
-        bool checked_congestion_avoidance = false;
         for (int round = 0; round < 30; ++round) {
             for (int tick = 0; tick < 20; ++tick) {
                 now_us += 1'000U;
@@ -1440,15 +1532,12 @@ TEST(reg_f04_e5_file_mode_cwnd_capped_by_peer_negotiated_flow_window)
                 8402, static_cast<std::uint32_t>(now_us), ack_buf);
             sender.process_packet(ack, peer);
 
+            const auto window = congestion_window();
+            REQUIRE(window <= tc.expected_cap);
             if (round >= 4) {
-                SRT_TRACEBSTATS stats {};
-                populate_trace_statistics(
-                    sender.statistics(false, false), stats);
-                REQUIRE_EQ(stats.pktCongestionWindow, tc.expected_cap);
-                checked_congestion_avoidance = true;
+                REQUIRE_EQ(window, tc.expected_cap);
             }
         }
-        REQUIRE(checked_congestion_avoidance);
         REQUIRE_EQ(next_ack_seq, 1128U);
     }
 }
