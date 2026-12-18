@@ -81,6 +81,9 @@ endif()
 option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH
     "Build pinned-key caller/listener peer authentication (PEERAUTH; runtime opt-in, default OFF)"
     ${ROBOTWEAX_SRT_PEERAUTH_DEFAULT})
+option(ROBOTWEAX_SRT_ENABLE_TEST_HOOKS
+    "Compile test-only public API fault-injection hooks into librobotweax-srt (MUST remain OFF in release builds)"
+    OFF)
 option(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1
     "Build the private AG1 proof profile for synthetic verification" OFF)
 if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1 AND
@@ -530,6 +533,14 @@ endif()
 if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1)
     target_compile_definitions(robotweax_srt PUBLIC ROBOTWEAX_SRT_EXPERIMENTAL_ACP1)
 endif()
+if(ROBOTWEAX_SRT_ENABLE_TEST_HOOKS)
+    message(WARNING
+        "ROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON: test-only fault-injection hooks "
+        "are compiled into librobotweax-srt; never enable in release builds")
+    target_compile_definitions(robotweax_srt
+        PRIVATE ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS=1
+        INTERFACE $<BUILD_INTERFACE:ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS=1>)
+endif()
 if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL)
     target_compile_definitions(robotweax_srt PUBLIC ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL)
 endif()
@@ -962,7 +973,8 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             tests/test_m2_group_bound_handshake.cpp
             tests/test_m4_peerauth_flood_hardening.cpp
             tests/test_peerauth_flood_backlog_rejects.cpp
-            tests/test_peerauth_external_signer_reporting.cpp)
+            tests/test_peerauth_external_signer_reporting.cpp
+            tests/test_peerauth_order_free_and_test_hooks.cpp)
         if(CMAKE_DL_LIBS)
             target_link_libraries(robotweax_srt_tests PRIVATE ${CMAKE_DL_LIBS})
         endif()

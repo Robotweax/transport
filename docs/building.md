@@ -79,6 +79,7 @@ For unqualified mobile cross-build experiments, see
 | `ENABLE_AEAD_API_PREVIEW` | `ON` | Build the released Robotweax 0.2 AES-GCM extension API (new sockets use AUTO; set `OFF` for the minimal SRT 1.5.7 profile) |
 | `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1` | `${ENABLE_AEAD_API_PREVIEW}` (`ON`) | Build [ACP1 authenticated runtime controls](experimental-acp1.md) (`SRTO_ROBOTWEAX_ACP1_REQUIRED` defaults to false) |
 | `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH` | `ON` with ACP1 on OpenSSL or BCrypt, otherwise `OFF` | Build [pinned-key P-256 peer authentication](peer-authentication.md) (`SRTO_ROBOTWEAX_PEERAUTH_POLICY` defaults to `OFF`) |
+| `ROBOTWEAX_SRT_ENABLE_TEST_HOOKS` | `OFF` | Compile test-only public API fault-injection hooks into `librobotweax-srt` (`SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS`, `SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY`, and library reject codes `< 1000` in `srt_setrejectreason`). **Must remain `OFF` in all release and packaged builds.** |
 
 Native benchmarks and protocol tools use source-level C++ implementation
 interfaces. A shared-library build therefore requires those two options to be

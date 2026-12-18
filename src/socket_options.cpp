@@ -78,8 +78,7 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
             || (value != 0
                 && (rendezvous_ || experimental_acp1_
                     || packet_filter_configuration_.experimental()
-                    || maximum_segment_size_ < 512 || !enforced_encryption_
-                    || crypto_mode_ != CryptoMode::aes_gcm)))
+                    || maximum_segment_size_ < 512)))
             return Error::invalid_state;
         if (value != 0 && packet_filter_configuration_.enabled) {
             auto candidate = *this;
@@ -111,10 +110,7 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
     if (peer_authentication_required_
         && ((option == SocketOption::maximum_segment_size && value < 512)
             || (option == SocketOption::experimental_acp1 && value != 0)
-            || (option == SocketOption::rendezvous && value != 0)
-            || (option == SocketOption::enforced_encryption && value != 1)
-            || (option == SocketOption::crypto_mode
-                && value != static_cast<std::int64_t>(CryptoMode::aes_gcm))))
+            || (option == SocketOption::rendezvous && value != 0)))
         return Error::invalid_state;
 #endif
     switch (option) {

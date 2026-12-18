@@ -1219,7 +1219,9 @@ int GroupRegistry::get_io_option(
         || option == SRTO_ROBOTWEAX_PEERAUTH_TRUSTED
         || option == SRTO_ROBOTWEAX_PEERAUTH_MODE
         || option == SRTO_ROBOTWEAX_PEERAUTH_COMPAT_NO_ACP1
-        || option == SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT;
+        || option == SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT
+        || option == SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS
+        || option == SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY;
     if (option == SRTO_ROBOTWEAX_MCAST_STATS) {
         ROBOTWEAX_SRT_MCAST_STATS_V1 stats {};
         SRTSOCKET receiver_member = SRT_INVALID_SOCK;
@@ -1391,7 +1393,9 @@ int GroupRegistry::set_io_option(SRTSOCKET group, SRT_SOCKOPT option,
         || option == SRTO_ROBOTWEAX_PEERAUTH_TRUSTED
         || option == SRTO_ROBOTWEAX_PEERAUTH_MODE
         || option == SRTO_ROBOTWEAX_PEERAUTH_COMPAT_NO_ACP1
-        || option == SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT;
+        || option == SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT
+        || option == SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS
+        || option == SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY;
     {
         std::lock_guard lock(record->mutex);
         if (record->closed) {
@@ -1428,7 +1432,12 @@ int GroupRegistry::set_io_option(SRTSOCKET group, SRT_SOCKOPT option,
                 || option == SRTO_ROBOTWEAX_PEERAUTH_TRUSTED
                 || option == SRTO_ROBOTWEAX_PEERAUTH_MODE
                 || option == SRTO_ROBOTWEAX_PEERAUTH_COMPAT_NO_ACP1
-                || option == SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT)
+                || option == SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+                || option == SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS
+                || option == SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY
+#endif
+                )
             && record->opened) {
             set_last_error(SRT_ECONNSOCK);
             return SRT_ERROR;
@@ -1517,6 +1526,8 @@ int GroupRegistry::set_io_option(SRTSOCKET group, SRT_SOCKOPT option,
             || option == SRTO_ROBOTWEAX_PEERAUTH_MODE
             || option == SRTO_ROBOTWEAX_PEERAUTH_COMPAT_NO_ACP1
             || option == SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT
+            || option == SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS
+            || option == SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY
             || option == SRTO_ROBOTWEAX_FECPOLICY
             || option == SRTO_ROBOTWEAX_TAILPROBE
             || option == SRTO_ROBOTWEAX_PATHID_REQUIRED

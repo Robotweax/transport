@@ -39,6 +39,7 @@ class CiBuildScopeTests(unittest.TestCase):
                 (b"?backup_recheck_delay@compat@srt@robotweax@@", 1),
                 (b"_ZN9robotweax3srt14peer_auth_test32backup_recheck_probe_armed_countE", 0),
                 (b"\x00?backup_recheck_before_delay_armed@peer_auth_test@srt@robotweax@@", 0),
+                (b"_ZN9robotweax3srt17public_test_hooks29patch_offer_flags_in_datagramE", 0),
                 (b"minimum_refresh_rate_override", 0),
                 (b"set_front_unauthenticated_bytes_sent_for_testing", 0),
                 (b"configure_group_bound_backup_member", 0),
@@ -780,6 +781,7 @@ class CiTestRegistrationTests(unittest.TestCase):
             "tests/test_m4_peerauth_flood_hardening.cpp",
             "tests/test_peerauth_flood_backlog_rejects.cpp",
             "tests/test_peerauth_external_signer_reporting.cpp",
+            "tests/test_peerauth_order_free_and_test_hooks.cpp",
             "tests/test_ag1_live_prepared.cpp",
             "tests/test_ag1_live_member_api.cpp",
         ]

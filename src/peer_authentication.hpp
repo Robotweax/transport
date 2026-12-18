@@ -197,8 +197,17 @@ public:
         std::uint8_t expected_flags = 0) noexcept;
     [[nodiscard]] bool using_external_signer() const noexcept
     {
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+        if (caller_ && test_proof_identity_ != nullptr) {
+            return false;
+        }
+#endif
         return external_identity_;
     }
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    [[nodiscard]] Error set_test_proof_identity(
+        std::span<const std::byte, 32> key) noexcept;
+#endif
     [[nodiscard]] Error select_ag1(
         const Ag1Binding& binding, bool create = false) noexcept;
     [[nodiscard]] Error configure_ag1(std::span<const std::byte, 32> identity,
@@ -326,6 +335,9 @@ private:
     [[maybe_unused]] bool ag1_create_ = false;
     [[maybe_unused]] std::array<std::byte, 16> ag1_local_id_ {};
     std::unique_ptr<P256Key> identity_, ephemeral_;
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    std::unique_ptr<P256Key> test_proof_identity_;
+#endif
     bool external_identity_ = false;
     std::array<std::byte, 64> external_public_key_ {};
     std::array<std::byte, 160> pending_sign_message_ {};

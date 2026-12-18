@@ -177,6 +177,10 @@ public:
         std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced =
             nullptr) noexcept;
     [[nodiscard]] Error set_trusted(std::span<const std::byte> keys) noexcept;
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    [[nodiscard]] Error set_test_proof_identity(
+        std::span<const std::byte> key) noexcept;
+#endif
     [[nodiscard]] Error configure(peer_authentication::Exchange& exchange,
         std::uint8_t expected_flags = 0) const noexcept;
     [[nodiscard]] bool complete() const noexcept
@@ -221,6 +225,10 @@ private:
     std::array<std::array<std::byte, 32>, 16> trusted_identifiers_ {};
     std::size_t trusted_size_ = 0;
     bool has_identity_ = false;
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    std::array<std::byte, 32> test_proof_identity_ {};
+    bool has_test_proof_identity_ = false;
+#endif
 };
 #endif
 
@@ -356,8 +364,28 @@ public:
         peer_authentication_required_ = false;
         peer_authentication_mode_ = PeerAuthenticationMode::hybrid_psk;
         peer_authentication_compat_no_acp1_ = false;
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+        peer_auth_test_m1_flags_override_.reset();
+#endif
         peer_authentication_credentials_.clear(displaced);
     }
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    void set_peer_auth_test_m1_flags_override(
+        std::optional<std::uint8_t> flags) noexcept
+    {
+        peer_auth_test_m1_flags_override_ = flags;
+    }
+    [[nodiscard]] std::optional<std::uint8_t>
+    peer_auth_test_m1_flags_override() const noexcept
+    {
+        return peer_auth_test_m1_flags_override_;
+    }
+    [[nodiscard]] Error set_peer_auth_test_proof_key(
+        std::span<const std::byte> key) noexcept
+    {
+        return peer_authentication_credentials_.set_test_proof_identity(key);
+    }
+#endif
 #endif
     [[nodiscard]] Error set_passphrase(
         std::string_view passphrase) noexcept;
@@ -656,6 +684,9 @@ private:
     PeerAuthenticationMode peer_authentication_mode_ =
         PeerAuthenticationMode::hybrid_psk;
     bool peer_authentication_compat_no_acp1_ = false;
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    std::optional<std::uint8_t> peer_auth_test_m1_flags_override_;
+#endif
 #endif
     bool session_authentication_ = false;
     bool experimental_acp1_ = false;

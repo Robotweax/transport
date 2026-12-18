@@ -53,6 +53,9 @@ void PeerAuthenticationHandshake::abort() noexcept
     clear_credentials();
     external_signer_.reset();
     pending_sign_datagram_.size = 0U;
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    test_m1_flags_override_.reset();
+#endif
     state_ = State::failed;
 }
 bool PeerAuthenticationHandshake::active(Time now) noexcept
@@ -120,6 +123,9 @@ bool PeerAuthenticationHandshake::configure_admission(
     Result& result, Time now) noexcept
 {
     external_signer_ = options_.peer_authentication_signer();
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    test_m1_flags_override_ = options_.peer_auth_test_m1_flags_override();
+#endif
     const auto error = admission_.configure(options_, deadline_, now,
         ag1_ ? &*ag1_ : nullptr, ag1_mode_, group_bound_);
     clear_credentials();
@@ -225,6 +231,42 @@ Error PeerAuthenticationHandshake::insert_ag1_binding_record(
     return Error::invalid_extension;
 }
 
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+namespace public_test_hooks {
+void patch_offer_flags_in_datagram(
+    PeerAuthenticationHandshake::Datagram& datagram,
+    std::uint8_t flags) noexcept
+{
+    if (datagram.size < packet_header_size + handshake_size) {
+        return;
+    }
+    std::size_t offset = packet_header_size + handshake_size;
+    while (offset + extension_header_size <= datagram.size) {
+        const auto ext_type = static_cast<std::uint16_t>(
+            (std::to_integer<unsigned>(datagram.bytes[offset]) << 8U)
+            | std::to_integer<unsigned>(datagram.bytes[offset + 1]));
+        const auto ext_len =
+            static_cast<std::size_t>(
+                (std::to_integer<unsigned>(datagram.bytes[offset + 2]) << 8U)
+                | std::to_integer<unsigned>(datagram.bytes[offset + 3]))
+            * 4U;
+        offset += extension_header_size;
+        if (ext_len > datagram.size - offset) {
+            return;
+        }
+        if (ext_type
+                == static_cast<std::uint16_t>(
+                    HandshakeExtensionType::peer_authentication)
+            && ext_len >= 4U) {
+            datagram.bytes[offset + 3] = std::byte {flags};
+            return;
+        }
+        offset += ext_len;
+    }
+}
+} // namespace public_test_hooks
+#endif
+
 void PeerAuthenticationHandshake::emit_proof(HandshakeAction action,
     const pa::Record& record, Result& result, Time now) noexcept
 {
@@ -287,6 +329,13 @@ void PeerAuthenticationHandshake::emit_proof(HandshakeAction action,
     if (record.message == pa::Message::offer) {
         offer_header_ = decode_handshake_payload(payload).handshake;
         error = admission_.bind_offer(payload, now);
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+        if (error == Error::none && caller_
+            && test_m1_flags_override_.has_value()) {
+            public_test_hooks::patch_offer_flags_in_datagram(
+                output, *test_m1_flags_override_);
+        }
+#endif
     } else if (record.message == pa::Message::response) {
         if (admission_.using_external_signer()) {
             error = admission_.begin_external_response(
@@ -335,6 +384,13 @@ void PeerAuthenticationHandshake::emit_cached(
         return;
     }
     output.size = encoded.bytes_written;
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+    if (caller_ && message == pa::Message::offer
+        && test_m1_flags_override_.has_value()) {
+        public_test_hooks::patch_offer_flags_in_datagram(
+            output, *test_m1_flags_override_);
+    }
+#endif
     ++result.size;
 }
 void PeerAuthenticationHandshake::emit_key(bool response,

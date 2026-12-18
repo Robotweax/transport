@@ -1321,7 +1321,12 @@ TEST(peer_auth_configuration_dependency_order_and_missing_credentials)
 {
     (void)public_key(1); // skip backends without P-256
     SocketOptions options;
-    REQUIRE_EQ(options.set(SocketOption::peer_authentication_policy, 1),
+    // POLICY is order-free with CRYPTOMODE, ENFORCEDENCRYPTION, PBKEYLEN,
+    // PASSPHRASE, and SESSIONAUTH; prerequisites are checked atomically at
+    // setup/connect/listen time while out-of-range values fail immediately.
+    REQUIRE_EQ(
+        options.set(SocketOption::peer_authentication_policy, 1), Error::none);
+    REQUIRE_EQ(options.validate_peer_authentication_setup(false, false),
         Error::invalid_state);
     REQUIRE_EQ(
         options.set_passphrase("configuration test passphrase"), Error::none);
@@ -1341,10 +1346,9 @@ TEST(peer_auth_configuration_dependency_order_and_missing_credentials)
     auto copied = options;
     options.clear_peer_authentication();
     REQUIRE_EQ(copied.configure_peer_authentication(missing), Error::none);
+    // Structural conflicts fail immediately at set().
     for (auto [option, value] :
-        {std::pair {SocketOption::enforced_encryption, 0},
-            {SocketOption::crypto_mode, 0}, {SocketOption::crypto_mode, 1},
-            {SocketOption::maximum_segment_size, 511},
+        {std::pair {SocketOption::maximum_segment_size, 511},
             {SocketOption::rendezvous, 1},
             {SocketOption::experimental_acp1, 1}}) {
         REQUIRE_EQ(copied.set(option, value), Error::invalid_state);
@@ -1354,6 +1358,35 @@ TEST(peer_auth_configuration_dependency_order_and_missing_credentials)
         if (reverse.set(option, value) == Error::none)
             REQUIRE_EQ(reverse.set(SocketOption::peer_authentication_policy, 1),
                 Error::invalid_state);
+    }
+    // Crypto-mode and enforced-encryption changes are order-free at set() and
+    // rejected atomically by setup validation if left incompatible.
+    for (auto mode_val : {0, 1}) {
+        auto bad_mode = copied;
+        REQUIRE_EQ(
+            bad_mode.set(SocketOption::crypto_mode, mode_val), Error::none);
+        REQUIRE_EQ(bad_mode.validate_peer_authentication_setup(false, false),
+            Error::invalid_state);
+        pa::Exchange rejected(default_crypto_provider(), true);
+        REQUIRE_EQ(bad_mode.configure_peer_authentication(rejected),
+            Error::invalid_state);
+    }
+    {
+        auto bad_enforced = copied;
+        REQUIRE_EQ(bad_enforced.set(SocketOption::session_authentication, 0),
+            Error::none);
+        REQUIRE_EQ(bad_enforced.set(SocketOption::enforced_encryption, 0),
+            Error::none);
+        REQUIRE_EQ(bad_enforced.set_passphrase({}), Error::none);
+        REQUIRE_EQ(bad_enforced.set(SocketOption::peer_authentication_mode,
+                       ROBOTWEAX_SRT_PEERAUTH_MODE_PASSWORDLESS),
+            Error::none);
+        REQUIRE_EQ(
+            bad_enforced.validate_peer_authentication_setup(false, false),
+            Error::invalid_state);
+        pa::Exchange rejected(default_crypto_provider(), true);
+        REQUIRE_EQ(bad_enforced.configure_peer_authentication(rejected),
+            Error::invalid_state);
     }
     // Setting order between SESSIONAUTH, PASSPHRASE, and MODE is deferred to
     // atomic setup validation so callers and listener callbacks can switch to
@@ -1419,9 +1452,10 @@ TEST(peer_auth_socket_options_and_close_erase_credentials)
         }
     } close {socket};
     const std::int32_t required = 1, off = 0, gcm = 2;
+    // Policy may be set before passphrase, cryptomode, and session auth.
     REQUIRE_EQ(srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_POLICY,
                    &required, sizeof(required)),
-        SRT_ERROR);
+        0);
     REQUIRE_EQ(srt_setsockflag(
                    socket, SRTO_PASSPHRASE, "configuration passphrase", 24),
         0);
@@ -1434,9 +1468,6 @@ TEST(peer_auth_socket_options_and_close_erase_credentials)
         0);
     REQUIRE_EQ(srt_setsockflag(
                    socket, SRTO_ROBOTWEAX_PEERAUTH_TRUSTED, pin.data(), 64),
-        0);
-    REQUIRE_EQ(srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_POLICY,
-                   &required, sizeof(required)),
         0);
     std::array<std::byte, 64> returned {};
     int size = 64;

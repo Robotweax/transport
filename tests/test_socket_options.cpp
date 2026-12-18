@@ -971,7 +971,9 @@ TEST(socket_options_peer_authentication_is_unavailable_by_default)
     for (auto option : {SRTO_ROBOTWEAX_PEERAUTH_POLICY,
              SRTO_ROBOTWEAX_PEERAUTH_KEY, SRTO_ROBOTWEAX_PEERAUTH_SIGNER,
              SRTO_ROBOTWEAX_PEERAUTH_TRUSTED, SRTO_ROBOTWEAX_PEERAUTH_OFFERED,
-             SRTO_ROBOTWEAX_PEERAUTH_PEER, SRTO_ROBOTWEAX_PEERAUTH_STALE_MS}) {
+             SRTO_ROBOTWEAX_PEERAUTH_PEER, SRTO_ROBOTWEAX_PEERAUTH_STALE_MS,
+             SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS,
+             SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY}) {
         int value = 1, size = sizeof(value);
         REQUIRE_EQ(srt_setsockflag(socket, option, &value, size), SRT_ERROR);
         REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);

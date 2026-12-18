@@ -1100,25 +1100,63 @@ without the [build option](#build-option), whatever the socket's state:
 | `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS` (`0x0100002a`) | Read-only `ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1` on `SRT_GTYPE_BACKUP` group handles (`SRT_EINVOP` elsewhere): reports `zero_loss_failover_covered`, `last_discard_reason` (`NONE`, `RING_EVICTION`, `SOLE_SURVIVOR_AHEAD`, `STORAGE_FAILURE`), `replay_confirmed_position`, `replay_abandoned_position`, and discarded packet/range counters. |
 | `SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS` (`0x0100002c`) | Read-only cumulative `ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1` on listener sockets (`SRT_EINVOP` on writes and group handles); no clear-on-read. Available with and without peer authentication. |
 | `SRTO_ROBOTWEAX_PEERAUTH_STALE_MS` (`0x0100002d`) | PRE `int32_t`, `0` (automatic, equal to the listener's effective proof wait) or `1000..60000` ms (`>=` effective proof wait at `srt_listen()`). Minimum stale age before an unverified peer-auth setup becomes eligible for eviction. |
+| `SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS` (`0x0100002f`) | **Test-only** PRE write-only `int32_t` (`-1` clears, `0..255` overrides the caller's wire M1 `0x7f16` `Flags` byte, including values outside `{0x00, 0x01, 0x03}`). Compiled **only** with `-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON`; returns `SRT_EINVOP` in all default and release builds. |
+| `SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY` (`0x01000030`) | **Test-only** PRE write-only 32-byte P-256 scalar (or 0 bytes to clear) that overrides the signing key for caller M3 while keeping the M1 offered identity (key A) unchanged, so tests can offer key A and prove with key B. Compiled **only** with `-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON`; returns `SRT_EINVOP` in all default and release builds. |
 
-REQUIRED without a private key, with an empty pinned set or without AES-GCM
-fails connect or listen with `SRT_ESECFAIL`. A malformed key or a public key that is not on the
-curve fails the setter with `SRT_EINVPARAM`. Connected sockets reject changes.
+REQUIRED without a private key, with an empty pinned set, with
+`SRTO_ENFORCEDENCRYPTION=0`, or without `SRTO_CRYPTOMODE=2` (AES-GCM) fails
+`srt_connect()` or `srt_listen()` with `SRT_ESECFAIL` (or rejects the incoming
+caller with `SRT_REJ_UNSECURE` at the end of `srt_listen_callback()`). A
+malformed key or a public key that is not on the curve fails the setter with
+`SRT_EINVPARAM`. Connected sockets reject changes.
 
 ```c
 int policy = ROBOTWEAX_SRT_EXTENSION_REQUIRED;
-/* Check every return value. Default HYBRID_PSK also requires session
-   authentication, a passphrase, enforced encryption and SRTO_CRYPTOMODE=2. */
+/* Check every return value. Options may be set in any order relative to
+   SRTO_ENFORCEDENCRYPTION, SRTO_CRYPTOMODE, SRTO_PBKEYLEN, SRTO_PASSPHRASE,
+   SRTO_ROBOTWEAX_SESSIONAUTH, SRTO_ROBOTWEAX_PEERAUTH_MODE, and credentials;
+   prerequisites are validated atomically at srt_connect(), srt_listen(), or
+   the end of srt_listen_callback(). */
+srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_POLICY, &policy, sizeof(policy));
 srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_KEY, private_key, 32);
 srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_TRUSTED, peer_public_key, 64);
-srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_POLICY, &policy, sizeof(policy));
 ```
 
-Configure `SRTO_CRYPTOMODE=2`, `SRTO_ROBOTWEAX_PEERAUTH_MODE`, credentials,
-and mode-specific options before setting `SRTO_ROBOTWEAX_PEERAUTH_POLICY` to
-`REQUIRED` so prerequisite checks succeed cleanly (while `srt_connect()` and
-`srt_listen()` still validate the complete bundle atomically regardless of
-option-setting order).
+`SRTO_ROBOTWEAX_PEERAUTH_POLICY` is order-free with `SRTO_ENFORCEDENCRYPTION`,
+`SRTO_CRYPTOMODE`, `SRTO_PBKEYLEN`, `SRTO_PASSPHRASE`,
+`SRTO_ROBOTWEAX_SESSIONAUTH`, `SRTO_ROBOTWEAX_PEERAUTH_MODE`, and credentials.
+All prerequisite checks run atomically at `srt_connect()`, `srt_listen()`,
+`srt_connect_group()`, or the end of `srt_listen_callback()`.
+
+### Test-only fault-injection build option (`ROBOTWEAX_SRT_ENABLE_TEST_HOOKS`)
+
+Release and default builds never compile fault-injection hooks into
+`librobotweax-srt` (`ROBOTWEAX_SRT_ENABLE_TEST_HOOKS=OFF`, verified by CI
+archive symbol checks). For downstream relay and negative-matrix test suites,
+configuring CMake with `-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON` enables three
+public C API test paths without adding any new exported C symbols:
+
+- **Invalid/unusual M1 `Flags`:** `SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS`
+  (`0x0100002f`, `int32_t`, `0..255` or `-1` to clear) patches the wire M1
+  `0x7f16` `Flags` byte sent by a caller (including retransmissions), allowing
+  tests to send values outside `{0x00, 0x01, 0x03}` (such as `0x02`, `0x04`,
+  `0x06`, `0x08`, `0xff`).
+- **Offer key A, prove with key B:** `SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY`
+  (`0x01000030`, 32-byte raw P-256 scalar or 0 bytes to clear) keeps M1's
+  offered `key_identifier` from `SRTO_ROBOTWEAX_PEERAUTH_KEY` /
+  `SRTO_ROBOTWEAX_PEERAUTH_SIGNER` (key A) while signing caller M3 with the
+  override scalar (key B).
+- **Library reject codes in `srt_setrejectreason()`:** in addition to
+  application codes `>= SRT_REJC_PREDEFINED` (`1000`), `srt_setrejectreason()`
+  accepts defined library reject codes (`0 <= code < SRT_REJ_E_SIZE`,
+  `ROBOTWEAX_SRT_REJ_SIGNER_FAILED = 64`,
+  `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT = 65`) so test listeners can emit wire
+  rejections `1000 + code` (for example `SRT_REJ_BACKLOG` -> `1005`).
+
+In all default and release builds (`ROBOTWEAX_SRT_ENABLE_TEST_HOOKS=OFF`),
+`0x0100002f` and `0x01000030` return `SRT_EINVOP` in every socket state and
+`srt_setrejectreason()` rejects every value below `SRT_REJC_PREDEFINED` with
+`SRT_EINVPARAM`.
 
 Pinning is the whole trust model. The application obtains each peer's public
 key out of band and decides which keys may connect. A caller normally pins one
