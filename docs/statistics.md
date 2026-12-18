@@ -171,7 +171,9 @@ Successfully sent parity packets contribute to `pktSent*` and `byteSent*` but
 not to the unique-send fields. Consumed FEC control packets contribute to
 `pktRecv*` and `byteRecv*` but not to the unique-receive fields. Their byte
 accounting includes the FEC control payload and the DATA/UDP/IP header overhead
-described above; FEC control is carried in DATA-format datagrams.
+described above. FEC control travels in DATA-format datagrams. When session
+authentication protects parity, both directions count the full 40-byte
+authentication envelope on each accepted parity datagram.
 
 A reconstructed source can increment unique receive without incrementing
 physical DATA receive: a newly accepted source increases `pktRecvUnique*` and

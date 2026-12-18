@@ -1605,10 +1605,10 @@ TEST(sensor_profile_crosses_a_real_udp_fault_relay_without_arq)
     std::atomic_size_t relay_errors = 0U;
     std::jthread relay_thread([&](std::stop_token stop) {
         std::array<std::byte, 65'536> datagram {};
-        std::array<std::byte, 65'536> held_source {};
+        std::array<std::vector<std::byte>, 2> first_row_tail;
+        std::vector<std::byte> held_source;
         std::array<std::uint32_t, 8> observed_sequences {};
         std::size_t observed_sequence_count = 0U;
-        std::size_t held_size = 0U;
         IpEndpoint caller_endpoint {};
         bool caller_known = false;
         const auto forward = [&](std::span<const std::byte> bytes,
@@ -1652,6 +1652,12 @@ TEST(sensor_profile_crosses_a_real_udp_fault_relay_without_arq)
             }
             if (decoded.packet.data.message_number == 0U) {
                 const std::size_t parity = ++parity_packets;
+                if (parity == 1U) {
+                    for (const auto& source : first_row_tail) {
+                        if (!source.empty())
+                            forward(source, listener_endpoint);
+                    }
+                }
                 if (parity != 2U) {
                     forward(bytes, listener_endpoint);
                 }
@@ -1672,17 +1678,21 @@ TEST(sensor_profile_crosses_a_real_udp_fault_relay_without_arq)
             if (source == 2U || source == 5U) {
                 continue;
             }
+            // Source 3 starts the 20 ms repair window for missing source 2.
+            // Release 3 and 4 with parity so a scheduling pause while waiting
+            // for the rest of the row cannot consume that window.
+            if (source == 3U || source == 4U) {
+                first_row_tail[source - 3U].assign(bytes.begin(), bytes.end());
+                continue;
+            }
             if (source == 7U) {
-                std::copy(bytes.begin(), bytes.end(), held_source.begin());
-                held_size = bytes.size();
+                held_source.assign(bytes.begin(), bytes.end());
                 continue;
             }
             forward(bytes, listener_endpoint);
-            if (source == 8U && held_size != 0U) {
-                forward(
-                    std::span<const std::byte> {held_source.data(), held_size},
-                    listener_endpoint);
-                held_size = 0U;
+            if (source == 8U && !held_source.empty()) {
+                forward(held_source, listener_endpoint);
+                held_source.clear();
             }
         }
     });

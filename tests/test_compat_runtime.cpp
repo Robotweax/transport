@@ -329,6 +329,8 @@ void exercise_gcm_fec_geometry(std::string_view filter,
     std::size_t source_packets = 0;
     std::size_t even_sources = 0, odd_sources = 0;
     std::size_t filter_packets = 0;
+    std::uint64_t sent_wire_bytes = 0;
+    std::uint64_t received_wire_bytes = 0;
     auto datagrams = take_datagrams(sender_output);
     if (reorder) {
         // Swap adjacent DATA sources without moving parity or key material.
@@ -353,6 +355,9 @@ void exercise_gcm_fec_geometry(std::string_view filter,
             receiver.process_packet(decoded.packet, sender_endpoint);
             continue;
         }
+        // The capture includes the SRT header and any protection envelope.
+        const auto wire_bytes = datagram.size() + 28U; // IPv4 + UDP
+        sent_wire_bytes += wire_bytes;
         if (decoded.packet.data.message_number == 0U) {
             ++filter_packets;
             last_parity = datagram;
@@ -388,6 +393,8 @@ void exercise_gcm_fec_geometry(std::string_view filter,
                 continue;
             }
         }
+        // Exclude dropped sources, reconstructions and rejected replays.
+        received_wire_bytes += wire_bytes;
         if (sensor && decoded.packet.data.message_number != 0U) {
             for (const auto offset :
                 {11U, static_cast<unsigned>(packet_header_size),
@@ -411,6 +418,7 @@ void exercise_gcm_fec_geometry(std::string_view filter,
             if (protect_parity && decoded.packet.data.message_number == 0U)
                 receiver.process_packet(decoded.packet, sender_endpoint);
             if (sensor && decoded.packet.data.message_number != 0U) {
+                received_wire_bytes += wire_bytes;
                 receiver.process_packet(decoded.packet, sender_endpoint);
             }
         }
@@ -455,6 +463,8 @@ void exercise_gcm_fec_geometry(std::string_view filter,
         REQUIRE_EQ(receiver.npd_statistics().malformed_payloads, 0U);
     }
     const auto statistics = receiver.statistics(false, true);
+    REQUIRE_EQ(sender.transport_telemetry().wire_bytes_sent, sent_wire_bytes);
+    REQUIRE_EQ(statistics.total.received.wire_bytes(), received_wire_bytes);
     REQUIRE_EQ(statistics.total.receiver_filter_extra, expected_filter_packets);
     REQUIRE_EQ(
         statistics.total.receiver_filter_supply, expected_supplied_packets);
@@ -3796,8 +3806,12 @@ TEST(compat_runtime_gcm_file_mode_authenticates_partial_stream_io)
 
     const auto sender_statistics = sender.statistics(false, true);
     const auto receiver_statistics = receiver.statistics(false, true);
-    REQUIRE_EQ(sender_statistics.total.sent.payload_bytes, input.size());
-    REQUIRE_EQ(receiver_statistics.total.received.payload_bytes, input.size());
+    REQUIRE_EQ(sender_statistics.total.sent.payload_bytes,
+        input.size()
+            + protected_datagrams.size() * srt_gcm_authentication_tag_size);
+    REQUIRE_EQ(receiver_statistics.total.received.payload_bytes,
+        input.size()
+            + protected_datagrams.size() * srt_gcm_authentication_tag_size);
     REQUIRE_EQ(receiver_statistics.total.receiver_undecryptable.packets, 1U);
 }
 #endif
@@ -6822,9 +6836,10 @@ TEST(compat_runtime_gcm_ipv6_reserves_the_tag_at_the_mss_boundary)
     REQUIRE_EQ(received, plaintext);
     const auto sender_statistics = sender.statistics(false, true);
     const auto receiver_statistics = receiver.statistics(false, true);
-    REQUIRE_EQ(sender_statistics.total.sent.payload_bytes, plaintext.size());
-    REQUIRE_EQ(
-        receiver_statistics.total.received.payload_bytes, plaintext.size());
+    REQUIRE_EQ(sender_statistics.total.sent.payload_bytes,
+        plaintext.size() + srt_gcm_authentication_tag_size);
+    REQUIRE_EQ(receiver_statistics.total.received.payload_bytes,
+        plaintext.size() + srt_gcm_authentication_tag_size);
 }
 
 namespace {
@@ -8818,8 +8833,8 @@ static void exercise_gcm_immutable_rotation(bool control, bool npd = false,
     REQUIRE(std::equal(lost_clear.begin(), lost_clear.end(), received.begin()));
     const auto statistics = sender.statistics(false, true);
     REQUIRE_EQ(statistics.total.sent_retransmitted.packets, 1U);
-    REQUIRE_EQ(statistics.total.sent_retransmitted.payload_bytes,
-        npd ? wire_payload_size : lost_clear.size());
+    REQUIRE_EQ(
+        statistics.total.sent_retransmitted.payload_bytes, wire_payload_size);
     if (npd) {
         for (const auto expected :
             {std::byte {0x45}, std::byte {0x55}, std::byte {0x66}}) {

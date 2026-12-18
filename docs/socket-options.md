@@ -389,9 +389,11 @@ packet. This applies to standalone connections and to Backup and Broadcast
 group members, including messages a member queues when it replays group
 history after it joins or takes over. Group originals imported from an
 external group transport keep payload-only accounting for now.
-The estimate and the pacer both count SRT datagram
-bytes, excluding IP and UDP headers. `SRTO_OHEADBW` still adds its percentage
-after applying any minimum input bandwidth.
+By default, the automatic estimate and pacer exclude IP and UDP headers.
+Setting `SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP=true` adds 28 bytes for IPv4 or
+48 bytes for IPv6 to each paced datagram and to each packet in the framed
+input estimate. `SRTO_OHEADBW` still adds its percentage after applying any
+minimum input bandwidth.
 
 `SRTO_MININPUTBW` is a nonnegative post-connection `int64_t` floor for the
 automatic input estimate. It takes effect only in relative
@@ -686,11 +688,12 @@ traffic while preserving normal DATA and control/FEC traffic. Values below `-1`
 and incorrect setter widths fail without changing the value. This local sender
 policy does not require peer negotiation or change the wire format.
 
-Packet cost is the exact retained protected DATA payload (including a GCM tag,
-when present) plus the 16-byte SRT header. IP and UDP headers are excluded,
-following the documented option contract rather than upstream's fixed IPv4
-network-overhead accounting. Existing overall pacing/flow/congestion limits
-continue to apply. Live and File connections use the same retransmission gate.
+By default, the retransmission budget charges the retained protected DATA
+payload (including any GCM tag) plus the 16-byte SRT header. With
+`SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP=true`, it also charges 28 bytes for IPv4
+or 48 bytes for IPv6 to cover the IP and UDP headers. Overall pacing, flow
+and congestion limits still apply. Live and File connections use the same
+retransmission gate.
 
 Each socket/member has its own token bucket. Capacity is the greater of 1500
 bytes and 100 ms of the configured rate. This allows bounded bursts; it is not
@@ -714,6 +717,70 @@ accepted-group templates carry the limit; member configuration can override it.
 The configured value is a per-member budget, not an aggregate group budget.
 Disabling retransmission can prevent successful loss recovery, especially for
 File transfers; this is an explicit application policy, not a packet-drop mode.
+
+## Bandwidth pacing, wire-byte accounting, and transport telemetry
+
+`SRTO_MAXBW` (and `SRTO_INPUTBW` with `SRTO_OHEADBW`) configures the sender
+pacer rate in bytes per second:
+
+- **Default SRT-datagram pacing (`SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP = false`):**
+  The sender pacer (`PacketPacer`) and `SRTO_MAXREXMITBW` token bucket charge
+  the UDP payload sent on the wire: the 16-byte SRT header plus the protected
+  DATA payload (including the 16-byte AES-GCM authentication tag when AES-GCM
+  is active), excluding the 28-byte IPv4 or 48-byte IPv6+UDP headers. Because
+  `SRT_TRACEBSTATS.byteSent*`, `byteRecv*`, `mbpsSendRate`, and `mbpsRecvRate`
+  add the 44-byte IPv4 (20 IP + 8 UDP + 16 SRT) or 64-byte IPv6 (40 IP + 8 UDP
+  + 16 SRT) header overhead—and, starting in 0.5.2, also include the 16-byte
+  AES-GCM authentication tag so AES-CTR and AES-GCM wire rates match—a steady
+  1,316-byte IPv4 stream capped at `SRTO_MAXBW` reports approximately `+2.1%`
+  higher `mbpsSendRate` than `SRTO_MAXBW` (`1360 / 1332` for CTR, `1376 / 1348`
+  for GCM). On IPv6 the corresponding header ratio is `1380 / 1332` (`+3.6%`).
+- **Opt-in L3+L4 wire pacing (`SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP`,
+  `0x01000032`, PRE `bool`, default `false`):** When set to `true` before
+  connection or group open (or via `srt_config_add`), both `PacketPacer` and
+  `SRTO_MAXREXMITBW` include the 28-byte IPv4 or 48-byte IPv6+UDP header in
+  every paced packet cost so `SRTO_MAXBW` and `SRTO_MAXREXMITBW` bound the full
+  L3+L4 wire rate matching `SRT_TRACEBSTATS.mbpsSendRate` directly. Leaving the
+  option at its default `false` preserves v0.5.0/v0.5.1 pacing behavior.
+- **Per-member group pacing:** On Broadcast and Backup connection groups,
+  `SRTO_MAXBW` and `SRTO_MAXREXMITBW` apply independently per member socket,
+  not as an aggregate group cap. A 2-member Broadcast group with a 10 Mbps
+  `SRTO_MAXBW` therefore transmits up to ~10 Mbps per active member (~20 Mbps
+  aggregate on the wire). Group-level `srt_bstats(group_id)` follows upstream
+  group semantics and reports deduplicated logical unique counters
+  (`pktSentUnique*` / `byteSentUnique*`) with `pktSent` and `mbpsSendRate`
+  left at zero; query `SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY` on the group handle
+  to observe aggregate wire bytes and rate across all members.
+
+`SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY` (`0x01000031`, read-only cumulative
+`ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1`, no clear-on-read) works on both
+individual sockets and connection groups without changing `SRT_TRACEBSTATS`.
+Supply a buffer of at least `sizeof(ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1)`
+(72 bytes); success writes exactly 72 bytes with `abi_version = 1` and
+`struct_size = 72`. Setting this option fails with `SRT_EINVOP`, null or
+undersized buffers fail with `SRT_EINVPARAM`, and closed handles fail with
+`SRT_EINVSOCK`.
+
+- `flags`: bitmask of `ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_FLAG_GROUP` (`0x01`)
+  and `ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_FLAG_MAXBW_INCLUDE_IPUDP` (`0x02`).
+- `elapsed_us`: monotonic microseconds since runtime start (or first group
+  activation); zero before activation.
+- `wire_bytes_sent`: cumulative DATA wire bytes sent including IP+UDP+SRT
+  headers and any 16-byte AES-GCM tag (matches `byteSentTotal` on standalone
+  sockets and equals `group_aggregate_wire_bytes_sent` on groups).
+- `maxrexmitbw_throttled_packets` and `maxrexmitbw_deferred_bytes`: cumulative
+  edge-triggered count and byte cost of distinct retransmission episodes
+  deferred by `SRTO_MAXREXMITBW` (zero when built without
+  `ENABLE_MAXREXMITBW`). Repeated scheduler polls while the same packet waits
+  for token refill do not inflate these counters.
+- `pacer_late_wake_resets`: cumulative count of `PacketPacer` schedule resets
+  when a send wakes past its schedule credit (> 1 ms default plus any active
+  coalescing quantum), such as after a source stall or OS timer overrun.
+- `group_aggregate_wire_bytes_sent` and `group_aggregate_mbps_send_rate`: on
+  group handles, cumulative wire bytes sent summed across all active and
+  retired members and the resulting cumulative average send rate in Mbps
+  (`group_aggregate_wire_bytes_sent * 8.0 / elapsed_us`). On standalone sockets
+  both fields are zero.
 
 ## Optional group path labels
 
@@ -1003,6 +1070,8 @@ These options occupy a separate namespace and do not alter the upstream
 | DONTFRAG | 0x01000024 | int32 / 0 | R/W, PRE-BIND; 0 (OS default) or 1 (force Don't-Fragment: `IP_PMTUDISC_DO` / `IPV6_PMTUDISC_DO` on Linux, `IP_DONTFRAG` / `IPV6_DONTFRAG` on BSD/macOS, `IP_DONTFRAGMENT` / `IPV6_DONTFRAG` on Windows); fails `SRT_EINVOP` if unsupported | Rejected on group handles (`SRT_EINVOP`) |
 | PMTU_STATS | 0x01000025 | `ROBOTWEAX_SRT_PMTU_STATS_V1` | Read-only cumulative snapshot (`abi_version=1`, `dontfrag_active`, `oversize_send_drops`, `last_refused_bytes`, `last_system_error`). Compare the native error with `EMSGSIZE` on POSIX or `WSAEMSGSIZE` on Windows. No clear-on-read | Rejected on group handles (`SRT_EINVOP`) |
 | SERVICE_STATS | 0x0100002b | `ROBOTWEAX_SRT_SERVICE_STATS` | Read-only counters for the current connected MPEG-TS service selection | Individual sockets only |
+| TRANSPORT_TELEMETRY | 0x01000031 | `ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1` | Read-only cumulative snapshot (`abi_version=1`, `struct_size=72`, wire bytes sent, edge-triggered `MAXREXMITBW` throttled packets/bytes, pacer late-wake resets, group aggregate wire bytes and Mbps); no clear-on-read | Aggregates all current and retired group members |
+| MAXBW_INCLUDE_IPUDP | 0x01000032 | bool / false | R/W, PRE; when true, include 28 B IPv4 / 48 B IPv6+UDP headers in `PacketPacer` and `SRTO_MAXREXMITBW` | Member template; endpoint override accepted via `srt_config_add` |
 
 On macOS before 15, `IPV6_DONTFRAG` protects native IPv6 traffic only.
 On a socket that can send to IPv4-mapped addresses, `DONTFRAG` readback and

@@ -397,6 +397,24 @@ typedef enum SRT_SOCKOPT {
      * -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON; returns SRT_EINVOP in all default
      * and release builds. */
     SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY = 0x01000030,
+    /** Read-only cumulative ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1 snapshot on
+     * individual sockets and connection groups; no clear-on-read. Supply at
+     * least sizeof(V1); success writes exactly sizeof(V1) with abi_version=1
+     * and struct_size=sizeof(V1). Reports cumulative wire bytes sent (including
+     * IP+UDP+SRT headers and any 16-byte AES-GCM tag), edge-triggered
+     * SRTO_MAXREXMITBW throttling counts and deferred bytes, PacketPacer
+     * late-wake schedule resets (> 1 ms credit), and -- on connection groups --
+     * aggregate member wire bytes sent and aggregate send rate in Mbps.
+     * Setting this option returns SRT_EINVOP. */
+    SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY = 0x01000031,
+    /** PRE bool (default false): when true, include IP+UDP header bytes
+     * (28 B IPv4 / 48 B IPv6) in PacketPacer and SRTO_MAXREXMITBW byte
+     * accounting so SRTO_MAXBW and SRTO_MAXREXMITBW cap the L3+L4 wire rate
+     * matching SRT_TRACEBSTATS.mbpsSendRate. Default false preserves
+     * SRT-datagram pacing (SRT header + payload [+ 16 B AES-GCM tag]).
+     * Accepted on sockets and groups before connection/open and via
+     * srt_config_add. */
+    SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP = 0x01000032,
 #ifdef ENABLE_AEAD_API_PREVIEW
     SRTO_CRYPTOMODE = 62,
 #endif
@@ -496,6 +514,50 @@ typedef struct ROBOTWEAX_SRT_ListenerAdmissionStatsV1_ {
     uint64_t drops_duplicate;
     uint64_t backlog_rejections_sent;
 } ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1;
+
+#define ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_VERSION 1u
+#define ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_FLAG_GROUP 0x01u
+#define ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_FLAG_MAXBW_INCLUDE_IPUDP 0x02u
+
+/* Read-only cumulative transport pacing, retransmission-budget, and group
+ * aggregate wire-rate telemetry snapshot; no clear-on-read. Supply at least
+ * sizeof(V1); success writes exactly sizeof(V1) with abi_version=1 and
+ * struct_size=sizeof(V1).
+ *
+ * flags: bitmask of ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_FLAG_* bits.
+ * elapsed_us: monotonic microseconds since the socket runtime started (or
+ *   since the connection group was first activated); 0 before activation.
+ * wire_bytes_sent: cumulative DATA wire bytes sent including IP+UDP+SRT
+ *   headers and any 16-byte AES-GCM authentication tag (equals
+ *   group_aggregate_wire_bytes_sent on group handles).
+ * maxrexmitbw_throttled_packets: cumulative count of distinct retransmission
+ *   episodes deferred by SRTO_MAXREXMITBW (0 when built without
+ *   ENABLE_MAXREXMITBW).
+ * maxrexmitbw_deferred_bytes: cumulative byte cost of those deferred
+ *   retransmission episodes.
+ * pacer_late_wake_resets: cumulative count of PacketPacer schedule resets
+ *   triggered when a send wakes past its schedule credit (> 1 ms default plus
+ *   any coalescing quantum).
+ * group_aggregate_wire_bytes_sent: cumulative wire bytes sent summed across
+ *   all current and retired members of a connection group (0 on standalone
+ *   sockets).
+ * group_aggregate_mbps_send_rate: cumulative average wire send rate in Mbps
+ *   across the group's elapsed lifetime (0.0 on standalone sockets or before
+ *   group activation).
+ */
+typedef struct ROBOTWEAX_SRT_TransportTelemetryV1_ {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    uint32_t flags;
+    uint32_t reserved0;
+    uint64_t elapsed_us;
+    uint64_t wire_bytes_sent;
+    uint64_t maxrexmitbw_throttled_packets;
+    uint64_t maxrexmitbw_deferred_bytes;
+    uint64_t pacer_late_wake_resets;
+    uint64_t group_aggregate_wire_bytes_sent;
+    double group_aggregate_mbps_send_rate;
+} ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1;
 
 /** Copied by srt_getsockflag/SRTO_ROBOTWEAX_PEER_HANDSHAKE; no initialization
  * required. Supply at least sizeof(V1); success writes exactly sizeof(V1).

@@ -195,6 +195,10 @@ public:
     // wait, or not even one further packet becomes due within the quantum.
     [[nodiscard]] std::uint64_t coalesced_ready_microseconds(
         std::size_t waiting_packets) const noexcept;
+    [[nodiscard]] std::uint64_t late_wake_resets() const noexcept
+    {
+        return late_wake_resets_;
+    }
 
 private:
     std::uint64_t bytes_per_second_ = 1;
@@ -214,6 +218,7 @@ private:
     std::size_t cached_packet_bytes_ = 0;
     std::uint64_t cached_quotient_ = 0;
     std::uint64_t cached_remainder_ = 0;
+    std::uint64_t late_wake_resets_ = 0;
     bool has_cached_interval_ = false;
     bool has_schedule_ = false;
 };

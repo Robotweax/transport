@@ -7,7 +7,7 @@
 
 namespace robotweax::srt::compat {
 
-// Bytes of protected DATA plus the SRT header, excluding IP/UDP headers.
+// Charge protected DATA and the SRT header, plus IP/UDP headers when enabled.
 // Configuration changes discard credit. A repeated identical setting does not.
 class RetransmissionBudget {
 public:

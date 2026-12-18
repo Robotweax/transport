@@ -59,6 +59,8 @@ struct GroupMemberSnapshot {
     std::uint64_t coordinator_status_revision = 0;
     // Member retransmissions already folded into the group counters.
     PacketByteCounter retransmitted_folded;
+    // Member transport telemetry already folded into the group counters.
+    MemberTransportTelemetryCounters telemetry_folded;
     // This caller member accepted GroupRecord::peer_group during its own
     // handshake. A live holder keeps the pin from being replaced.
     bool holds_peer_group = false;
@@ -97,6 +99,9 @@ struct GroupStatistics {
     std::uint64_t interval_start_microseconds = 0;
     StatisticsCounters total;
     StatisticsCounters interval;
+    // Cumulative member wire-byte and pacing/rexmit-budget telemetry,
+    // including members that have since closed or left the group.
+    MemberTransportTelemetryCounters telemetry;
     // Smoothed received payload size, used to size skipped gaps.
     std::uint64_t average_received_payload_bytes = 0;
     bool received_payload_sample = false;
@@ -706,13 +711,19 @@ public:
     // Consumes the transferred baseline; stale group generations are ignored.
     void note_retired_member_retransmitted(
         RetiredGroupMemberStatistics& retirement,
-        const PacketByteCounter& total) noexcept;
+        const PacketByteCounter& total,
+        const MemberTransportTelemetryCounters& telemetry = {}) noexcept;
     // Folds a member's cumulative retransmissions into the group counters.
     // Values older than what was already folded are ignored.
     void note_member_retransmitted(SRTSOCKET group,
         std::uint64_t group_generation, SRTSOCKET socket,
         std::uint64_t member_generation,
         const PacketByteCounter& total) noexcept;
+    // Folds a member's cumulative transport telemetry into the group counters.
+    // Values older than what was already folded are ignored.
+    void note_member_telemetry(SRTSOCKET group, std::uint64_t group_generation,
+        SRTSOCKET socket, std::uint64_t member_generation,
+        const MemberTransportTelemetryCounters& total) noexcept;
     // Claims `peer_group` for one caller member. Fails when another peer
     // group is confirmed or still held by a live member.
     [[nodiscard]] bool set_peer_group(SRTSOCKET group,

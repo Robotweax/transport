@@ -7052,11 +7052,17 @@ TEST(srt_compat_ipv6_caller_listener_names_and_payload_are_end_to_end)
     REQUIRE_EQ(accepted_statistics.byteMSS, listener_mss);
     REQUIRE_EQ(caller_statistics.pktSentUniqueTotal, 1);
     REQUIRE_EQ(accepted_statistics.pktRecvUniqueTotal, 1);
+#ifdef ENABLE_AEAD_API_PREVIEW
+    constexpr std::size_t expected_tag_bytes =
+        robotweax::srt::srt_gcm_authentication_tag_size;
+#else
+    constexpr std::size_t expected_tag_bytes = 0U;
+#endif
     REQUIRE_EQ(caller_statistics.byteSentUniqueTotal,
-        request.size()
+        request.size() + expected_tag_bytes
             + robotweax::srt::compat::ipv6_statistics_packet_header_bytes);
     REQUIRE_EQ(accepted_statistics.byteRecvUniqueTotal,
-        request.size()
+        request.size() + expected_tag_bytes
             + robotweax::srt::compat::ipv6_statistics_packet_header_bytes);
     // A delayed ACK can cause a tail probe. Count every wire copy exactly,
     // while the unique counters still describe the single original message.

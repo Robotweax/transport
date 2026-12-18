@@ -87,10 +87,10 @@ HOOKS = {
          "    return {\n        .bytes_written = written,\n        .message_number = message_number,\n        .first_sequence = first_sequence,\n"),
     ],
     "src/compat/transport_runtime.cpp": [
-        ("    const std::size_t application_payload_size = authenticated_data\n",
+        ("    DatagramCompletion completion {.kind = DatagramKind::data,\n",
          '    RWX_TRACE("wire_send", &session_, packet.header.sequence.value(),\n'
          '        packet.header.retransmitted, packet.payload.size(), now);\n'
-         "    const std::size_t application_payload_size = authenticated_data\n"),
+         "    DatagramCompletion completion {.kind = DatagramKind::data,\n"),
         ("    const auto processed = session_.receive(\n        clear_packet, now, context);\n",
          "    const auto processed = session_.receive(\n        clear_packet, now, context);\n"
          '    if (clear_packet.kind == PacketKind::data) {\n'
@@ -128,16 +128,26 @@ LEGACY_SESSION_ANCHORS = {
 }
 
 
+LEGACY_RUNTIME_ANCHORS = {
+    "    DatagramCompletion completion {.kind = DatagramKind::data,\n":
+        "    const std::size_t application_payload_size = authenticated_data\n",
+}
+
+
 def hooks_for_source(relative, text):
     hooks = HOOKS[relative]
-    if relative != "src/session.cpp":
+    if relative == "src/session.cpp":
+        anchors = LEGACY_SESSION_ANCHORS
+    elif relative == "src/compat/transport_runtime.cpp":
+        anchors = LEGACY_RUNTIME_ANCHORS
+    else:
         return hooks
     selected = []
     for before, after in hooks:
         if "service_pending_naks(" not in text and "std::size_t packets = 0, bytes = 0;" in before:
             selected.append(LEGACY_NAK_HOOK)
             continue
-        legacy = LEGACY_SESSION_ANCHORS.get(before)
+        legacy = anchors.get(before)
         if legacy is not None and text.count(before) == 0 and text.count(legacy) == 1:
             before, after = legacy, after.replace(before, legacy)
         selected.append((before, after))

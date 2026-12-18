@@ -379,6 +379,11 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
             return Error::invalid_state;
         sender_tail_probe_ = value != 0;
         return Error::none;
+    case SocketOption::maximum_bandwidth_include_ip_udp:
+        if (!is_boolean(value))
+            return Error::invalid_state;
+        maximum_bandwidth_include_ip_udp_ = value != 0;
+        return Error::none;
     case SocketOption::session_authentication:
         if (value != 0 && packet_filter_configuration_.experimental())
             return Error::invalid_state;
@@ -620,6 +625,8 @@ SocketOptionResult SocketOptions::get(SocketOption option) const noexcept
         return {.value = static_cast<std::int64_t>(fec_policy_)};
     case SocketOption::sender_tail_probe:
         return {.value = sender_tail_probe_ ? 1 : 0};
+    case SocketOption::maximum_bandwidth_include_ip_udp:
+        return {.value = maximum_bandwidth_include_ip_udp_ ? 1 : 0};
     case SocketOption::session_authentication:
         return {.value = session_authentication_ ? 1 : 0};
     case SocketOption::enforced_encryption: return {.value = enforced_encryption_ ? 1 : 0};

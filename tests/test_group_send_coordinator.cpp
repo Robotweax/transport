@@ -2289,9 +2289,12 @@ TEST(
         REQUIRE_EQ(a.data_attempts.size(), 2U);
         REQUIRE_EQ(
             a.data_attempts.back().size(), static_cast<std::size_t>(rate));
+        const std::size_t expected_wire_payload = payload.size()
+            + (mode == CryptoMode::aes_gcm ? srt_gcm_authentication_tag_size
+                                           : 0U);
         REQUIRE_EQ(
             a.runtime->statistics(false, true).total.sent_unique.payload_bytes,
-            2U * payload.size());
+            2U * expected_wire_payload);
         a.ack(initial.advanced(2), true);
         REQUIRE_EQ(a.buffered(), 0U);
     }
