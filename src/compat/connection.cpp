@@ -3697,7 +3697,7 @@ private:
             auto task = submit_external_peer_auth_sign(std::move(signer),
                 std::span {result.sign_message}.first(result.sign_message_size),
                 timeout_ms, &AsyncCallerHandshakeActor::external_sign_ready,
-                shared_from_this());
+                shared_from_this(), ExternalSignerRole::caller, 0U);
             if (task == nullptr) {
                 const std::array<std::byte, 64> empty_sig {};
                 return handle_peer_result(
@@ -3833,6 +3833,8 @@ private:
         if (!crypto)
             return fail_connect(*socket_, SRT_ESECFAIL, 0, SRT_REJ_UNSECURE);
         std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_setup;
+        std::shared_ptr<const PeerAuthenticationExternalSigner>
+            displaced_retained;
         {
             std::lock_guard lock(socket_->mutex);
             if (socket_->state != SRTS_CONNECTING)
@@ -3844,7 +3846,8 @@ private:
 #endif
             socket_->receiver_key_state = CryptoState::secured;
             // A connected socket never signs or derives from passphrase again.
-            socket_->consume_peer_authentication_identity();
+            displaced_retained =
+                socket_->consume_peer_authentication_identity();
             socket_->native_options.forget_passphrase();
             setup_.options.forget_peer_authentication_key(&displaced_setup);
             setup_.options.forget_passphrase();
@@ -3853,7 +3856,11 @@ private:
             socket_->peer_connection_initial_sequence =
                 protocol->peer_initial_sequence().value();
         }
-        displaced_setup.reset();
+        {
+            RuntimeCallbackScope callback_scope;
+            displaced_retained.reset();
+            displaced_setup.reset();
+        }
         if (!finish_connect(*socket_, SRTS_CONNECTING, peer_,
                 peer_handshake_->peer_socket_id(),
                 peer_response_.packet.maximum_transmission_unit, *protocol))
@@ -3993,14 +4000,21 @@ private:
             peer_handshake_->abort();
         if (peer_mode_ && result != 0) {
             std::shared_ptr<ConnectionRuntime> abandoned_runtime;
+            std::shared_ptr<const PeerAuthenticationExternalSigner>
+                displaced_retained;
             {
                 std::lock_guard lock(socket_->mutex);
                 abandoned_runtime = std::move(socket_->runtime);
                 socket_->crypto.reset();
                 socket_->has_authenticated_peer = false;
                 socket_->authenticated_peer = {};
-                socket_->consume_peer_authentication_identity();
+                displaced_retained =
+                    socket_->consume_peer_authentication_identity();
                 socket_->native_options.forget_passphrase();
+            }
+            if (displaced_retained != nullptr) {
+                RuntimeCallbackScope callback_scope;
+                displaced_retained.reset();
             }
             if (abandoned_runtime)
                 abandoned_runtime->close();
@@ -6390,6 +6404,7 @@ struct ListenerRuntime::SetupContext {
     bool m2_sent = false;
     bool peer_auth_backlog_checked = false;
     bool peer_auth_concurrent = false;
+    bool stale_eviction_recorded = false;
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     std::optional<robotweax_srt_private_ag1_selection_v1> live_ag1_selection;
     Clock::time_point live_ag1_expiry {};
@@ -7903,17 +7918,35 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         // signs or derives from passphrase again, so drop both secrets now.
         native_options.forget_peer_authentication_key();
         native_options.forget_passphrase();
-        std::lock_guard lock(accepted->mutex);
-        accepted->consume_peer_authentication_identity();
-        accepted->native_options.forget_passphrase();
+        std::shared_ptr<const PeerAuthenticationExternalSigner>
+            displaced_retained;
+        {
+            std::lock_guard lock(accepted->mutex);
+            displaced_retained =
+                accepted->consume_peer_authentication_identity();
+            accepted->native_options.forget_passphrase();
+        }
+        if (displaced_retained != nullptr) {
+            RuntimeCallbackScope callback_scope;
+            displaced_retained.reset();
+        }
     } else if (policy_rejected) {
         // A policy-rejected child never completes authentication; drop copied
         // listener secrets right away instead of waiting for socket close.
         native_options.forget_peer_authentication_key();
         native_options.forget_passphrase();
-        std::lock_guard lock(accepted->mutex);
-        accepted->consume_peer_authentication_identity();
-        accepted->native_options.forget_passphrase();
+        std::shared_ptr<const PeerAuthenticationExternalSigner>
+            displaced_retained;
+        {
+            std::lock_guard lock(accepted->mutex);
+            displaced_retained =
+                accepted->consume_peer_authentication_identity();
+            accepted->native_options.forget_passphrase();
+        }
+        if (displaced_retained != nullptr) {
+            RuntimeCallbackScope callback_scope;
+            displaced_retained.reset();
+        }
     }
 #endif
     const bool concurrent_auth_setup =
@@ -8720,11 +8753,13 @@ bool ListenerRuntime::process_setup_result(
         }
         proof_verified =
             context->peer_proof_verified.load(std::memory_order_acquire);
-        if (result.peer_proof_timed_out
-            || (result.setup.outcome
-                    == ListenerConnectionSetupOutcome::timed_out
-                && context->peer_authentication != nullptr
-                && !proof_verified)) {
+        if (!context->stale_eviction_recorded
+            && (result.peer_proof_timed_out
+                || (result.setup.outcome
+                        == ListenerConnectionSetupOutcome::timed_out
+                    && context->peer_authentication != nullptr
+                    && !proof_verified))) {
+            context->stale_eviction_recorded = true;
             ++admission_stats_.evictions_stale;
             note_failed_proof_source_locked(
                 context->normalized_source, now_step);

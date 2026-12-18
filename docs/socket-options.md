@@ -773,9 +773,11 @@ undersized buffers fail with `SRT_EINVPARAM`, and closed handles fail with
   deferred by `SRTO_MAXREXMITBW` (zero when built without
   `ENABLE_MAXREXMITBW`). Repeated scheduler polls while the same packet waits
   for token refill do not inflate these counters.
-- `pacer_late_wake_resets`: cumulative count of `PacketPacer` schedule resets
-  when a send wakes past its schedule credit (> 1 ms default plus any active
-  coalescing quantum), such as after a source stall or OS timer overrun.
+- `pacer_late_wake_resets`: cumulative count of `PacketPacer` late-wake
+  schedule resets when a send wakes past its schedule credit (> 1 ms default
+  plus any active coalescing quantum), such as after a source stall or OS timer
+  overrun; on platforms built without sub-millisecond timer pacing, counts late
+  sends exceeding that threshold.
 - `group_aggregate_wire_bytes_sent` and `group_aggregate_mbps_send_rate`: on
   group handles, cumulative wire bytes sent summed across all active and
   retired members and the resulting cumulative average send rate in Mbps

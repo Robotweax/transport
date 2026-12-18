@@ -1245,7 +1245,7 @@ private:
         std::span<const std::byte>, const DatagramCompletion&) noexcept;
     [[nodiscard]] bool flush_group_budget_datagram(std::uint64_t now) noexcept;
     [[nodiscard]] std::optional<std::chrono::microseconds> quiet_receive_wait(
-        std::uint64_t now) noexcept;
+        std::uint64_t now, bool crypto_blocked = false) noexcept;
     [[nodiscard]] RuntimePollResult group_budget_poll_result(
         std::uint64_t now) noexcept;
     [[nodiscard]] bool defer_send_error(

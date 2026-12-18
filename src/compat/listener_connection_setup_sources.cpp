@@ -1222,7 +1222,7 @@ void ListenerConnectionSetupActor::handle_peer_result(
         auto task = submit_external_peer_auth_sign(std::move(signer),
             std::span {result.sign_message}.first(result.sign_message_size),
             timeout_ms, &ListenerConnectionSetupActor::external_sign_ready,
-            shared_from_this());
+            shared_from_this(), ExternalSignerRole::listener, affinity_);
         if (task == nullptr) {
             peer_signing_in_flight_.store(false, std::memory_order_release);
             const std::array<std::byte, 64> empty_sig {};

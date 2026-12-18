@@ -233,23 +233,32 @@ def verify_github_asset_digests(
         if path.is_symlink() or not path.is_file():
             raise RuntimeError(f"downloaded asset must be a regular file: {name}")
         expected_size = asset.get("size")
+        if (
+            not isinstance(expected_size, int)
+            or isinstance(expected_size, bool)
+            or expected_size < 0
+        ):
+            raise RuntimeError(
+                f"missing or invalid GitHub size metadata for {name}: {expected_size!r}"
+            )
         actual_size = path.stat().st_size
-        if isinstance(expected_size, int) and actual_size != expected_size:
+        if actual_size != expected_size:
             raise RuntimeError(
                 f"size mismatch for {name}: expected {expected_size}, got {actual_size}"
             )
         expected_digest = asset.get("digest")
-        if isinstance(expected_digest, str) and expected_digest:
-            if not expected_digest.startswith("sha256:"):
-                raise RuntimeError(
-                    f"unsupported GitHub asset digest format for {name}: {expected_digest!r}"
-                )
-            actual_digest = "sha256:" + _sha256_file(path)
-            if actual_digest != expected_digest.lower():
-                raise RuntimeError(
-                    f"GitHub digest mismatch for {name}: "
-                    f"expected {expected_digest}, got {actual_digest}"
-                )
+        if not isinstance(expected_digest, str) or not expected_digest:
+            raise RuntimeError(f"missing GitHub digest metadata for {name}")
+        if not expected_digest.startswith("sha256:"):
+            raise RuntimeError(
+                f"unsupported GitHub asset digest format for {name}: {expected_digest!r}"
+            )
+        actual_digest = "sha256:" + _sha256_file(path)
+        if actual_digest != expected_digest.lower():
+            raise RuntimeError(
+                f"GitHub digest mismatch for {name}: "
+                f"expected {expected_digest}, got {actual_digest}"
+            )
 
 
 def verify_tag_provenance_file(
@@ -481,6 +490,13 @@ def cmd_sign_release(
         )
 
     manifest_commit = expected_commit or resolve_source_manifest_commit(repo_root, tag)
+    if not manifest_commit:
+        version = tag.removeprefix("v")
+        raise RuntimeError(
+            f"cannot determine expected commit for {tag}: "
+            f"packaging/source-{version}.json was not found; "
+            f"pass --commit <40-hex-sha> explicitly"
+        )
     tag_info = _run_verify_release_tag(
         gh_bin, repo_root, repo, tag, manifest_commit, expected_object
     )
@@ -549,21 +565,9 @@ def cmd_sign_release(
                 allow_published=allow_published,
             )
             _, updated_assets = fetch_release_and_assets(gh_bin, repo, tag)
-            updated_by_name = {str(a["name"]): a for a in updated_assets}
-            for path in output_paths:
-                asset = updated_by_name.get(path.name)
-                expected_digest = "sha256:" + _sha256_file(path)
-                if (
-                    asset is None
-                    or asset.get("state") != "uploaded"
-                    or (
-                        isinstance(asset.get("digest"), str)
-                        and asset["digest"].lower() != expected_digest
-                    )
-                ):
-                    raise RuntimeError(
-                        f"uploaded PQC asset verification failed for {path.name}"
-                    )
+            # A package may have changed while signing. Check the entire
+            # signed inventory, including the freshly uploaded metadata.
+            verify_github_asset_digests(work_dir, updated_assets)
         return output_paths
     finally:
         if temp_ctx is not None:

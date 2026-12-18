@@ -84,6 +84,55 @@ class ChecksumAndGuardrailTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "GitHub digest mismatch"):
                 rel_signer.verify_github_asset_digests(root, bad_assets)
 
+            # Missing size or missing digest metadata fails closed.
+            no_size = [{k: v for k, v in assets[0].items() if k != "size"}]
+            with self.assertRaisesRegex(RuntimeError, "missing or invalid GitHub size"):
+                rel_signer.verify_github_asset_digests(root, no_size)
+            no_digest = [{k: v for k, v in assets[0].items() if k != "digest"}]
+            with self.assertRaisesRegex(RuntimeError, "missing GitHub digest"):
+                rel_signer.verify_github_asset_digests(root, no_digest)
+
+    def test_workflow_checks_out_default_branch_on_release_events(self) -> None:
+        workflow = (ROOT / ".github/workflows/verify-release-signatures.yml").read_text()
+        tooling_job, verify_job = workflow.split("  verify_release:\n", 1)
+        self.assertIn(
+            "ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || '' }}",
+            tooling_job,
+        )
+        self.assertIn(
+            "ref: ${{ github.event.repository.default_branch }}",
+            verify_job,
+        )
+        self.assertEqual(workflow.count("persist-credentials: false"), 2)
+
+    def test_sign_fails_clearly_when_commit_and_source_manifest_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            fake_key = base / "release-mldsa87.key.pem"
+            fake_key.write_text("-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----\n")
+            if os.name == "posix":
+                fake_key.chmod(0o600)
+            out_dir = base / "out"
+            with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}, clear=False), patch.object(
+                rel_signer.pqc, "inspect_public_key", return_value={"algorithm": "ML-DSA-87"}
+            ), patch.object(
+                rel_signer,
+                "fetch_release_and_assets",
+                return_value=({"isDraft": True, "isPrerelease": False}, [{"name": "a.zip"}]),
+            ), patch.object(rel_signer, "resolve_source_manifest_commit", return_value=None):
+                with self.assertRaisesRegex(RuntimeError, "--commit"):
+                    rel_signer.cmd_sign_release(
+                        repo_root=ROOT,
+                        repo="Robotweax/transport",
+                        tag="v0.5.99",
+                        keys_dir=base,
+                        pub_keys_dir=ROOT / "keys",
+                        openssl_bin="openssl",
+                        gh_bin="gh",
+                        include_slhdsa=False,
+                        out_dir=out_dir,
+                    )
+
     def test_workflow_verify_command_parses(self) -> None:
         workflow = ROOT / ".github/workflows/verify-release-signatures.yml"
         command = next(
@@ -310,19 +359,52 @@ class PqcGitHubReleaseWorkflowTests(unittest.TestCase):
                     self.assertTrue(path.is_file())
                     self.assertFalse((remote_store / path.name).exists())
 
-                # Sign offline and upload additive PQC assets.
-                uploaded = rel_signer.cmd_sign_release(
-                    repo_root=ROOT,
-                    repo="Robotweax/transport",
-                    tag="v0.5.2",
-                    keys_dir=offline_keys,
-                    pub_keys_dir=pub_keys,
-                    openssl_bin=self.openssl,
-                    gh_bin="gh",
-                    upload=True,
-                    expected_commit=commit_sha,
-                    expected_object=tag_obj_sha,
-                )
+                def sign_and_upload():
+                    return rel_signer.cmd_sign_release(
+                        repo_root=ROOT,
+                        repo="Robotweax/transport",
+                        tag="v0.5.2",
+                        keys_dir=offline_keys,
+                        pub_keys_dir=pub_keys,
+                        openssl_bin=self.openssl,
+                        gh_bin="gh",
+                        upload=True,
+                        expected_commit=commit_sha,
+                        expected_object=tag_obj_sha,
+                    )
+
+                # Simulate changes between the initial download and GitHub's
+                # post-upload listing. Restore the draft after each attempt.
+                for fault, error in (
+                    ("late package", "do not match GitHub metadata"),
+                    ("changed package", "GitHub digest mismatch for librobotweax"),
+                    ("missing digest", "missing GitHub digest metadata for SHA384SUMS"),
+                    ("wrong size", "size mismatch for SHA384SUMS"),
+                ):
+                    def changed_listing(*args):
+                        release, assets = fake_fetch(*args)
+                        sums = next((a for a in assets if a["name"] == "SHA384SUMS"), None)
+                        if sums is not None:
+                            if fault == "late package":
+                                assets.append(dict(sums, name="late-package.deb"))
+                            elif fault == "changed package":
+                                package = next(a for a in assets if a["name"].endswith(".deb"))
+                                package["digest"] = "sha256:" + "0" * 64
+                            elif fault == "missing digest":
+                                del sums["digest"]
+                            else:
+                                sums["size"] += 1
+                        return release, assets
+
+                    with self.subTest(fault=fault), patch.object(
+                        rel_signer, "fetch_release_and_assets", side_effect=changed_listing
+                    ):
+                        with self.assertRaisesRegex(RuntimeError, error):
+                            sign_and_upload()
+                    for path in local:
+                        (remote_store / path.name).unlink(missing_ok=True)
+
+                uploaded = sign_and_upload()
                 self.assertEqual(
                     [p.name for p in uploaded],
                     [

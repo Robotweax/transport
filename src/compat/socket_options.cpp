@@ -1987,7 +1987,8 @@ static int set_socket_option_value(
     case SRTO_ROBOTWEAX_PEERAUTH_KEY:
     case SRTO_ROBOTWEAX_PEERAUTH_TRUSTED: {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-        if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
+        if (socket.state == SRTS_BROKEN || socket.state == SRTS_CLOSING
+            || socket.state == SRTS_CLOSED)
             return unsupported_option();
         if (option == SRTO_ROBOTWEAX_PEERAUTH_POLICY) {
             std::int32_t parsed = 0;
@@ -2023,7 +2024,8 @@ static int set_socket_option_value(
     }
     case SRTO_ROBOTWEAX_PEERAUTH_SIGNER: {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-        if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
+        if (socket.state == SRTS_BROKEN || socket.state == SRTS_CLOSING
+            || socket.state == SRTS_CLOSED)
             return unsupported_option();
         if (value == nullptr
             || value_size

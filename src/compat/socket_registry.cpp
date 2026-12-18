@@ -738,6 +738,9 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
             connect_worker.join();
         }
     }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_signer;
+#endif
     {
         // Setup workers have been cancelled/joined (or this is their own
         // terminal callback). Established runtimes own their crypto state;
@@ -745,12 +748,18 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
         // signer ownership and peer metadata until SRTS_CLOSED.
         std::lock_guard lock(record->mutex);
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-        record->consume_peer_authentication_identity();
+        displaced_signer = record->consume_peer_authentication_identity();
         record->has_incoming_peer_authentication = false;
         record->incoming_peer_authentication = {};
 #endif
         (void)record->native_options.set_passphrase({});
     }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    if (displaced_signer != nullptr) {
+        RuntimeCallbackScope callback_scope;
+        displaced_signer.reset();
+    }
+#endif
     if (honor_linger
         && runtime != nullptr && synchronous_linger
         && linger_seconds > 0) {

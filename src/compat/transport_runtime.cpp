@@ -3799,7 +3799,7 @@ bool ConnectionRuntime::flush_group_budget_datagram(std::uint64_t now) noexcept
 }
 
 std::optional<std::chrono::microseconds> ConnectionRuntime::quiet_receive_wait(
-    std::uint64_t now) noexcept
+    std::uint64_t now, bool crypto_blocked) noexcept
 {
     // Buffered DATA normally keeps the channel on its short poll. When every
     // remaining deadline lies in the future the channel can instead sleep
@@ -3838,9 +3838,11 @@ std::optional<std::chrono::microseconds> ConnectionRuntime::quiet_receive_wait(
     if (const auto deadline = session_.next_tail_probe_due()) {
         bound(*deadline);
     }
-    if (const auto deadline =
-            session_.next_total_abandonment_probe_deadline()) {
-        bound(*deadline);
+    if (!crypto_blocked) {
+        if (const auto deadline =
+                session_.next_total_abandonment_probe_deadline()) {
+            bound(*deadline);
+        }
     }
     if (due) {
         return std::nullopt;
@@ -7897,7 +7899,8 @@ RuntimePollResult ConnectionRuntime::poll_locked() noexcept
                 bound_probe(*probe_due);
             }
             return {.next_work_delay = retirement_delay,
-                .quiet_receive_wait = quiet_receive_wait(current)};
+                .quiet_receive_wait =
+                    quiet_receive_wait(current, crypto_blocked)};
         }
         const auto maximum = (std::numeric_limits<std::uint64_t>::max)();
         const auto timeout = last_peer_activity_microseconds_

@@ -73,3 +73,31 @@ class DraftAssetTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SHA256SUMS"):
                 assets.upload("org/repo", "v1", self.paths, allow_published=True)
             run.assert_not_called()
+
+    def test_adding_new_assets_to_pqc_signed_release_is_refused(self):
+        for marker in assets.PQC_SIGNATURE_ASSETS:
+            for is_draft in (True, False):
+                release = {"databaseId": 123, "isDraft": is_draft}
+                existing = [
+                    self.uploaded(self.paths[1]),
+                    {"name": marker, "state": "uploaded", "digest": "sha256:" + ("a" * 64)},
+                ]
+                with self.subTest(marker=marker, is_draft=is_draft), \
+                        patch.object(assets, "gh_json", side_effect=[release, [existing]]), \
+                        patch.object(assets.subprocess, "run") as run:
+                    with self.assertRaisesRegex(ValueError, "PQC-signed release"):
+                        assets.upload("org/repo", "v0.5.2", self.paths, allow_published=not is_draft)
+                    run.assert_not_called()
+
+    def test_idempotent_retry_on_pqc_signed_release_with_no_missing_files_succeeds(self):
+        published = {"databaseId": 123, "isDraft": False}
+        existing = [
+            self.uploaded(self.paths[0]),
+            self.uploaded(self.paths[1]),
+            {"name": "RELEASE_SIGNATURE_MANIFEST.json", "state": "uploaded",
+             "digest": "sha256:" + ("a" * 64)},
+        ]
+        with patch.object(assets, "gh_json", side_effect=[published, [existing]]), \
+                patch.object(assets.subprocess, "run") as run:
+            assets.upload("org/repo", "v0.5.2", self.paths, allow_published=True)
+            run.assert_not_called()

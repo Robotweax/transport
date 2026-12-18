@@ -78,7 +78,8 @@ private:
 
     void update_pmt_pids(State& state) const noexcept;
     void update_streams(State& state) const noexcept;
-    bool read_pat(State& state, Bytes section, Buffer output) const noexcept;
+    bool read_pat(State& state, Bytes section, Buffer output,
+        std::uint8_t& counter) const noexcept;
     void read_pmt(
         State& state, std::uint16_t pid, Bytes section) const noexcept;
     bool emit_pending(

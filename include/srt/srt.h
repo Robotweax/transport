@@ -535,9 +535,10 @@ typedef struct ROBOTWEAX_SRT_ListenerAdmissionStatsV1_ {
  *   ENABLE_MAXREXMITBW).
  * maxrexmitbw_deferred_bytes: cumulative byte cost of those deferred
  *   retransmission episodes.
- * pacer_late_wake_resets: cumulative count of PacketPacer schedule resets
- *   triggered when a send wakes past its schedule credit (> 1 ms default plus
- *   any coalescing quantum).
+ * pacer_late_wake_resets: cumulative count of PacketPacer late-wake schedule
+ *   resets triggered when a send wakes past its schedule credit (> 1 ms
+ *   default plus any coalescing quantum); on platforms built without
+ *   sub-millisecond timer pacing, counts late sends exceeding that threshold.
  * group_aggregate_wire_bytes_sent: cumulative wire bytes sent summed across
  *   all current and retired members of a connection group (0 on standalone
  *   sockets).
@@ -600,7 +601,11 @@ typedef struct ROBOTWEAX_SRT_PeerHandshakeV1_ {
 #define ROBOTWEAX_SRT_SIGNER_TIMEOUT (-2)
 
 /** External ECDSA P-256/SHA-256 signing callback invoked on a dedicated
- * bounded signer thread outside all internal locks. Transport passes the exact
+ * bounded signer thread pool (up to 64 concurrent operations process-wide;
+ * listeners are capped at 48 total and 16 per listener so 16 slots stay
+ * reserved for outgoing callers) outside all internal locks. Concurrent
+ * handshakes invoke sign(user_data, ...) simultaneously from multiple threads,
+ * so sign and user_data MUST be thread-safe. Transport passes the exact
  * RFC 8446 sec 4.4.3 message bytes to hash with SHA-256 and sign. Write the
  * 64-byte raw big-endian r || s signature into signature_out (capacity is
  * always 64; Transport canonicalizes to low-S and verifies against public_key

@@ -1558,3 +1558,59 @@ TEST(reg_m01_service_filter_combined_packet_counts_each_service_once)
     REQUIRE_EQ(repeated.services[1].pmt_bytes, 188U);
     REQUIRE_EQ(repeated.services[1].media_bytes, 188U);
 }
+
+TEST(
+    reg_m01_service_filter_two_complete_pat_sections_in_one_packet_cc_single_step)
+{
+    Fixture f("pid,service:101");
+
+    // Build two complete PAT sections (version 0 then version 1) packed back
+    // to back inside one 188-byte PID 0 TS packet.
+    auto make_pat_section = [](std::uint8_t version) {
+        std::vector<std::uint8_t> sec {
+            0x00U, // table_id = PAT
+            0xb0U,
+            0x0dU, // section_length = 13 (5 + 4 + 4 CRC)
+            0x00U,
+            0x01U, // transport_stream_id = 1
+            static_cast<std::uint8_t>(0xc1U | ((version & 0x1fU) << 1U)),
+            0x00U,
+            0x00U, // section_number, last_section_number
+            0x00U,
+            0x65U,
+            0xf0U,
+            0x00U, // program 101 -> PMT PID 0x1000
+        };
+        const auto crc = mpeg2_crc32(sec);
+        sec.push_back(static_cast<std::uint8_t>((crc >> 24U) & 0xffU));
+        sec.push_back(static_cast<std::uint8_t>((crc >> 16U) & 0xffU));
+        sec.push_back(static_cast<std::uint8_t>((crc >> 8U) & 0xffU));
+        sec.push_back(static_cast<std::uint8_t>(crc & 0xffU));
+        return sec;
+    };
+    const auto pat_v0 = make_pat_section(0U);
+    const auto pat_v1 = make_pat_section(1U);
+
+    TsPacket packed_pat {};
+    packed_pat.fill(0xffU);
+    packed_pat[0] = 0x47U;
+    packed_pat[1] = 0x40U; // PUSI=1, PID=0
+    packed_pat[2] = 0x00U;
+    packed_pat[3] = 0x10U; // payload only, CC=0
+    packed_pat[4] = 0x00U; // pointer_field = 0
+    std::copy(pat_v0.begin(), pat_v0.end(), packed_pat.begin() + 5);
+    std::copy(
+        pat_v1.begin(), pat_v1.end(), packed_pat.begin() + 5 + pat_v0.size());
+
+    // Emitted PID 0 packet 1 must start at CC=0 (not skip to CC=1).
+    REQUIRE(f.send(packed_pat));
+    const std::uint8_t cc0 = static_cast<std::uint8_t>(f.output[3] & 0x0fU);
+    REQUIRE_EQ(cc0, 0U);
+
+    // Next PID 0 packet must advance cleanly to CC=1 (zero discontinuity).
+    TsPacket single_pat = shared_pat;
+    single_pat[3] = 0x11U;
+    REQUIRE(f.send(single_pat));
+    const std::uint8_t cc1 = static_cast<std::uint8_t>(f.output[3] & 0x0fU);
+    REQUIRE_EQ(cc1, 1U);
+}
