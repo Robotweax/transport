@@ -7470,6 +7470,12 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         policy_rejection = SRT_REJ_UNSECURE;
         policy_error = SRT_ESECFAIL;
     }
+    // Policy-before-KM admission invariant (defense-in-depth): every local
+    // security and extension policy gate below (shared_handshake_key,
+    // session_authentication, experimental_acp1, group membership, NPD,
+    // PathID, StandbyRTT) MUST run and latch policy_rejected before
+    // CryptoSession construction and accept_key_material(). A policy-rejected
+    // handshake must never process caller key material or negotiate SECDIST.
     // connect() and listen() refuse the shared handshake key next to session
     // authentication, ACP1 and AES-GCM. The callback can complete such a
     // combination on the accepted socket, so its final options decide.
@@ -7609,6 +7615,13 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                 return close_with_error(SRT_ESYSOBJ);
             }
         }
+        // SECDIST isolation invariant (J+.6): distinct handshake/transmit
+        // keys are strictly confined to standard (non-authenticated-control,
+        // non-shared-key, non-multicast) sessions. Session authentication,
+        // ACP1, PeerAuth (handled via the separate !peer_enabled branch),
+        // shared_handshake_key, and multicast dispatch must never advertise
+        // or accept HandshakeExtensionFlag::distinct_encryption_keys, and
+        // response_parameters.flags clears the bit below whenever false.
         allow_distinct_encryption_keys = crypto != nullptr
             && !public_options.shared_handshake_key
             && !public_options.multicast_group_set

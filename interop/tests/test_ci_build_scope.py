@@ -234,6 +234,24 @@ class CiBuildScopeTests(unittest.TestCase):
         self.assertIn("tests/verify_shared_library_exports.py", body)
         self.assertIn("caller 0 unavailable", body)
 
+    def test_v050_abi_dropin_gate_runs_in_aead_platform_job(self) -> None:
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        body = workflow.split("  aead_platform:\n", 1)[1]
+        body = re.split(r"\n  [a-z_]+:\n", body, maxsplit=1)[0]
+        self.assertIn("fetch-depth: 0", body)
+        step = body.split(
+            "- name: Verify v0.5.0 ABI 0.5 binary drop-in compatibility (REG-ABI-01)\n",
+            1,
+        )[1]
+        step = step.split("      - name:", 1)[0]
+        self.assertIn(
+            "if: runner.os != 'Windows' && (needs.changes.outputs.aead_platform == 'true' || needs.changes.outputs.shared == 'true')",
+            step,
+        )
+        self.assertIn("cmake --install build-aead-shared", step)
+        self.assertIn("python3 tests/verify_v050_abi_dropin.py", step)
+        self.assertIn("--baseline-ref v0.5.0", step)
+
     def test_windows_bcrypt_explicitly_builds_peerauth_disabled_shared_peer(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         body = workflow.split("  windows_bcrypt:\n", 1)[1]

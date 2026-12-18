@@ -81,6 +81,7 @@ class CiChangeClassifierTests(unittest.TestCase):
     def test_shared_library_inputs_select_abi_job(self) -> None:
         for path in (
             "src/c_api.cpp",
+            "tests/abi_v050_dropin_probe.c",
             "tests/global_lifecycle_probe.cpp",
             "tests/late_cleanup_main.cpp",
             "tests/late_cleanup_probe.cpp",
@@ -88,6 +89,7 @@ class CiChangeClassifierTests(unittest.TestCase):
             "tests/test_c_api.c",
             "tests/test_srt_header.c",
             "tests/verify_shared_library_exports.py",
+            "tests/verify_v050_abi_dropin.py",
             "tests/windows_dll_exit_probe.cpp",
         ):
             with self.subTest(path=path):

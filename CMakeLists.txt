@@ -897,7 +897,8 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         tests/test_standby_rtt_runtime.cpp
         tests/test_compat_message_attempts.cpp
         tests/test_v052_hardening_kmreq_flow.cpp
-        tests/test_v052_hardening_bandwidth_telemetry.cpp)
+        tests/test_v052_hardening_bandwidth_telemetry.cpp
+        tests/test_v052_hardening_ci_gates.cpp)
     add_executable(robotweax_srt_ag1_configuration_tests
         tests/test_main.cpp tests/test_ag1_configuration.cpp)
     target_compile_features(robotweax_srt_ag1_configuration_tests PRIVATE cxx_std_20)
@@ -919,7 +920,8 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         target_sources(robotweax_srt_tests PRIVATE tests/test_service_filter.cpp)
     endif()
     target_compile_definitions(robotweax_srt_tests PRIVATE
-        ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS)
+        ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
+        ROBOTWEAX_SRT_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
         # Allocation interposition is confined to the privacy fixture; ordinary
         # ownership tests retain the native allocator/sanitizer interception.

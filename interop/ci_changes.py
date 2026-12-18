@@ -119,6 +119,7 @@ API_CONTRACT_FILES = {
 }
 SHARED_LIBRARY_INPUTS = {
     "src/c_api.cpp",
+    "tests/abi_v050_dropin_probe.c",
     "tests/global_lifecycle_probe.cpp",
     "tests/late_cleanup_main.cpp",
     "tests/late_cleanup_probe.cpp",
@@ -126,6 +127,7 @@ SHARED_LIBRARY_INPUTS = {
     "tests/test_c_api.c",
     "tests/test_srt_header.c",
     "tests/verify_shared_library_exports.py",
+    "tests/verify_v050_abi_dropin.py",
     "tests/windows_dll_exit_probe.cpp",
 }
 THREAD_TOKENS = {
