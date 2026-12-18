@@ -501,7 +501,9 @@ endif()
 if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
     target_sources(robotweax_srt PRIVATE
         src/peer_authentication_v2.cpp
-        src/peer_authentication_v2_codec.cpp)
+        src/peer_authentication_v2_codec.cpp
+        src/peer_authentication_v2_flight.cpp
+        src/peer_authentication_v2_handshake.cpp)
     target_compile_definitions(robotweax_srt PUBLIC ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
 endif()
 if(ROBOTWEAX_SRT_ENABLE_AG1_LOCK_DIAGNOSTICS)
@@ -1118,6 +1120,32 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             COMMAND robotweax_srt_peer_auth_v2_kat_tests)
         set_tests_properties(robotweax_srt_peer_auth_v2_kat_tests PROPERTIES
             TIMEOUT 60 LABELS "encryption;experimental;peerauth;peerauth-v2;kat")
+
+        add_executable(robotweax_srt_peer_auth_v2_handshake_tests
+            tests/test_main.cpp
+            tests/test_peerauth_v2_handshake.cpp)
+        target_compile_features(robotweax_srt_peer_auth_v2_handshake_tests PRIVATE cxx_std_20)
+        target_include_directories(robotweax_srt_peer_auth_v2_handshake_tests
+            PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(robotweax_srt_peer_auth_v2_handshake_tests
+            PRIVATE RobotweaxSRT::srt Threads::Threads)
+        if(MSVC)
+            target_compile_options(robotweax_srt_peer_auth_v2_handshake_tests PRIVATE /W4 /permissive-)
+            if(ROBOTWEAX_SRT_WARNINGS_AS_ERRORS)
+                target_compile_options(robotweax_srt_peer_auth_v2_handshake_tests PRIVATE /WX)
+            endif()
+        else()
+            target_compile_options(robotweax_srt_peer_auth_v2_handshake_tests PRIVATE
+                -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+                -Wshadow -Wold-style-cast -Wnull-dereference)
+            if(ROBOTWEAX_SRT_WARNINGS_AS_ERRORS)
+                target_compile_options(robotweax_srt_peer_auth_v2_handshake_tests PRIVATE -Werror)
+            endif()
+        endif()
+        add_test(NAME robotweax_srt_peer_auth_v2_handshake_tests
+            COMMAND robotweax_srt_peer_auth_v2_handshake_tests)
+        set_tests_properties(robotweax_srt_peer_auth_v2_handshake_tests PROPERTIES
+            TIMEOUT 60 LABELS "encryption;experimental;peerauth;peerauth-v2")
     endif()
     target_compile_definitions(robotweax_srt_tests PRIVATE
         ROBOTWEAX_SRT_MAX_GROUP_MEMBERS=${ROBOTWEAX_SRT_MAX_GROUP_MEMBERS}
