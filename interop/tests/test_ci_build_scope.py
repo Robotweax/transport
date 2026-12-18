@@ -426,6 +426,7 @@ class CiTestRegistrationTests(unittest.TestCase):
             "robotweax_srt_tests", "robotweax_srt_group_unit_tests",
             "robotweax_srt_connect_callback_lifecycle_tests",
             "robotweax_srt_shared_handshake_key_tests",
+            "robotweax_srt_hardening_regression_tests",
             "robotweax_srt_platform_timing_report",
             "robotweax_srt_tsbpd_rtt_tests", "robotweax_srt_socket_api_tests",
             "robotweax_srt_multicast_dispatch_tests", "robotweax_srt_idle_readiness_tests",
@@ -507,11 +508,14 @@ class CiTestRegistrationTests(unittest.TestCase):
             "compat_group_", "platform_timing_report",
             "connect_callback_lifecycle_", "shared_handshake_key_",
             "peer_auth_", "parallel_listener_setup_", "g1_", "g2_", "ag1_",
-            "m2_gate1_", "m2_group_bound_",
+            "m2_gate1_", "m2_group_bound_", "reg_",
         ])
         for family in ("connect_callback_lifecycle", "shared_handshake_key"):
             self.assertEqual(commands[f"robotweax_srt_{family}_tests"],
                              ["--include", f"{family}_"])
+        self.assertEqual(commands["robotweax_srt_hardening_regression_tests"], [
+            "--include", "reg_", "--exclude", "acp1",
+        ])
         self.assertEqual(commands["robotweax_srt_platform_timing_report"], [
             "--include", "platform_timing_report",
         ])
@@ -790,6 +794,7 @@ class CiTestRegistrationTests(unittest.TestCase):
         self.assertIsNotNone(re.search(selection.group(1), "robotweax_srt_tests"))
         for family in ("connect_callback_lifecycle", "shared_handshake_key"):
             self.assertRegex(f"robotweax_srt_{family}_tests", selection.group(1))
+        self.assertIsNotNone(re.search(selection.group(1), "robotweax_srt_hardening_regression_tests"))
         self.assertIsNotNone(re.search(selection.group(1), "robotweax_srt_socket_api_tests"))
         self.assertIsNotNone(re.search(selection.group(1), "robotweax_srt_transport_runtime_tests"))
         self.assertIsNotNone(re.search(selection.group(1), "robotweax_srt_key_length_tests"))

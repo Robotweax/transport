@@ -1079,7 +1079,8 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             kmreq_long_horizon_
             compat_group_ platform_timing_report
             connect_callback_lifecycle_ shared_handshake_key_
-            peer_auth_ parallel_listener_setup_ g1_ g2_ ag1_ m2_gate1_ m2_group_bound_)
+            peer_auth_ parallel_listener_setup_ g1_ g2_ ag1_ m2_gate1_ m2_group_bound_
+            reg_)
     # Callback waits and bidirectional loopback transfers consume wall time
     # even on idle hosts. Give each family its own bounded CTest process.
     add_test(NAME robotweax_srt_connect_callback_lifecycle_tests
@@ -1090,6 +1091,10 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         COMMAND robotweax_srt_tests --include shared_handshake_key_)
     set_tests_properties(robotweax_srt_shared_handshake_key_tests
         PROPERTIES LABELS "unit;encryption")
+    add_test(NAME robotweax_srt_hardening_regression_tests
+        COMMAND robotweax_srt_tests --include reg_ --exclude acp1)
+    set_tests_properties(robotweax_srt_hardening_regression_tests
+        PROPERTIES LABELS "unit;regression")
     # Reports sleep and timed-wait granularity of the host. Its own gate so a
     # workflow can print it with `ctest -V -R` without repeating other cases.
     add_test(NAME robotweax_srt_platform_timing_report
@@ -1459,6 +1464,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         robotweax_srt_tests robotweax_srt_group_unit_tests
         robotweax_srt_connect_callback_lifecycle_tests
         robotweax_srt_shared_handshake_key_tests
+        robotweax_srt_hardening_regression_tests
         robotweax_srt_tsbpd_rtt_tests robotweax_srt_socket_api_tests
         robotweax_srt_hybrid_model_tests robotweax_srt_idle_readiness_tests
         robotweax_srt_transport_runtime_tests
