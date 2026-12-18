@@ -24,12 +24,20 @@ struct PacketByteCounter {
             ipv4_statistics_packet_header_bytes) const noexcept;
 };
 
+struct MemberTransportTelemetryCounters {
+    std::uint64_t wire_bytes_sent = 0;
+    std::uint64_t maxrexmitbw_throttled_packets = 0;
+    std::uint64_t maxrexmitbw_deferred_bytes = 0;
+    std::uint64_t pacer_late_wake_resets = 0;
+};
+
 // Transfers a removed member's fold baseline through bounded runtime retirement.
 // Numeric group identity and generation never retain an owning group reference.
 struct RetiredGroupMemberStatistics {
     SRTSOCKET group = SRT_INVALID_SOCK;
     std::uint64_t group_generation = 0;
     PacketByteCounter folded;
+    MemberTransportTelemetryCounters telemetry_folded;
 };
 
 struct StatisticsCounters {
@@ -193,6 +201,14 @@ public:
         RuntimeStatisticsInstantaneous& values) const noexcept;
 
     [[nodiscard]] std::size_t average_received_payload_bytes() const noexcept;
+    [[nodiscard]] std::uint64_t start_microseconds() const noexcept
+    {
+        return start_microseconds_;
+    }
+    [[nodiscard]] std::uint64_t total_wire_bytes_sent() const noexcept
+    {
+        return total_.sent.wire_bytes(packet_header_bytes_);
+    }
     [[nodiscard]] RuntimeStatisticsSnapshot snapshot(
         std::uint64_t now_microseconds,
         RuntimeStatisticsInstantaneous instantaneous,

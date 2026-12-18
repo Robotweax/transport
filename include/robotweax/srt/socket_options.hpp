@@ -82,6 +82,7 @@ enum class SocketOption : std::uint16_t {
     // SocketOptions::supports_arqfirst_fec for the accepted combination.
     fec_policy,
     sender_tail_probe,
+    maximum_bandwidth_include_ip_udp,
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     peer_authentication_policy,
     peer_authentication_mode,
@@ -476,6 +477,10 @@ public:
     {
         return sender_tail_probe_;
     }
+    [[nodiscard]] bool maximum_bandwidth_include_ip_udp() const noexcept
+    {
+        return maximum_bandwidth_include_ip_udp_;
+    }
     // The only configuration the ARQ-first evidence covers: live transmission
     // with TSBPD, no rendezvous, and an enabled non-sensor, non-experimental
     // FEC filter whose ARQ level is `always` with a matrix geometry
@@ -692,6 +697,7 @@ private:
     bool experimental_acp1_ = false;
     FecPolicy fec_policy_ = FecPolicy::always;
     bool sender_tail_probe_ = false;
+    bool maximum_bandwidth_include_ip_udp_ = false;
     bool rendezvous_ = false;
 #if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
     std::shared_ptr<const PidPacketFilter> pid_filter_;

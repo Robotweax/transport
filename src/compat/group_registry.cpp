@@ -615,6 +615,33 @@ void fold_retransmitted(GroupStatistics& statistics, PacketByteCounter& folded,
     folded = total;
 }
 
+void fold_monotonic_counter(std::uint64_t& aggregate, std::uint64_t& folded,
+    std::uint64_t total) noexcept
+{
+    if (total <= folded) {
+        return;
+    }
+    const std::uint64_t delta = total - folded;
+    constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+    aggregate = delta > maximum - aggregate ? maximum : aggregate + delta;
+    folded = total;
+}
+
+void fold_telemetry(GroupStatistics& statistics,
+    MemberTransportTelemetryCounters& folded,
+    const MemberTransportTelemetryCounters& total) noexcept
+{
+    fold_monotonic_counter(statistics.telemetry.wire_bytes_sent,
+        folded.wire_bytes_sent, total.wire_bytes_sent);
+    fold_monotonic_counter(statistics.telemetry.maxrexmitbw_throttled_packets,
+        folded.maxrexmitbw_throttled_packets,
+        total.maxrexmitbw_throttled_packets);
+    fold_monotonic_counter(statistics.telemetry.maxrexmitbw_deferred_bytes,
+        folded.maxrexmitbw_deferred_bytes, total.maxrexmitbw_deferred_bytes);
+    fold_monotonic_counter(statistics.telemetry.pacer_late_wake_resets,
+        folded.pacer_late_wake_resets, total.pacer_late_wake_resets);
+}
+
 } // namespace
 
 void GroupRegistry::note_member_retransmitted(SRTSOCKET group,
@@ -636,9 +663,28 @@ void GroupRegistry::note_member_retransmitted(SRTSOCKET group,
     }
 }
 
+void GroupRegistry::note_member_telemetry(SRTSOCKET group,
+    std::uint64_t group_generation, SRTSOCKET socket,
+    std::uint64_t member_generation,
+    const MemberTransportTelemetryCounters& total) noexcept
+{
+    const auto record = find(group);
+    if (record == nullptr) {
+        return;
+    }
+    std::lock_guard lock(record->mutex);
+    if (record->closed || record->generation != group_generation) {
+        return;
+    }
+    const auto member = find_member(*record, socket, member_generation);
+    if (member != record->members.end()) {
+        fold_telemetry(record->statistics, member->telemetry_folded, total);
+    }
+}
+
 void GroupRegistry::note_retired_member_retransmitted(
-    RetiredGroupMemberStatistics& retirement,
-    const PacketByteCounter& total) noexcept
+    RetiredGroupMemberStatistics& retirement, const PacketByteCounter& total,
+    const MemberTransportTelemetryCounters& telemetry) noexcept
 {
     auto owned = std::exchange(retirement, {});
     const auto record = find(owned.group);
@@ -648,6 +694,7 @@ void GroupRegistry::note_retired_member_retransmitted(
     if (record->closed || record->generation != owned.group_generation)
         return;
     fold_retransmitted(record->statistics, owned.folded, total);
+    fold_telemetry(record->statistics, owned.telemetry_folded, telemetry);
 }
 
 int GroupRegistry::trace_statistics(
@@ -1102,6 +1149,98 @@ int GroupRegistry::get_io_option(
         return SRT_ERROR;
 #endif
     }
+    if (option == SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY) {
+        if (*value_size
+            < static_cast<int>(sizeof(ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1))) {
+            set_last_error(SRT_EINVPARAM);
+            return SRT_ERROR;
+        }
+        std::vector<std::pair<SRTSOCKET, std::uint64_t>> members;
+        {
+            std::lock_guard lock(record->mutex);
+            if (record->closed) {
+                set_last_error(SRT_EINVSOCK);
+                return SRT_ERROR;
+            }
+            try {
+                members.reserve(record->members.size());
+                for (const auto& member : record->members) {
+                    members.emplace_back(
+                        member.public_data.id, member.generation);
+                }
+            } catch (...) {
+                set_last_error(SRT_ENOBUF);
+                return SRT_ERROR;
+            }
+        }
+        for (const auto& [handle, member_generation] : members) {
+            const auto socket = SocketRegistry::instance().find(handle);
+            if (socket == nullptr) {
+                continue;
+            }
+            std::shared_ptr<ConnectionRuntime> runtime;
+            std::uint64_t group_generation = 0;
+            {
+                std::lock_guard lock(socket->mutex);
+                runtime = socket->runtime;
+                group_generation = socket->group_generation;
+            }
+            if (runtime != nullptr) {
+                const auto member_telemetry = runtime->transport_telemetry();
+                note_member_telemetry(group, group_generation, handle,
+                    member_generation,
+                    {
+                        .wire_bytes_sent = member_telemetry.wire_bytes_sent,
+                        .maxrexmitbw_throttled_packets =
+                            member_telemetry.maxrexmitbw_throttled_packets,
+                        .maxrexmitbw_deferred_bytes =
+                            member_telemetry.maxrexmitbw_deferred_bytes,
+                        .pacer_late_wake_resets =
+                            member_telemetry.pacer_late_wake_resets,
+                    });
+            }
+        }
+        ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1 telemetry {};
+        {
+            std::lock_guard lock(record->mutex);
+            if (record->closed) {
+                set_last_error(SRT_EINVSOCK);
+                return SRT_ERROR;
+            }
+            const auto now = group_statistics_now_microseconds();
+            const std::uint64_t elapsed_us = record->statistics.activated
+                    && now >= record->statistics.start_microseconds
+                ? now - record->statistics.start_microseconds
+                : 0U;
+            const auto& aggregated = record->statistics.telemetry;
+            telemetry.abi_version = ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_VERSION;
+            telemetry.struct_size =
+                static_cast<std::uint32_t>(sizeof(telemetry));
+            telemetry.flags = ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_FLAG_GROUP
+                | (record->member_native_options
+                            .maximum_bandwidth_include_ip_udp()
+                        ? ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_FLAG_MAXBW_INCLUDE_IPUDP
+                        : 0U);
+            telemetry.elapsed_us = elapsed_us;
+            telemetry.wire_bytes_sent = aggregated.wire_bytes_sent;
+            telemetry.maxrexmitbw_throttled_packets =
+                aggregated.maxrexmitbw_throttled_packets;
+            telemetry.maxrexmitbw_deferred_bytes =
+                aggregated.maxrexmitbw_deferred_bytes;
+            telemetry.pacer_late_wake_resets =
+                aggregated.pacer_late_wake_resets;
+            telemetry.group_aggregate_wire_bytes_sent =
+                aggregated.wire_bytes_sent;
+            if (elapsed_us != 0U) {
+                telemetry.group_aggregate_mbps_send_rate =
+                    static_cast<double>(aggregated.wire_bytes_sent) * 8.0
+                    / static_cast<double>(elapsed_us);
+            }
+        }
+        std::memcpy(value, &telemetry, sizeof(telemetry));
+        *value_size = static_cast<int>(sizeof(telemetry));
+        return 0;
+    }
     if (option == SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS) {
         ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1 status {};
         {
@@ -1463,7 +1602,8 @@ int GroupRegistry::set_io_option(SRTSOCKET group, SRT_SOCKOPT option,
             return 0;
         }
         if (option == SRTO_ROBOTWEAX_MCAST_STATS
-            || option == SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS) {
+            || option == SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS
+            || option == SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY) {
             set_last_error(SRT_EINVOP);
             return SRT_ERROR;
         }
@@ -3185,8 +3325,8 @@ void GroupRegistry::remove_member(SRTSOCKET group,
         if (retirement != nullptr) {
             const auto member = find_member(*record, socket, member_generation);
             if (member != record->members.end())
-                *retirement = {
-                    group, group_generation, member->retransmitted_folded};
+                *retirement = {group, group_generation,
+                    member->retransmitted_folded, member->telemetry_folded};
         }
         const auto previous = record->members.size();
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH

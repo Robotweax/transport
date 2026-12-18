@@ -1020,6 +1020,8 @@ public:
     [[nodiscard]] bool has_received_data() const noexcept;
     [[nodiscard]] ROBOTWEAX_SRT_NPD_STATS_V1 npd_statistics() const noexcept;
     [[nodiscard]] ROBOTWEAX_SRT_PMTU_STATS_V1 pmtu_statistics() const noexcept;
+    [[nodiscard]] ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1
+    transport_telemetry() const noexcept;
     [[nodiscard]] bool readable() noexcept;
     [[nodiscard]] std::optional<Clock::time_point>
     next_readable_deadline() noexcept;
@@ -1260,6 +1262,9 @@ private:
         std::int64_t source_time_microseconds, bool in_order,
         std::int32_t ttl_milliseconds) noexcept;
     [[nodiscard]] std::size_t live_input_framing_per_packet() const noexcept;
+    [[nodiscard]] std::size_t pacer_network_header_bytes() const noexcept;
+    [[nodiscard]] MemberTransportTelemetryCounters
+    member_telemetry_counters_locked() const noexcept;
     [[nodiscard]] MessageIoResult try_receive_message_locked(
         std::span<std::byte> destination, std::uint64_t now, bool& wake_channel,
         bool& became_not_ready, ShortMessageBuffer short_buffer) noexcept;
@@ -1464,6 +1469,11 @@ private:
     SocketOptions options_;
 #ifdef ENABLE_MAXREXMITBW
     RetransmissionBudget retransmission_budget_;
+    std::uint64_t maxrexmitbw_throttled_packets_ = 0;
+    std::uint64_t maxrexmitbw_deferred_bytes_ = 0;
+    std::optional<SequenceNumber> last_maxrexmitbw_throttled_sequence_;
+    void note_maxrexmitbw_throttled(
+        SequenceNumber sequence, std::size_t bytes) noexcept;
 
 #endif
     // Remember the smallest refused repair for the next credit wakeup.

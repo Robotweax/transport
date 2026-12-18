@@ -2677,6 +2677,16 @@ MessageIoResult ConnectionRuntime::queue_message(
     }
 }
 
+std::size_t ConnectionRuntime::pacer_network_header_bytes() const noexcept
+{
+    if (!options_.maximum_bandwidth_include_ip_udp()) {
+        return 0U;
+    }
+    return peer_.wire_family() == IpAddressFamily::ipv6
+        ? (ipv6_statistics_packet_header_bytes - packet_header_size)
+        : (ipv4_statistics_packet_header_bytes - packet_header_size);
+}
+
 std::size_t ConnectionRuntime::live_input_framing_per_packet() const noexcept
 {
     if (options_.transmission_type() != TransmissionType::live
@@ -2684,11 +2694,11 @@ std::size_t ConnectionRuntime::live_input_framing_per_packet() const noexcept
         || options_.packet_filter_configuration().enabled || npd_enabled_) {
         return 0U;
     }
-    // The pacer charges the SRT datagram, excluding IP and UDP headers.
+    // Match the exact bytes charged by the pacer on the framed path.
     const auto tag = crypto_ != nullptr && crypto_->authenticated_data_enabled()
         ? srt_gcm_authentication_tag_size
         : 0U;
-    return packet_header_size + tag;
+    return packet_header_size + tag + pacer_network_header_bytes();
 }
 
 MessageIoResult ConnectionRuntime::try_queue_message_locked(
@@ -3580,6 +3590,19 @@ ConnectionRuntime::next_receive_wakeup_locked(
               deadline_after_relative_microseconds(now, *delivery)};
 }
 
+#ifdef ENABLE_MAXREXMITBW
+void ConnectionRuntime::note_maxrexmitbw_throttled(
+    SequenceNumber sequence, std::size_t bytes) noexcept
+{
+    if (last_maxrexmitbw_throttled_sequence_ == sequence) {
+        return;
+    }
+    last_maxrexmitbw_throttled_sequence_ = sequence;
+    ++maxrexmitbw_throttled_packets_;
+    maxrexmitbw_deferred_bytes_ += static_cast<std::uint64_t>(bytes);
+}
+#endif
+
 bool ConnectionRuntime::retransmission_ready(std::uint64_t now) noexcept
 {
 #ifdef ROBOTWEAX_SRT_AG1_R6_FIXTURES
@@ -3614,9 +3637,17 @@ bool ConnectionRuntime::retransmission_ready(std::uint64_t now) noexcept
     }
 #ifdef ENABLE_MAXREXMITBW
     const auto packet = session_.peek_retransmission_packet();
-    return packet.has_value()
-        && retransmission_budget_.ready(
-            packet_header_size + packet->payload.size(), now);
+    if (!packet.has_value()) {
+        last_maxrexmitbw_throttled_sequence_.reset();
+        return false;
+    }
+    const std::size_t budget_bytes = packet_header_size + packet->payload.size()
+        + pacer_network_header_bytes();
+    if (!retransmission_budget_.ready(budget_bytes, now)) {
+        note_maxrexmitbw_throttled(packet->header.sequence, budget_bytes);
+        return false;
+    }
+    return true;
 #else
     (void)now;
     return session_.has_pending_retransmission();
@@ -3721,8 +3752,12 @@ bool ConnectionRuntime::flush_group_budget_datagram(std::uint64_t now) noexcept
         return true;
     }
 #ifdef ENABLE_MAXREXMITBW
+    const std::size_t budget_bytes =
+        pending.size + pacer_network_header_bytes();
     if (pending.completion.data.retransmitted
-        && !retransmission_budget_.ready(pending.size, now)) {
+        && !retransmission_budget_.ready(budget_bytes, now)) {
+        note_maxrexmitbw_throttled(
+            pending.completion.data.sequence, budget_bytes);
         session_.requeue_prepared_retransmission(
             pending.completion.data.sequence);
         group_budget_pending_.reset();
@@ -4076,7 +4111,7 @@ bool ConnectionRuntime::stage_datagram(std::span<const std::byte> bytes,
     entry.completion = completion;
     entry.pacer_before = pacer_;
     ++send_stage_->size;
-    pacer_.on_packet_sent(bytes.size(), now);
+    pacer_.on_packet_sent(bytes.size() + pacer_network_header_bytes(), now);
     if (crypto_ != nullptr && !completion.data.retransmitted) {
         const std::uint64_t overrun_before =
             crypto_->refresh_overrun_positions();
@@ -4294,14 +4329,20 @@ bool ConnectionRuntime::complete_datagram(std::span<const std::byte> bytes,
             session_.note_packet_sent(now);
         if (completion.data.retransmitted) {
 #ifdef ENABLE_MAXREXMITBW
-            retransmission_budget_.consume(bytes.size(), now);
+            retransmission_budget_.consume(
+                bytes.size() + pacer_network_header_bytes(), now);
+            if (last_maxrexmitbw_throttled_sequence_
+                == completion.data.sequence) {
+                last_maxrexmitbw_throttled_sequence_.reset();
+            }
 #endif
             session_.note_retransmission_sent(completion.data.sequence, now);
         }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_UDP_BATCHING
         if (!completing_staged_datagram_)
 #endif
-            pacer_.on_packet_sent(bytes.size(), now);
+            pacer_.on_packet_sent(
+                bytes.size() + pacer_network_header_bytes(), now);
         bool count_key_use = crypto_ != nullptr
             && !completion.data.retransmitted && !completion.group_binding;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_UDP_BATCHING
@@ -4321,13 +4362,15 @@ bool ConnectionRuntime::complete_datagram(std::span<const std::byte> bytes,
         if (completion.kind == DatagramKind::filter) {
             statistics_.note_sender_filter_extra(completion.payload_size);
             consume_fec_control();
-            pacer_.on_packet_sent(bytes.size(), now);
+            pacer_.on_packet_sent(
+                bytes.size() + pacer_network_header_bytes(), now);
         }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_FILTERS
         else if (completion.kind == DatagramKind::experimental_filter) {
             statistics_.note_sender_filter_extra(completion.payload_size);
             experimental_filter_->consume();
-            pacer_.on_packet_sent(bytes.size(), now);
+            pacer_.on_packet_sent(
+                bytes.size() + pacer_network_header_bytes(), now);
         }
 #endif
         else if (completion.kind == DatagramKind::control) {
@@ -4427,11 +4470,15 @@ bool ConnectionRuntime::flush_pending_datagrams(std::uint64_t now) noexcept
                     material.begin(), material.end(), queued_material.begin());
         }
 #ifdef ENABLE_MAXREXMITBW
+        const std::size_t budget_bytes =
+            pending.size + pacer_network_header_bytes();
         if (current && pending.completion.kind == DatagramKind::data
             && pending.completion.data.retransmitted
-            && !retransmission_budget_.ready(pending.size, now)) {
+            && !retransmission_budget_.ready(budget_bytes, now)) {
             // A changed budget must not hold controls behind this DATA retry.
             // Restore loss work; the main scheduler will wait for its budget.
+            note_maxrexmitbw_throttled(
+                pending.completion.data.sequence, budget_bytes);
             session_.requeue_prepared_retransmission(
                 pending.completion.data.sequence);
             current = false;
@@ -4663,7 +4710,7 @@ bool ConnectionRuntime::send_data(
             frame.first(packet_header_size + packet.payload.size()),
             {.kind = DatagramKind::data,
                 .data = packet.header,
-                .payload_size = packet.plaintext_size,
+                .payload_size = packet.payload.size(),
                 .group_binding = group_send_state_->binding,
                 .group_position = packet.sequence_position},
             now);
@@ -4780,15 +4827,12 @@ bool ConnectionRuntime::send_data(
         }
         datagram_size = packet_header_size + packet.payload.size();
     }
-    const std::size_t application_payload_size = authenticated_data
-            && encrypted_retransmission
-            && packet.payload.size() >= srt_gcm_authentication_tag_size
-        ? packet.payload.size() - srt_gcm_authentication_tag_size
-        : packet.payload.size();
+    // Account the exact wire DATA payload (including any 16-byte AES-GCM
+    // authentication tag and NPD wire framing) so byteSent/mbpsSendRate match
+    // the wire and align AES-GCM reporting with AES-CTR.
     DatagramCompletion completion {.kind = DatagramKind::data,
         .data = view.data,
-        .payload_size = npd_enabled_ ? datagram_size - packet_header_size
-                                     : application_payload_size};
+        .payload_size = datagram_size - packet_header_size};
     bool multicast_path = !packet.header.retransmitted
         && group_data_egress_.mode == GroupDataEgress::Mode::redirect;
     DispatchTransmitState::RepeatDecision repeat_decision;
@@ -5766,17 +5810,16 @@ bool ConnectionRuntime::process_reliability_packet_locked(
             // FEC filter control packets (msgno=0) are accounted as filter
             // extra packets; peers that set R=1 on parity packets must not
             // inflate retransmitted media statistics.
-            statistics_.note_data_received(npd_enabled_
-                    ? packet.payload.size()
-                    : clear_packet.payload.size(),
+            // Account the exact wire DATA payload (including any 16-byte
+            // AES-GCM authentication tag and NPD framing) so byteRecv and
+            // mbpsRecvRate match the wire and align AES-GCM with AES-CTR.
+            statistics_.note_data_received(packet.payload.size(),
                 processed.receiver_packet_accepted_unique,
                 packet.data.retransmitted
                     && !processed.receiver_filter_control_packet);
         }
         if (context.filter_supplied) {
-            statistics_.note_receiver_filter_supply(npd_enabled_
-                    ? packet.payload.size()
-                    : clear_packet.payload.size(),
+            statistics_.note_receiver_filter_supply(packet.payload.size(),
                 processed.receiver_packet_accepted_unique);
         }
         if (processed.receiver_filter_control_packet) {
@@ -5786,18 +5829,15 @@ bool ConnectionRuntime::process_reliability_packet_locked(
             session_.reorder_distance_packets(),
             session_.reorder_tolerance_packets());
         if (processed.receiver_packet_belated) {
-            statistics_.note_receiver_belated(
-                clear_packet.payload.size(),
-                processed
-                    .receiver_belated_delay_microseconds);
+            statistics_.note_receiver_belated(packet.payload.size(),
+                processed.receiver_belated_delay_microseconds);
         }
         if (processed.receiver_loss_packets != 0U) {
             std::size_t average_payload =
                 statistics_
                     .average_received_payload_bytes();
             if (average_payload == 0U) {
-                average_payload =
-                    clear_packet.payload.size();
+                average_payload = packet.payload.size();
             }
             statistics_.note_receiver_loss(
                 processed.receiver_loss_packets,
@@ -7801,8 +7841,9 @@ RuntimePollResult ConnectionRuntime::poll_locked() noexcept
         if (candidate.has_value()) {
             std::optional<std::uint64_t> wait = 0;
 #ifdef ENABLE_MAXREXMITBW
-            wait = retransmission_budget_.delay(
-                packet_header_size + candidate->payload.size(), current);
+            wait = retransmission_budget_.delay(packet_header_size
+                    + candidate->payload.size() + pacer_network_header_bytes(),
+                current);
 #endif
             if (unicast_repeat_wait_ && group_data_egress_.transmit && wait) {
                 const auto shared =
@@ -8614,21 +8655,24 @@ void close_connection_runtime(const std::shared_ptr<ConnectionRuntime>& runtime,
     // Register before begin_close: finish_close may already be running on a
     // different worker, or the runtime may have been closed independently.
     PacketByteCounter completed_total;
+    MemberTransportTelemetryCounters completed_telemetry;
     bool already_completed = false;
     if (retirement.group != SRT_INVALID_SOCK) {
         std::lock_guard lock(runtime->mutex_);
         already_completed = runtime->close_completed_;
-        if (already_completed)
+        if (already_completed) {
             completed_total =
                 runtime->statistics_
                     .snapshot(runtime->now_microseconds(), {}, false)
                     .total.sent_retransmitted;
-        else
+            completed_telemetry = runtime->member_telemetry_counters_locked();
+        } else {
             runtime->retired_group_statistics_ = retirement;
+        }
     }
     if (already_completed)
         GroupRegistry::instance().note_retired_member_retransmitted(
-            retirement, completed_total);
+            retirement, completed_total, completed_telemetry);
     if (!runtime->begin_close()) {
         return;
     }
@@ -8740,9 +8784,12 @@ void ConnectionRuntime::finish_close() noexcept
     group_budget_pending_.reset();
     auto retirement = std::exchange(retired_group_statistics_, {});
     PacketByteCounter total;
-    if (retirement.group != SRT_INVALID_SOCK)
+    MemberTransportTelemetryCounters telemetry;
+    if (retirement.group != SRT_INVALID_SOCK) {
         total = statistics_.snapshot(now_microseconds(), {}, false)
                     .total.sent_retransmitted;
+        telemetry = member_telemetry_counters_locked();
+    }
     receive_ready_.notify_all();
     send_ready_.notify_all();
     notify_readiness();
@@ -8751,7 +8798,7 @@ void ConnectionRuntime::finish_close() noexcept
     // dropped any queued DATA and finished sending its final controls.
     if (retirement.group != SRT_INVALID_SOCK)
         GroupRegistry::instance().note_retired_member_retransmitted(
-            retirement, total);
+            retirement, total, telemetry);
 }
 
 bool ConnectionRuntime::closed() const noexcept
@@ -8800,6 +8847,44 @@ ROBOTWEAX_SRT_PMTU_STATS_V1 ConnectionRuntime::pmtu_statistics() const noexcept
 {
     std::lock_guard lock(pmtu_mutex_);
     return pmtu_stats_;
+}
+
+MemberTransportTelemetryCounters
+ConnectionRuntime::member_telemetry_counters_locked() const noexcept
+{
+    return {
+        .wire_bytes_sent = statistics_.total_wire_bytes_sent(),
+#ifdef ENABLE_MAXREXMITBW
+        .maxrexmitbw_throttled_packets = maxrexmitbw_throttled_packets_,
+        .maxrexmitbw_deferred_bytes = maxrexmitbw_deferred_bytes_,
+#else
+        .maxrexmitbw_throttled_packets = 0U,
+        .maxrexmitbw_deferred_bytes = 0U,
+#endif
+        .pacer_late_wake_resets = pacer_.late_wake_resets(),
+    };
+}
+
+ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1
+ConnectionRuntime::transport_telemetry() const noexcept
+{
+    std::lock_guard lock(mutex_);
+    const std::uint64_t now = now_microseconds();
+    const std::uint64_t start = statistics_.start_microseconds();
+    const auto counters = member_telemetry_counters_locked();
+    ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1 result {};
+    result.abi_version = ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_VERSION;
+    result.struct_size = static_cast<std::uint32_t>(sizeof(result));
+    result.flags = options_.maximum_bandwidth_include_ip_udp()
+        ? ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_FLAG_MAXBW_INCLUDE_IPUDP
+        : 0U;
+    result.elapsed_us = now >= start ? now - start : 0U;
+    result.wire_bytes_sent = counters.wire_bytes_sent;
+    result.maxrexmitbw_throttled_packets =
+        counters.maxrexmitbw_throttled_packets;
+    result.maxrexmitbw_deferred_bytes = counters.maxrexmitbw_deferred_bytes;
+    result.pacer_late_wake_resets = counters.pacer_late_wake_resets;
+    return result;
 }
 
 ROBOTWEAX_SRT_NPD_STATS_V1 ConnectionRuntime::npd_statistics() const noexcept

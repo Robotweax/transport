@@ -3796,8 +3796,12 @@ TEST(compat_runtime_gcm_file_mode_authenticates_partial_stream_io)
 
     const auto sender_statistics = sender.statistics(false, true);
     const auto receiver_statistics = receiver.statistics(false, true);
-    REQUIRE_EQ(sender_statistics.total.sent.payload_bytes, input.size());
-    REQUIRE_EQ(receiver_statistics.total.received.payload_bytes, input.size());
+    REQUIRE_EQ(sender_statistics.total.sent.payload_bytes,
+        input.size()
+            + protected_datagrams.size() * srt_gcm_authentication_tag_size);
+    REQUIRE_EQ(receiver_statistics.total.received.payload_bytes,
+        input.size()
+            + protected_datagrams.size() * srt_gcm_authentication_tag_size);
     REQUIRE_EQ(receiver_statistics.total.receiver_undecryptable.packets, 1U);
 }
 #endif
@@ -6822,9 +6826,10 @@ TEST(compat_runtime_gcm_ipv6_reserves_the_tag_at_the_mss_boundary)
     REQUIRE_EQ(received, plaintext);
     const auto sender_statistics = sender.statistics(false, true);
     const auto receiver_statistics = receiver.statistics(false, true);
-    REQUIRE_EQ(sender_statistics.total.sent.payload_bytes, plaintext.size());
-    REQUIRE_EQ(
-        receiver_statistics.total.received.payload_bytes, plaintext.size());
+    REQUIRE_EQ(sender_statistics.total.sent.payload_bytes,
+        plaintext.size() + srt_gcm_authentication_tag_size);
+    REQUIRE_EQ(receiver_statistics.total.received.payload_bytes,
+        plaintext.size() + srt_gcm_authentication_tag_size);
 }
 
 namespace {
@@ -8818,8 +8823,8 @@ static void exercise_gcm_immutable_rotation(bool control, bool npd = false,
     REQUIRE(std::equal(lost_clear.begin(), lost_clear.end(), received.begin()));
     const auto statistics = sender.statistics(false, true);
     REQUIRE_EQ(statistics.total.sent_retransmitted.packets, 1U);
-    REQUIRE_EQ(statistics.total.sent_retransmitted.payload_bytes,
-        npd ? wire_payload_size : lost_clear.size());
+    REQUIRE_EQ(
+        statistics.total.sent_retransmitted.payload_bytes, wire_payload_size);
     if (npd) {
         for (const auto expected :
             {std::byte {0x45}, std::byte {0x55}, std::byte {0x66}}) {

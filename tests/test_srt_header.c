@@ -102,6 +102,37 @@ _Static_assert(offsetof(SRT_SOCKGROUPCONFIG, config) == 272,
     "group endpoint config offset");
 _Static_assert(offsetof(SRT_SOCKGROUPCONFIG, token) == 284,
     "group endpoint token offset");
+_Static_assert(SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY == 0x01000031,
+    "transport telemetry option value is ABI");
+_Static_assert(SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP == 0x01000032,
+    "maxbw include ip/udp option value is ABI");
+_Static_assert(sizeof(ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1) == 72,
+    "transport telemetry ABI size");
+_Static_assert(offsetof(ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1, elapsed_us) == 16,
+    "transport telemetry elapsed_us offset");
+_Static_assert(
+    offsetof(ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1, wire_bytes_sent) == 24,
+    "transport telemetry wire_bytes_sent offset");
+_Static_assert(offsetof(ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1,
+                   maxrexmitbw_throttled_packets)
+        == 32,
+    "transport telemetry maxrexmitbw_throttled_packets offset");
+_Static_assert(
+    offsetof(ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1, maxrexmitbw_deferred_bytes)
+        == 40,
+    "transport telemetry maxrexmitbw_deferred_bytes offset");
+_Static_assert(
+    offsetof(ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1, pacer_late_wake_resets)
+        == 48,
+    "transport telemetry pacer_late_wake_resets offset");
+_Static_assert(offsetof(ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1,
+                   group_aggregate_wire_bytes_sent)
+        == 56,
+    "transport telemetry group_aggregate_wire_bytes_sent offset");
+_Static_assert(offsetof(ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1,
+                   group_aggregate_mbps_send_rate)
+        == 64,
+    "transport telemetry group_aggregate_mbps_send_rate offset");
 
 static int accept_listener_connection(
     void* opaque,
@@ -302,6 +333,38 @@ int main(void)
             || SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY != 0x01000030
             || ROBOTWEAX_SRT_ESIGNER != 1064)
             return 19;
+    }
+
+    {
+        bool include_ipudp = true;
+        int flag_size = (int)sizeof(include_ipudp);
+        if (srt_getsockflag(socket, SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP,
+                &include_ipudp, &flag_size)
+                != 0
+            || flag_size != (int)sizeof(include_ipudp) || include_ipudp)
+            return 20;
+        include_ipudp = true;
+        if (srt_setsockflag(socket, SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP,
+                &include_ipudp, (int)sizeof(include_ipudp))
+            != 0)
+            return 21;
+        ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1 telemetry;
+        int telemetry_size = (int)sizeof(telemetry);
+        if (srt_getsockflag(socket, SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY,
+                &telemetry, &telemetry_size)
+                != 0
+            || telemetry_size != (int)sizeof(telemetry)
+            || telemetry.abi_version
+                != ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_VERSION
+            || telemetry.struct_size != (uint32_t)sizeof(telemetry)
+            || (telemetry.flags
+                   & ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_FLAG_MAXBW_INCLUDE_IPUDP)
+                == 0u
+            || (telemetry.flags & ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_FLAG_GROUP)
+                != 0u
+            || telemetry.wire_bytes_sent != 0u
+            || telemetry.pacer_late_wake_resets != 0u)
+            return 22;
     }
 
     {

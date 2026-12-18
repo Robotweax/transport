@@ -155,6 +155,7 @@ template <typename Value>
         || option == SRTO_ROBOTWEAX_MCAST_TTL
         || option == SRTO_ROBOTWEAX_FECPOLICY
         || option == SRTO_ROBOTWEAX_TAILPROBE
+        || option == SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP
         || option == SRTO_ROBOTWEAX_SESSIONAUTH || option == SRTO_CONGESTION
         || option == SRTO_MESSAGEAPI || option == SRTO_SENDER
         || option == SRTO_MINVERSION || option == SRTO_STREAMID
@@ -246,6 +247,32 @@ int get_socket_option(
             stats.struct_size = static_cast<std::uint32_t>(sizeof(stats));
         }
         return write_value(value, value_size, stats);
+    }
+    if (option == SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY) {
+        std::shared_ptr<ConnectionRuntime> runtime;
+        bool include_ip_udp = false;
+        {
+            std::lock_guard lock(socket.mutex);
+            if (socket.state == SRTS_CLOSED) {
+                set_last_error(SRT_EINVSOCK);
+                return SRT_ERROR;
+            }
+            runtime = socket.runtime;
+            include_ip_udp =
+                socket.native_options.maximum_bandwidth_include_ip_udp();
+        }
+        ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1 telemetry {};
+        if (runtime != nullptr) {
+            telemetry = runtime->transport_telemetry();
+        } else {
+            telemetry.abi_version = ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_VERSION;
+            telemetry.struct_size =
+                static_cast<std::uint32_t>(sizeof(telemetry));
+            telemetry.flags = include_ip_udp
+                ? ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_FLAG_MAXBW_INCLUDE_IPUDP
+                : 0U;
+        }
+        return write_value(value, value_size, telemetry);
     }
     if (option == SRTO_EVENT || option == SRTO_SNDDATA
 #if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
@@ -829,6 +856,9 @@ int get_socket_option(
     case SRTO_ROBOTWEAX_TAILPROBE:
         return write_value(
             value, value_size, socket.native_options.sender_tail_probe());
+    case SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP:
+        return write_value(value, value_size,
+            socket.native_options.maximum_bandwidth_include_ip_udp());
     case SRTO_ENFORCEDENCRYPTION:
         return write_value(value, value_size,
             socket.native_options.enforced_encryption());
@@ -2208,6 +2238,14 @@ static int set_socket_option_value(
         return set_native(socket.native_options,
             SocketOption::sender_tail_probe, parsed ? 1 : 0);
     }
+    case SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP: {
+        bool parsed = false;
+        if (!read_boolean(value, value_size, parsed)) {
+            return invalid_parameter();
+        }
+        return set_native(socket.native_options,
+            SocketOption::maximum_bandwidth_include_ip_udp, parsed ? 1 : 0);
+    }
     case SRTO_ROBOTWEAX_ACP1_ACTIVE:
     case SRTO_ISN:
     case SRTO_STATE:
@@ -2221,6 +2259,7 @@ static int set_socket_option_value(
     case SRTO_ROBOTWEAX_NPD_STATS:
     case SRTO_ROBOTWEAX_PMTU_STATS:
     case SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS:
+    case SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY:
     case SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS:
     case SRTO_ROBOTWEAX_PEER_IDENTITY:
     case SRTO_KMSTATE:
