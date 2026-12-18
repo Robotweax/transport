@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -326,6 +327,13 @@ TEST(reg_l01_pacer_late_wake_reset_counter)
 
     // A second stall past the credit increments late_wake_resets to 2.
     t = pacer.query(t, 0U).next_ready_microseconds + 5'000U;
+    pacer.on_packet_sent(1'332U, t);
+    REQUIRE_EQ(pacer.late_wake_resets(), 2U);
+
+    // Adding the quantum to maximal credit must not wrap the threshold.
+    pacer.set_schedule_credit((std::numeric_limits<std::uint64_t>::max)());
+    pacer.set_coalescing_quantum(100U);
+    t = pacer.query(t, 0U).next_ready_microseconds + 200U;
     pacer.on_packet_sent(1'332U, t);
     REQUIRE_EQ(pacer.late_wake_resets(), 2U);
 }

@@ -322,11 +322,13 @@ void PacketPacer::on_packet_sent(std::size_t bytes,
         has_cached_interval_ = true;
     }
 
+    const auto lateness = now_microseconds > next_send_microseconds_
+        ? now_microseconds - next_send_microseconds_
+        : 0U;
     const bool late_wake_reset = has_schedule_
-        && now_microseconds > next_send_microseconds_
-        && (now_microseconds - next_send_microseconds_)
-            > (schedule_credit_microseconds_
-                + coalescing_quantum_microseconds_);
+        && lateness > coalescing_quantum_microseconds_
+        && lateness - coalescing_quantum_microseconds_
+            > schedule_credit_microseconds_;
     if (late_wake_reset) {
         ++late_wake_resets_;
     }

@@ -389,9 +389,11 @@ packet. This applies to standalone connections and to Backup and Broadcast
 group members, including messages a member queues when it replays group
 history after it joins or takes over. Group originals imported from an
 external group transport keep payload-only accounting for now.
-The estimate and the pacer both count SRT datagram
-bytes, excluding IP and UDP headers. `SRTO_OHEADBW` still adds its percentage
-after applying any minimum input bandwidth.
+By default, the automatic estimate and pacer exclude IP and UDP headers.
+Setting `SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP=true` adds 28 bytes for IPv4 or
+48 bytes for IPv6 to each paced datagram and to each packet in the framed
+input estimate. `SRTO_OHEADBW` still adds its percentage after applying any
+minimum input bandwidth.
 
 `SRTO_MININPUTBW` is a nonnegative post-connection `int64_t` floor for the
 automatic input estimate. It takes effect only in relative
@@ -686,11 +688,12 @@ traffic while preserving normal DATA and control/FEC traffic. Values below `-1`
 and incorrect setter widths fail without changing the value. This local sender
 policy does not require peer negotiation or change the wire format.
 
-Packet cost is the exact retained protected DATA payload (including a GCM tag,
-when present) plus the 16-byte SRT header. IP and UDP headers are excluded,
-following the documented option contract rather than upstream's fixed IPv4
-network-overhead accounting. Existing overall pacing/flow/congestion limits
-continue to apply. Live and File connections use the same retransmission gate.
+By default, the retransmission budget charges the retained protected DATA
+payload (including any GCM tag) plus the 16-byte SRT header. With
+`SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP=true`, it also charges 28 bytes for IPv4
+or 48 bytes for IPv6 to cover the IP and UDP headers. Overall pacing, flow
+and congestion limits still apply. Live and File connections use the same
+retransmission gate.
 
 Each socket/member has its own token bucket. Capacity is the greater of 1500
 bytes and 100 ms of the configured rate. This allows bounded bursts; it is not

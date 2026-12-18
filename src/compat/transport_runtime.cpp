@@ -4991,7 +4991,8 @@ bool ConnectionRuntime::send_filter_control(
         return false;
     }
     return submit_datagram(std::span {datagram}.first(encoded.bytes_written),
-        {.kind = DatagramKind::filter, .payload_size = packet->payload.size()},
+        {.kind = DatagramKind::filter,
+            .payload_size = encoded.bytes_written - packet_header_size},
         now);
 }
 
@@ -6889,7 +6890,9 @@ void ConnectionRuntime::process_packet(const PacketView& incoming_packet,
             // FEC filter control packets (msgno=0) are accounted as filter
             // extra packets; peers that set R=1 on parity packets must not
             // inflate retransmitted media statistics.
-            statistics_.note_data_received(packet.payload.size(), false, false);
+            // open_fec stripped the authentication envelope from packet.
+            statistics_.note_data_received(
+                incoming_packet.payload.size(), false, false);
             statistics_.note_receiver_filter_extra();
             if (filtered.reconstructed_packets.empty()) {
                 statistics_.update_send_duration(

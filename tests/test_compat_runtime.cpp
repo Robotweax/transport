@@ -329,6 +329,8 @@ void exercise_gcm_fec_geometry(std::string_view filter,
     std::size_t source_packets = 0;
     std::size_t even_sources = 0, odd_sources = 0;
     std::size_t filter_packets = 0;
+    std::uint64_t sent_wire_bytes = 0;
+    std::uint64_t received_wire_bytes = 0;
     auto datagrams = take_datagrams(sender_output);
     if (reorder) {
         // Swap adjacent DATA sources without moving parity or key material.
@@ -353,6 +355,9 @@ void exercise_gcm_fec_geometry(std::string_view filter,
             receiver.process_packet(decoded.packet, sender_endpoint);
             continue;
         }
+        // The capture includes the SRT header and any protection envelope.
+        const auto wire_bytes = datagram.size() + 28U; // IPv4 + UDP
+        sent_wire_bytes += wire_bytes;
         if (decoded.packet.data.message_number == 0U) {
             ++filter_packets;
             last_parity = datagram;
@@ -388,6 +393,8 @@ void exercise_gcm_fec_geometry(std::string_view filter,
                 continue;
             }
         }
+        // Exclude dropped sources, reconstructions and rejected replays.
+        received_wire_bytes += wire_bytes;
         if (sensor && decoded.packet.data.message_number != 0U) {
             for (const auto offset :
                 {11U, static_cast<unsigned>(packet_header_size),
@@ -411,6 +418,7 @@ void exercise_gcm_fec_geometry(std::string_view filter,
             if (protect_parity && decoded.packet.data.message_number == 0U)
                 receiver.process_packet(decoded.packet, sender_endpoint);
             if (sensor && decoded.packet.data.message_number != 0U) {
+                received_wire_bytes += wire_bytes;
                 receiver.process_packet(decoded.packet, sender_endpoint);
             }
         }
@@ -455,6 +463,8 @@ void exercise_gcm_fec_geometry(std::string_view filter,
         REQUIRE_EQ(receiver.npd_statistics().malformed_payloads, 0U);
     }
     const auto statistics = receiver.statistics(false, true);
+    REQUIRE_EQ(sender.transport_telemetry().wire_bytes_sent, sent_wire_bytes);
+    REQUIRE_EQ(statistics.total.received.wire_bytes(), received_wire_bytes);
     REQUIRE_EQ(statistics.total.receiver_filter_extra, expected_filter_packets);
     REQUIRE_EQ(
         statistics.total.receiver_filter_supply, expected_supplied_packets);

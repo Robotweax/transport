@@ -66,6 +66,18 @@ class RetransmissionTraceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rt.instrument(original + next(iter(rt.LEGACY_SESSION_ANCHORS.values())), hooks)
 
+    def test_wire_send_hook_supports_historical_runtime(self):
+        relative = "src/compat/transport_runtime.cpp"
+        current = (rt.ROOT / relative).read_text()
+        anchor, legacy = next(iter(rt.LEGACY_RUNTIME_ANCHORS.items()))
+        for text in (current, current.replace(anchor, legacy)):
+            changed = rt.instrument(text, rt.hooks_for_source(relative, text))
+            self.assertEqual(changed.count('RWX_TRACE("wire_send"'), 1)
+        for replacement in ("", legacy * 2):
+            text = current.replace(anchor, replacement)
+            with self.assertRaises(ValueError):
+                rt.instrument(text, rt.hooks_for_source(relative, text))
+
     def test_ambiguous_anchor_fails_closed(self):
         with self.assertRaises(ValueError):
             rt.instrument("x x", [("x", "y")])
