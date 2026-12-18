@@ -735,6 +735,41 @@ struct TsStreamAudit {
         sections_by_pid;
     std::set<std::uint16_t> seen_pids;
 
+    static bool valid_adaptation(std::span<const std::uint8_t> field)
+    {
+        if (field.empty())
+            return true;
+        const auto flags = field.front();
+        std::size_t offset = 1;
+        if (flags & 0x10U)
+            offset += 6;
+        if (flags & 0x08U)
+            offset += 6;
+        if (flags & 0x04U)
+            ++offset;
+        if (flags & 0x02U) {
+            if (offset >= field.size())
+                return false;
+            offset += 1U + field[offset];
+        }
+        if (flags & 0x01U) {
+            if (offset >= field.size())
+                return false;
+            const auto length = field[offset++];
+            if (offset + length > field.size())
+                return false;
+            if (length != 0) {
+                const auto ext = field[offset];
+                const auto required = 1U + ((ext & 0x80U) ? 2U : 0U)
+                    + ((ext & 0x40U) ? 3U : 0U) + ((ext & 0x20U) ? 5U : 0U);
+                if (length < required)
+                    return false;
+            }
+            offset += length;
+        }
+        return offset <= field.size();
+    }
+
     void inspect(
         std::span<const TsPacket> stream, std::set<std::uint16_t> psi_pids)
     {
@@ -773,6 +808,10 @@ struct TsStreamAudit {
                     continue;
                 }
                 if (afc == 3U && af_len > 182U) {
+                    ++invalid_packets;
+                    continue;
+                }
+                if (!valid_adaptation(std::span(pkt).subspan(5, af_len))) {
                     ++invalid_packets;
                     continue;
                 }
@@ -840,8 +879,7 @@ struct TsStreamAudit {
                 const std::size_t pointer = payload[0];
                 REQUIRE(1U + pointer <= payload.size());
                 feed(payload.subspan(1U, pointer), false);
-                st.buf.clear();
-                st.expected = 0U;
+                REQUIRE(st.buf.empty());
                 feed(payload.subspan(1U + pointer), true);
             } else {
                 feed(payload, false);
@@ -1249,8 +1287,7 @@ TEST(reg_m01_pcr_adaptation_flags_bounds_and_cross_service_pmt_pcr)
 {
     // 1. Cross-service PCR: service 101 has PMT=0x1000, PCR=0x1001; service
     //    102 has PMT=0x1001, PCR=0x0102. While both are selected, 0x1001 is a
-    //    managed PMT PID AND carries 101's PCR. After switching to service 101
-    //    alone, 0x1001 becomes a plain pass-through PCR PID.
+    //    managed PMT PID AND carries 101's PCR.
     const std::array<std::uint16_t, 1> es101 {0x0100U};
     const std::array<std::uint16_t, 1> es102 {0x0102U};
     const auto pmt101 = build_pmt_section(101U, 1U, 0x1001U, es101);
@@ -1307,7 +1344,15 @@ TEST(reg_m01_pcr_adaptation_flags_bounds_and_cross_service_pmt_pcr)
     std::copy(pmt102.begin(), pmt102.end(), rich_pcr_pmt.begin() + 30);
     push(std::span {&rich_pcr_pmt, 1});
 
-    // Malformed private-data length exceeding af_len must never read OOB.
+    // A combined packet counts once for each service it serves.
+    const auto stats = filter.statistics();
+    REQUIRE_EQ(stats.services[0].media_bytes, 2U * 188U);
+    REQUIRE_EQ(stats.services[0].pmt_bytes, 188U);
+    REQUIRE_EQ(stats.services[1].media_bytes, 0U);
+    REQUIRE_EQ(stats.services[1].pmt_bytes, 188U);
+    REQUIRE_EQ(stats.output_bytes, 4U * 188U);
+
+    // Keep the PCR but discard malformed optional fields.
     TsPacket malformed_af {};
     malformed_af.fill(0xffU);
     malformed_af[0] = 0x47U;
@@ -1317,7 +1362,7 @@ TEST(reg_m01_pcr_adaptation_flags_bounds_and_cross_service_pmt_pcr)
     malformed_af[4] = 183U;
     malformed_af[5] = 0x12U; // PCR + transport_private_data
     write_pcr_bytes(malformed_af.data() + 6, 34'567ULL, 33U);
-    malformed_af[12] = 250U; // exceeds remaining af_len -> clamped safely
+    malformed_af[12] = 250U; // exceeds remaining af_len
     push(std::span {&malformed_af, 1});
 
     TsStreamAudit audit;
@@ -1340,19 +1385,176 @@ TEST(reg_m01_pcr_adaptation_flags_bounds_and_cross_service_pmt_pcr)
     REQUIRE_EQ(
         std::memcmp(combined_out.data() + 5, rich_pcr_pmt.data() + 5, 20), 0);
 
-    // 2. Deselect service 102: 0x1001 is no longer a managed PMT PID, so PCR
-    //    packets on 0x1001 pass through directly as service 101's clock stream.
-    filter.select(PidPacketFilter::parse("pid,service:101").value());
-    auto pat2 = pat;
-    pat2[3] = 0x11U;
-    const auto passthrough_pcr =
-        make_pcr_only_packet(0x1001U, 7U, 45'678ULL, 44U);
-    std::array<TsPacket, 2> after_switch {pat2, passthrough_pcr};
-    std::array<TsPacket, 2> out_after {};
-    const auto out_bytes =
-        filter.prepare(std::as_bytes(std::span {after_switch}),
-            std::as_writable_bytes(std::span {out_after}));
-    filter.commit();
-    REQUIRE_EQ(out_bytes, sizeof(after_switch));
-    REQUIRE_EQ(out_after[1], passthrough_pcr);
+    REQUIRE_EQ(
+        emitted.back(), make_pcr_only_packet(0x1001U, 0U, 34'567ULL, 33U));
+}
+
+TEST(reg_m01_service_filter_clock_on_unselected_pmt_pid)
+{
+    const auto section101 =
+        build_pmt_section(101, 1, 0x1001, std::array<std::uint16_t, 1> {0x100});
+    const auto section102 =
+        build_pmt_section(102, 1, 0x102, std::array<std::uint16_t, 1> {0x102});
+    for (bool cbr : {false, true}) {
+        for (bool switch_live : {false, true}) {
+            const auto single =
+                cbr ? "pid,service:101,mode:cbr" : "pid,service:101";
+            const auto both =
+                cbr ? "pid,service:101,102,mode:cbr" : "pid,service:101,102";
+            Fixture f(switch_live ? both : single);
+            std::uint8_t cc0 = 0, cc1 = 6;
+            // Learn both PAT sections, including the unselected program.
+            REQUIRE_EQ(
+                f.send(packet("474000100000b00d0001c300010065f000b74eb021")),
+                cbr);
+            REQUIRE(
+                f.send(packet("474000110000b00d0001c301010066f001aace5567")));
+            REQUIRE(f.send(packetize_section(0x1000, cc0, section101).front()));
+            if (switch_live) {
+                REQUIRE(
+                    f.send(packetize_section(0x1001, cc1, section102).front()));
+                REQUIRE_EQ(f.output[3], 0x10U);
+                f.filter.select(*PidPacketFilter::parse(single));
+            }
+            // No new PAT is required for deselection to take effect.
+            const auto combined = packetize_section(
+                0x1001, cc1, section102, std::array<std::uint64_t, 1> {92'000})
+                                      .front();
+            REQUIRE(f.send(combined, false));
+            REQUIRE(f.send(combined));
+            const auto counter =
+                static_cast<std::uint8_t>(switch_live ? 0 : 15);
+            REQUIRE_EQ(
+                f.output, make_pcr_only_packet(0x1001, counter, 92'000, 7));
+            REQUIRE_EQ(
+                f.send(packetize_section(0x1001, cc1, section102).front()),
+                cbr);
+            if (cbr)
+                REQUIRE_EQ(f.output, packet("471fff10"));
+            auto repeated = pat;
+            repeated[3] = 0x12;
+            REQUIRE(f.send(repeated));
+            const auto clock = make_pcr_only_packet(
+                0x1001, static_cast<std::uint8_t>(cc1 - 1U), 93'000);
+            REQUIRE(f.send(clock));
+            REQUIRE_EQ(f.output, make_pcr_only_packet(0x1001, counter, 93'000));
+            REQUIRE_EQ(f.filter.statistics().services[0].media_bytes, 376U);
+            // Once the source PAT drops 102, this is a standalone clock PID.
+            auto removed = selected;
+            removed[3] = 0x13;
+            REQUIRE(f.send(removed));
+            REQUIRE(f.send(clock));
+            REQUIRE_EQ(f.output, clock);
+        }
+    }
+}
+
+TEST(reg_m01_service_filter_interleaved_pmt_continuations)
+{
+    auto three = pat;
+    three[7] = 0x15;
+    three[21] = 0;
+    three[22] = 103;
+    three[23] = 0xf0;
+    three[24] = 1;
+    const auto crc = mpeg2_crc32(std::span(three).subspan(5, 20));
+    for (unsigned i = 0; i < 4; i++)
+        three[25 + i] = static_cast<std::uint8_t>(crc >> (24 - 8 * i));
+    const auto long101 = build_pmt_section(
+        101, 1, 0x1000, std::array<std::uint16_t, 1> {0x100}, 180);
+    const auto long103 = build_pmt_section(
+        103, 1, 0x1001, std::array<std::uint16_t, 1> {0x103}, 180);
+    const auto short102 =
+        build_pmt_section(102, 1, 0x102, std::array<std::uint16_t, 1> {0x102});
+    std::uint8_t a = 0, b = 0;
+    const std::array<std::uint64_t, 2> clocks {91000, 92000};
+    const auto p101 = packetize_section(0x1000, a, long101, clocks);
+    const auto p103 = packetize_section(0x1001, b, long103, clocks);
+    const auto p102 = packetize_section(0x1001, b, short102);
+    REQUIRE_EQ(p101.size(), 2U);
+    REQUIRE_EQ(p103.size(), 2U);
+    for (bool with_pcr : {false, true}) {
+        Fixture f("pid,service:101,102,103,mode:cbr");
+        REQUIRE(f.send(three));
+        // Two PCR slots start different sections. Completing 101 rotates
+        // to 102, which must wait for 103's continuation on their shared PID.
+        const auto spare = packet("471fff10");
+        const auto next =
+            with_pcr ? make_pcr_only_packet(0x1001, 2, 93000) : spare;
+        std::vector<TsPacket> out;
+        for (const auto& pkt :
+            {p101[0], p103[0], p101[1], p103[1], p102[0], next, spare}) {
+            REQUIRE(f.send(pkt));
+            out.push_back(f.output);
+        }
+        TsStreamAudit audit;
+        audit.inspect(out, {0x1000, 0x1001});
+        REQUIRE_EQ(audit.invalid_packets, 0U);
+        REQUIRE_EQ(audit.cc_errors, 0U);
+        REQUIRE_EQ(audit.sections_by_pid[0x1000].size(), 1U);
+        REQUIRE_EQ(audit.sections_by_pid[0x1000][0], long101);
+        REQUIRE_EQ(audit.sections_by_pid[0x1001].size(), 2U);
+        REQUIRE_EQ(audit.sections_by_pid[0x1001][0], long103);
+        REQUIRE_EQ(audit.sections_by_pid[0x1001][1], short102);
+        REQUIRE_EQ(audit.pcrs_by_pid[0x1001].size(), with_pcr ? 2U : 1U);
+    }
+}
+
+TEST(reg_m01_service_filter_repairs_truncated_optional_fields)
+{
+    Fixture f;
+    REQUIRE(f.send(pat));
+    std::uint8_t cc = 0;
+    const auto section =
+        build_pmt_section(101, 1, 0x1000, std::array<std::uint16_t, 1> {0x100});
+    for (const auto flags : {0x18U, 0x14U, 0x12U, 0x11U}) {
+        auto pkt = packetize_section(
+            0x1000, cc, section, std::array<std::uint64_t, 1> {90000})
+                       .front();
+        const auto expected = pkt;
+        pkt[5] = static_cast<std::uint8_t>(flags);
+        REQUIRE(f.send(pkt));
+        REQUIRE_EQ(f.output, expected);
+    }
+    const auto clean = make_pcr_only_packet(0x1000, 3, 91000);
+    for (auto length : {1U, 250U}) {
+        auto malformed = clean;
+        malformed[5] = 0x11;
+        malformed[12] = static_cast<std::uint8_t>(length);
+        malformed[13] = 0x80; // LTW needs two more bytes.
+        REQUIRE(f.send(malformed));
+        REQUIRE_EQ(f.output, clean);
+    }
+}
+
+TEST(reg_m01_service_filter_combined_packet_counts_each_service_once)
+{
+    Fixture f("pid,service:101,102");
+    REQUIRE(f.send(shared_pat));
+    const auto first =
+        build_pmt_section(101, 1, 0x1000, std::array<std::uint16_t, 1> {0x100});
+    const auto second =
+        build_pmt_section(102, 1, 0x1000, std::array<std::uint16_t, 1> {0x102});
+    std::uint8_t cc = 0;
+    auto packed = first;
+    packed.insert(packed.end(), second.begin(), second.end());
+    REQUIRE(f.send(packetize_section(
+        0x1000, cc, packed, std::array<std::uint64_t, 1> {1000})
+            .front()));
+    const auto stats = f.filter.statistics();
+    REQUIRE_EQ(stats.output_bytes, 376U);
+    for (std::size_t i = 0; i < 2; ++i) {
+        REQUIRE_EQ(stats.services[i].pmt_bytes, 188U);
+        REQUIRE_EQ(stats.services[i].media_bytes, 0U);
+    }
+    // A repeat of 101 alone also supplies 102's clock.
+    REQUIRE(f.send(packetize_section(
+        0x1000, cc, first, std::array<std::uint64_t, 1> {2000})
+            .front()));
+    const auto repeated = f.filter.statistics();
+    REQUIRE_EQ(repeated.output_bytes, 564U);
+    REQUIRE_EQ(repeated.services[0].pmt_bytes, 376U);
+    REQUIRE_EQ(repeated.services[0].media_bytes, 0U);
+    REQUIRE_EQ(repeated.services[1].pmt_bytes, 188U);
+    REQUIRE_EQ(repeated.services[1].media_bytes, 188U);
 }

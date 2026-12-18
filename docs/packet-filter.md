@@ -66,12 +66,18 @@ timestamps and continuity counters. Sections can span sends. A long PMT
 uses spare output capacity or continues in later available packet slots.
 When programs share a PMT PID, the filter packs complete sections together
 when they fit. It preserves the PID's continuity counter and section assembly
-while any retained service still uses that PID. When a selected program also
-carries its PCR on a managed PMT PID, PCR adaptation fields are preserved in
-place (combined with a pending selected PMT section when one is ready, or as an
-adaptation-only packet without incrementing the continuity counter) so
-unselected PMT sections on a shared PID are stripped without PCR loss or
-continuity discontinuities.
+while any retained service still uses that PID. Each PID finishes its
+current section before another one starts on that PID.
+
+A selected service can use a PMT PID as its PCR source, even if the PMT
+belongs to an unselected service. While the input PAT lists that PID as a
+PMT PID, the filter strips unselected sections and keeps the PCR in its
+original slot. It combines the PCR with a pending selected PMT when space
+permits. Otherwise it emits an adaptation-only packet with the previous
+payload continuity counter. If an optional adaptation field is truncated,
+the filter keeps the complete PCR and drops the malformed optional fields.
+If a later complete PAT removes the PMT mapping, a retained standalone
+clock stream resumes normal forwarding.
 
 Use clear MPEG-TS programs with standard PAT/PMT sections up to 1024 bytes.
 SRT transport encryption remains available. The filter does not regenerate
@@ -154,7 +160,9 @@ if (srt_getsockflag(sender, SRTO_ROBOTWEAX_SERVICE_STATS,
 `input_bytes` and `output_bytes` count accepted TS data before and after
 selection. `null_bytes` counts generated stuffing. Per-service media includes
 PCR packets. Each service counts shared media and shared PMT packets
-independently. `output_bytes` counts each packet once. PAT bytes contribute
+independently. A combined packet counts as PMT bytes for each service whose
+section it carries and as media bytes for other services using its PCR.
+`output_bytes` counts each packet once. PAT bytes contribute
 only to the aggregate. PMT PID zero indicates a service absent from the
 current PAT or still awaiting discovery. These counters exclude SRT headers,
 encryption and retransmissions.
