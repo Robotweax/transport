@@ -58,6 +58,47 @@ std::size_t emit(Buffer out, std::uint16_t pid, std::uint8_t& counter,
     return n;
 }
 
+bool has_pcr_adaptation(Bytes packet) noexcept
+{
+    if ((packet[1] & 0x80U) != 0U || (packet[3] & 0x20U) == 0U) {
+        return false;
+    }
+    const std::size_t af_len = packet[4];
+    return af_len >= 7U && af_len <= 183U && (packet[5] & 0x10U) != 0U;
+}
+
+std::size_t minimal_adaptation_length(Bytes packet) noexcept
+{
+    const std::size_t af_len = packet[4];
+    if (af_len == 0U || af_len > 183U) {
+        return 0U;
+    }
+    const std::uint8_t flags = packet[5];
+    std::size_t used = 1U;
+    if ((flags & 0x10U) != 0U) {
+        used += 6U;
+    }
+    if ((flags & 0x08U) != 0U) {
+        used += 6U;
+    }
+    if ((flags & 0x04U) != 0U) {
+        used += 1U;
+    }
+    if ((flags & 0x02U) != 0U) {
+        if (used >= af_len) {
+            return af_len;
+        }
+        used += 1U + packet[5U + used];
+    }
+    if ((flags & 0x01U) != 0U) {
+        if (used >= af_len) {
+            return af_len;
+        }
+        used += 1U + packet[5U + used];
+    }
+    return std::min(used, af_len);
+}
+
 // A pointer field may finish a previous section before starting another.
 // Never join fragments across a missing payload or discontinuity.
 template <class Assembly, class Callback>
@@ -219,6 +260,14 @@ void ServiceFilter::update_streams(State& state) const noexcept
     for (const auto& program : state.programs) {
         state.streams |= program.streams;
     }
+    // Managed PMT PIDs are never passed through raw, even when PCR_PID equals
+    // a PMT PID: PCR adaptation fields are preserved while rewriting/stripping
+    // PMT payloads on the managed PID's own continuity sequence.
+    for (const auto& entry : state.pmt_pids) {
+        if (entry.pid) {
+            state.streams.reset(entry.pid);
+        }
+    }
 }
 
 bool ServiceFilter::read_pat(
@@ -328,6 +377,7 @@ void ServiceFilter::read_pmt(
         if (state.pending[i] && program.offset != 0) {
             return;
         }
+        program.pcr_pid = pcr != 0x1fffU ? pcr : 0U;
         program.streams = streams;
         update_streams(state);
         // Keep the entire program, including program and ES descriptors.
@@ -352,13 +402,22 @@ bool ServiceFilter::process(State& state, Bytes packet, Buffer output) noexcept
             return true;
         }
     } else {
+        PmtPid* managed_pmt = nullptr;
         for (auto& entry : state.pmt_pids) {
             if (entry.pid == pid) {
+                managed_pmt = &entry;
                 assemble(entry.section, packet, [&](Bytes data) {
                     read_pmt(state, pid, data);
                 });
                 break;
             }
+        }
+        if (managed_pmt != nullptr && has_pcr_adaptation(packet)
+            && std::any_of(state.programs.begin(), state.programs.end(),
+                [pid](const Program& program) {
+                    return program.pid != 0U && program.pcr_pid == pid;
+                })) {
+            return emit_pcr_on_pmt_pid(state, *managed_pmt, packet, output);
         }
         if (state.streams[pid]) {
             std::copy(packet.begin(), packet.end(), output.begin());
@@ -366,6 +425,111 @@ bool ServiceFilter::process(State& state, Bytes packet, Buffer output) noexcept
         }
     }
     return emit_pending(state, output);
+}
+
+bool ServiceFilter::emit_pcr_on_pmt_pid(
+    State& state, PmtPid& owner, Bytes packet, Buffer output) noexcept
+{
+    const std::size_t af_len = minimal_adaptation_length(packet);
+    std::size_t pending_index = count_;
+    if (state.pending.any()) {
+        // Finish any section already mid-transmission on this PID first so two
+        // multi-packet sections on the same PID never interleave.
+        for (std::size_t i = 0; i < count_; ++i) {
+            if (state.pending[i] && state.programs[i].pid == owner.pid
+                && state.programs[i].offset != 0) {
+                pending_index = i;
+                break;
+            }
+        }
+        if (pending_index == count_) {
+            for (std::size_t step = 0; step < count_; ++step) {
+                const std::size_t idx = (state.next_program + step) % count_;
+                if (state.pending[idx]
+                    && state.programs[idx].pid == owner.pid) {
+                    pending_index = idx;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (pending_index < count_) {
+        auto& program = state.programs[pending_index];
+        const bool start = program.offset == 0;
+        const std::size_t payload_offset = 5U + af_len + (start ? 1U : 0U);
+        if (payload_offset < packet_size) {
+            std::fill(output.begin(), output.end(), std::uint8_t {0xff});
+            output[0] = 0x47;
+            output[1] = static_cast<std::uint8_t>(
+                (start ? 0x40U : 0U) | (packet[1] & 0x20U) | (owner.pid >> 8U));
+            output[2] = static_cast<std::uint8_t>(owner.pid);
+            output[3] =
+                static_cast<std::uint8_t>(0x30U | (owner.counter++ & 15U));
+            output[4] = static_cast<std::uint8_t>(af_len);
+            std::copy_n(packet.begin() + 5, af_len, output.begin() + 5);
+            if (start) {
+                output[5U + af_len] = 0;
+            }
+            const auto data = Bytes(program.pending).first(program.length);
+            auto payload = output.subspan(payload_offset);
+            const auto tail = data.subspan(program.offset);
+            const auto n = std::min(payload.size(), tail.size());
+            std::copy_n(tail.begin(), n, payload.begin());
+            program.offset += n;
+            next_.services[pending_index].pmt_bytes += packet_size;
+
+            const bool other_in_flight = pending_index != state.next_program
+                && state.pending[state.next_program]
+                && state.programs[state.next_program].offset != 0;
+            if (program.offset < program.length) {
+                if (!other_in_flight) {
+                    state.next_program = pending_index;
+                }
+                return true;
+            }
+            state.pending.reset(pending_index);
+            const auto next = (pending_index + 1) % count_;
+            if (start && state.pending.any()) {
+                auto remaining = payload.subspan(n);
+                for (std::size_t j = next; j != pending_index;
+                    j = (j + 1) % count_) {
+                    const auto& other = state.programs[j];
+                    if (state.pending[j] && other.pid == owner.pid
+                        && other.length <= remaining.size()) {
+                        std::copy_n(other.pending.begin(), other.length,
+                            remaining.begin());
+                        remaining = remaining.subspan(other.length);
+                        state.pending.reset(j);
+                        next_.services[j].pmt_bytes += packet_size;
+                    }
+                }
+            }
+            if (!other_in_flight) {
+                state.next_program = state.pending.any() ? next : 0;
+            }
+            return true;
+        }
+    }
+
+    // No selected PMT payload to pack into this slot (e.g. adaptation-only PCR
+    // packet, unselected program PMT on a shared PID, or incomplete fragment):
+    // emit an ISO 13818-1 adaptation-only PCR packet without incrementing CC.
+    std::fill(output.begin(), output.end(), std::uint8_t {0xff});
+    output[0] = 0x47;
+    output[1] =
+        static_cast<std::uint8_t>((packet[1] & 0x20U) | (owner.pid >> 8U));
+    output[2] = static_cast<std::uint8_t>(owner.pid);
+    output[3] = static_cast<std::uint8_t>(0x20U | ((owner.counter - 1U) & 15U));
+    output[4] = 183U;
+    std::copy_n(packet.begin() + 5, af_len, output.begin() + 5);
+    for (std::size_t i = 0; i < count_; ++i) {
+        if (state.programs[i].pid != 0U
+            && state.programs[i].pcr_pid == owner.pid) {
+            next_.services[i].media_bytes += packet_size;
+        }
+    }
+    return true;
 }
 
 bool ServiceFilter::emit_pending(State& state, Buffer output) noexcept

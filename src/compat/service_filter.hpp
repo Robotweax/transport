@@ -39,6 +39,7 @@ private:
 
     struct Program {
         std::uint16_t pid = 0;
+        std::uint16_t pcr_pid = 0;
         Pids streams;
         std::array<std::uint8_t, 1024> pending {};
         std::size_t length = 0;
@@ -76,6 +77,8 @@ private:
     void read_pmt(
         State& state, std::uint16_t pid, Bytes section) const noexcept;
     bool emit_pending(State& state, Buffer output) noexcept;
+    bool emit_pcr_on_pmt_pid(
+        State& state, PmtPid& owner, Bytes packet, Buffer output) noexcept;
     bool process(State& state, Bytes packet, Buffer output) noexcept;
 };
 } // namespace robotweax::srt::compat

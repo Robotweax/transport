@@ -66,7 +66,12 @@ timestamps and continuity counters. Sections can span sends. A long PMT
 uses spare output capacity or continues in later available packet slots.
 When programs share a PMT PID, the filter packs complete sections together
 when they fit. It preserves the PID's continuity counter and section assembly
-while any retained service still uses that PID.
+while any retained service still uses that PID. When a selected program also
+carries its PCR on a managed PMT PID, PCR adaptation fields are preserved in
+place (combined with a pending selected PMT section when one is ready, or as an
+adaptation-only packet without incrementing the continuity counter) so
+unselected PMT sections on a shared PID are stripped without PCR loss or
+continuity discontinuities.
 
 Use clear MPEG-TS programs with standard PAT/PMT sections up to 1024 bytes.
 SRT transport encryption remains available. The filter does not regenerate
