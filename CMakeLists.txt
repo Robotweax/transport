@@ -1121,31 +1121,37 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         set_tests_properties(robotweax_srt_peer_auth_v2_kat_tests PROPERTIES
             TIMEOUT 60 LABELS "encryption;experimental;peerauth;peerauth-v2;kat")
 
-        add_executable(robotweax_srt_peer_auth_v2_handshake_tests
-            tests/test_main.cpp
-            tests/test_peerauth_v2_handshake.cpp)
-        target_compile_features(robotweax_srt_peer_auth_v2_handshake_tests PRIVATE cxx_std_20)
-        target_include_directories(robotweax_srt_peer_auth_v2_handshake_tests
-            PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-        target_link_libraries(robotweax_srt_peer_auth_v2_handshake_tests
-            PRIVATE RobotweaxSRT::srt Threads::Threads)
-        if(MSVC)
-            target_compile_options(robotweax_srt_peer_auth_v2_handshake_tests PRIVATE /W4 /permissive-)
-            if(ROBOTWEAX_SRT_WARNINGS_AS_ERRORS)
-                target_compile_options(robotweax_srt_peer_auth_v2_handshake_tests PRIVATE /WX)
+        foreach(suite IN ITEMS handshake allocation)
+            set(peerauth_v2_target robotweax_srt_peer_auth_v2_${suite}_tests)
+            add_executable(${peerauth_v2_target}
+                tests/test_main.cpp
+                tests/test_peerauth_v2_${suite}.cpp)
+            target_compile_features(${peerauth_v2_target} PRIVATE cxx_std_20)
+            target_include_directories(${peerauth_v2_target}
+                PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+            target_link_libraries(${peerauth_v2_target}
+                PRIVATE RobotweaxSRT::srt Threads::Threads)
+            if(MSVC)
+                target_compile_options(${peerauth_v2_target} PRIVATE /W4 /permissive-)
+                if(ROBOTWEAX_SRT_WARNINGS_AS_ERRORS)
+                    target_compile_options(${peerauth_v2_target} PRIVATE /WX)
+                endif()
+            else()
+                target_compile_options(${peerauth_v2_target} PRIVATE
+                    -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+                    -Wshadow -Wold-style-cast -Wnull-dereference)
+                if(ROBOTWEAX_SRT_WARNINGS_AS_ERRORS)
+                    target_compile_options(${peerauth_v2_target} PRIVATE -Werror)
+                endif()
             endif()
-        else()
-            target_compile_options(robotweax_srt_peer_auth_v2_handshake_tests PRIVATE
-                -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
-                -Wshadow -Wold-style-cast -Wnull-dereference)
-            if(ROBOTWEAX_SRT_WARNINGS_AS_ERRORS)
-                target_compile_options(robotweax_srt_peer_auth_v2_handshake_tests PRIVATE -Werror)
-            endif()
-        endif()
-        add_test(NAME robotweax_srt_peer_auth_v2_handshake_tests
-            COMMAND robotweax_srt_peer_auth_v2_handshake_tests)
-        set_tests_properties(robotweax_srt_peer_auth_v2_handshake_tests PROPERTIES
-            TIMEOUT 60 LABELS "encryption;experimental;peerauth;peerauth-v2")
+            add_test(NAME ${peerauth_v2_target}
+                COMMAND ${peerauth_v2_target})
+            set_tests_properties(${peerauth_v2_target} PROPERTIES
+                TIMEOUT 60 LABELS "encryption;experimental;peerauth;peerauth-v2")
+        endforeach()
+        # Isolate replacement allocation operators from the regular handshake tests.
+        target_sources(robotweax_srt_peer_auth_v2_allocation_tests PRIVATE
+            tests/ag1_allocation_probe.cpp)
     endif()
     target_compile_definitions(robotweax_srt_tests PRIVATE
         ROBOTWEAX_SRT_MAX_GROUP_MEMBERS=${ROBOTWEAX_SRT_MAX_GROUP_MEMBERS}

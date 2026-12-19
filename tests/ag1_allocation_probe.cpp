@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Linked only into the private observer fixture executable, never the library.
+// Linked only into isolated test executables, never the library.
 #include "ag1_allocation_probe.hpp"
 #include <cstdlib>
 #include <new>

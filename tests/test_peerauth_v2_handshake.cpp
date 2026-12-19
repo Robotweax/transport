@@ -425,7 +425,8 @@ TEST(peerauth_v2_flight_assembler_and_framing_rules)
 
     // Non-zero trailing pad byte on final slice MUST fail closed.
     auto bad_pad = frag.datagrams.back();
-    bad_pad.back() = std::byte {0x01};
+    REQUIRE(!bad_pad.empty());
+    bad_pad.at(bad_pad.size() - 1U) = std::byte {0x01};
     ParsedV2HandshakeDatagram parsed {};
     REQUIRE_EQ(decode_v2_handshake_datagram(bad_pad, parsed),
         Error::invalid_handshake_size);
@@ -433,7 +434,7 @@ TEST(peerauth_v2_flight_assembler_and_framing_rules)
     // Non-zero ack_bitmap on M1 MUST fail closed.
     auto bad_ack = frag.datagrams[0];
     // Locate 0x7f1a payload: 16 hdr + 48 cif + 16 hsreq_tlv + 4 tlv_hdr = 84; ack_bitmap at +12 = 96.
-    bad_ack[96] = std::byte {0x01};
+    bad_ack.at(96U) = std::byte {0x01};
     REQUIRE_EQ(decode_v2_handshake_datagram(bad_ack, parsed),
         Error::invalid_extension);
 
@@ -881,13 +882,23 @@ TEST(peerauth_v2_handshake_loss_reordering_retries_and_idempotency)
     REQUIRE_EQ(c_got_l_km.outgoing.size(), 1U); // Caller's KMRSP_V2(1, 0)
     REQUIRE(caller.session() == nullptr);
 
+    // A fresh control sequence must elicit another response without
+    // extending the lifetime of a setup waiting for its own KMRSP.
+    const auto t_finish = t_retry + std::chrono::milliseconds(110);
+    auto retry_again = listener.tick(t_finish);
+    REQUIRE_EQ(retry_again.outgoing.size(), 1U);
+    auto repeated = caller.receive(retry_again.outgoing.front(), t_finish);
+    REQUIRE(!repeated.failed && !repeated.connected && !repeated.made_progress);
+    REQUIRE_EQ(repeated.outgoing.size(), 1U);
+    REQUIRE_EQ(caller.last_progress(), t_retry);
+
     // Deliver Caller's KMRSP_V2(1, 0) to Listener (Listener still awaits Caller KMREQ_V2(1)).
-    auto l_got_c_rsp = listener.receive(c_got_l_km.outgoing[0], t_retry);
+    auto l_got_c_rsp = listener.receive(c_got_l_km.outgoing[0], t_finish);
     REQUIRE(!l_got_c_rsp.connected);
     REQUIRE_EQ(listener.state(), PeerAuthenticationV2Handshake::State::keys);
 
     // Now deliver Caller's retried KMREQ_V2(1) to Listener -> Listener publishes Connected!
-    auto l_got_c_km = listener.receive(c_tick.outgoing[1], t_retry);
+    auto l_got_c_km = listener.receive(c_tick.outgoing[1], t_finish);
     REQUIRE(l_got_c_km.connected);
     REQUIRE_EQ(
         listener.state(), PeerAuthenticationV2Handshake::State::connected);
@@ -897,7 +908,7 @@ TEST(peerauth_v2_handshake_loss_reordering_retries_and_idempotency)
     auto c_done =
         caller.receive(l_got_c_rsp.outgoing.empty() ? l_got_c_km.outgoing[0]
                                                     : l_got_c_rsp.outgoing[0],
-            t_retry);
+            t_finish);
     REQUIRE(c_done.connected);
     REQUIRE_EQ(caller.state(), PeerAuthenticationV2Handshake::State::connected);
 
@@ -906,7 +917,7 @@ TEST(peerauth_v2_handshake_loss_reordering_retries_and_idempotency)
     //    tx_ctrl_seq and zero key reset!
     const std::uint64_t l_tx_before = listener.session()->acp1().tx_ctrl_seq();
     auto dup_m3 =
-        listener.receive(m3_pkt, t_retry + std::chrono::milliseconds(10));
+        listener.receive(m3_pkt, t_finish + std::chrono::milliseconds(10));
     REQUIRE(!dup_m3.failed);
     REQUIRE_EQ(
         listener.state(), PeerAuthenticationV2Handshake::State::connected);
@@ -920,11 +931,72 @@ TEST(peerauth_v2_handshake_loss_reordering_retries_and_idempotency)
     std::vector<std::byte> rewrapped_km;
     REQUIRE_EQ(
         caller.session()->seal_control(inner_c_km, rewrapped_km), Error::none);
-    auto dup_km =
-        listener.receive(rewrapped_km, t_retry + std::chrono::milliseconds(20));
+    auto dup_km = listener.receive(
+        rewrapped_km, t_finish + std::chrono::milliseconds(20));
     REQUIRE(!dup_km.failed);
+    REQUIRE(!dup_km.made_progress);
+    REQUIRE_EQ(listener.last_progress(), t_finish);
     REQUIRE_EQ(dup_km.outgoing.size(), 1U);
     REQUIRE(listener.session()->acp1().tx_ctrl_seq() > l_tx_before);
+}
+
+TEST(peerauth_v2_pool_recovers_lost_final_kmrsp)
+{
+    auto& provider = default_crypto_provider();
+    const auto suite = SuiteId::x25519_mlkem768_sha384;
+    const auto pair = make_peer_pair(provider, suite);
+    const auto flags = mode_flag_peerauth_required | mode_flag_acp1_required
+        | mode_flag_psk_empty | mode_flag_caller_tx_data;
+    const PeerEndpointKey ep {
+        NormalizedPeerAddress::from_ipv4({127, 0, 0, 1}), 9000U};
+    SetupPoolConfigV2 cfg {};
+    cfg.listener_template = make_listener_cfg(pair, suite, flags);
+    SetupContextPoolV2 pool(provider);
+    REQUIRE_EQ(pool.configure(cfg), Error::none);
+    PeerAuthenticationV2Handshake caller(provider);
+    REQUIRE_EQ(
+        caller.configure(make_caller_cfg(pair, suite, flags)), Error::none);
+
+    const auto t0 = SteadyClock::now();
+    auto m1 = caller.start_caller(t0);
+    auto ack = pool.dispatch(ep, m1.outgoing.at(0), t0);
+    auto more = caller.receive(ack.outgoing.at(0), t0);
+    auto m2 = pool.dispatch(ep, more.outgoing.at(0), t0);
+    auto ack2 = caller.receive(m2.outgoing.at(0), t0);
+    auto more2 = pool.dispatch(ep, ack2.outgoing.at(0), t0);
+    auto keys = caller.receive(more2.outgoing.at(0), t0);
+    REQUIRE_EQ(keys.outgoing.size(), 2U);
+    auto m3 = pool.dispatch(ep, keys.outgoing.at(0), t0);
+    REQUIRE(!m3.connected && m3.outgoing.empty());
+    auto connected = pool.dispatch(ep, keys.outgoing.at(1), t0);
+    REQUIRE(connected.connected && connected.session);
+    REQUIRE_EQ(connected.outgoing.size(), 1U);
+    REQUIRE_EQ(pool.active_count(), 0U);
+
+    // Drop the only KMRSP. The caller retries after the listener released its slot.
+    const auto t1 = t0 + std::chrono::milliseconds(150);
+    auto retry = caller.tick(t1);
+    REQUIRE_EQ(retry.outgoing.size(), 1U);
+    const auto before = connected.session->acp1().tx_ctrl_seq();
+    const PeerEndpointKey other {ep.raw_address, 9001U};
+    REQUIRE(pool.dispatch(other, retry.outgoing.front(), t1).dropped_zero_work);
+    auto recovered = pool.dispatch(ep, retry.outgoing.front(), t1);
+    REQUIRE(!recovered.connected && !recovered.session);
+    REQUIRE_EQ(recovered.outgoing.size(), 1U);
+    REQUIRE_EQ(connected.session->acp1().tx_ctrl_seq(), before + 1U);
+    REQUIRE_EQ(pool.active_count(), 0U);
+
+    // Hold one more fresh retry in transit until the route has expired.
+    const auto t2 = t0 + std::chrono::milliseconds(300);
+    auto late = caller.tick(t2);
+    REQUIRE(!late.outgoing.empty());
+    REQUIRE(caller.receive(recovered.outgoing.front(), t2).connected);
+    REQUIRE(
+        pool.dispatch(ep, late.outgoing.back(), t0 + std::chrono::seconds(6))
+            .dropped_zero_work);
+    std::weak_ptr<PeerAuthenticationV2Session> observed = connected.session;
+    connected.session.reset();
+    REQUIRE(observed.expired());
 }
 
 TEST(peerauth_v2_handshake_adversarial_defenses_and_no_psk_oracle)

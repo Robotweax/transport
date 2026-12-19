@@ -566,27 +566,34 @@ Error TrustedPinV2::create(CryptoProvider& provider, SuiteId suite,
 // 0x7f1a multi-slice framing & FlightAssemblerV2
 // ---------------------------------------------------------------------------
 
-Error build_hsv5_env(std::span<const std::byte, 48> hsv5_cif_48,
-    std::span<const std::byte> companion_exts,
+static Error build_hsv5_env(std::span<const std::byte, 48> hsv5_cif_48,
+    std::span<const std::byte> before, std::span<const std::byte> after,
     std::vector<std::byte>& output) noexcept
 {
-    if (companion_exts.size() > 0xffffU || (companion_exts.size() % 4U) != 0U) {
+    if (before.size() > 0xffffU || after.size() > 0xffffU - before.size()
+        || (before.size() % 4U) != 0U || (after.size() % 4U) != 0U) {
         return Error::invalid_extension;
     }
+    const auto length = before.size() + after.size();
     try {
-        output.resize(50U + companion_exts.size());
+        output.resize(50U + length);
         std::copy_n(hsv5_cif_48.begin(), 48U, output.begin());
-        write_u16_be(
-            output, 48U, static_cast<std::uint16_t>(companion_exts.size()));
-        if (!companion_exts.empty()) {
-            std::copy(companion_exts.begin(), companion_exts.end(),
-                output.begin() + 50);
-        }
+        write_u16_be(output, 48U, static_cast<std::uint16_t>(length));
+        auto next =
+            std::copy(before.begin(), before.end(), output.begin() + 50);
+        std::copy(after.begin(), after.end(), next);
         return Error::none;
     } catch (...) {
         output.clear();
         return Error::cryptographic_failure;
     }
+}
+
+Error build_hsv5_env(std::span<const std::byte, 48> hsv5_cif_48,
+    std::span<const std::byte> companion_exts,
+    std::vector<std::byte>& output) noexcept
+{
+    return build_hsv5_env(hsv5_cif_48, companion_exts, {}, output);
 }
 
 Error fragment_flight_v2(SuiteId suite, SliceMessageType msg_type,
@@ -756,11 +763,11 @@ Error encode_slice_ack_datagram(SuiteId suite, std::uint16_t flight_seq,
         hsv5_cif_48, {}, hdr, {}, dest_socket_id, timestamp, output);
 }
 
-Error decode_v2_handshake_datagram(std::span<const std::byte> datagram,
-    ParsedV2HandshakeDatagram& output,
+Error inspect_v2_handshake_datagram(std::span<const std::byte> datagram,
+    HandshakeDatagramViewV2& output,
     std::uint8_t expected_peer_slice_total) noexcept
 {
-    output = ParsedV2HandshakeDatagram {};
+    output = {};
     if (datagram.size() < srt_ctrl_header_size + hsv5_cif_size
         || datagram.size() > max_v2_handshake_datagram_bytes) {
         return Error::invalid_handshake_size;
@@ -797,7 +804,7 @@ Error decode_v2_handshake_datagram(std::span<const std::byte> datagram,
 
     bool saw_v2 = false;
     std::span<const std::byte> v2_content {};
-    std::vector<std::byte> companion_exts;
+    HandshakeDatagramViewV2 parsed {};
     std::size_t pos = 0U;
     while (pos < exts.size()) {
         if (pos + hsv5_ext_header_size > exts.size()) {
@@ -818,17 +825,11 @@ Error decode_v2_handshake_datagram(std::span<const std::byte> datagram,
                 return Error::invalid_extension;
             }
             saw_v2 = true;
+            parsed.companions_before = exts.first(pos);
+            parsed.companions_after =
+                exts.subspan(pos + hsv5_ext_header_size + content_bytes);
             v2_content =
                 exts.subspan(pos + hsv5_ext_header_size, content_bytes);
-        } else {
-            try {
-                const auto raw_tlv =
-                    exts.subspan(pos, hsv5_ext_header_size + content_bytes);
-                companion_exts.insert(
-                    companion_exts.end(), raw_tlv.begin(), raw_tlv.end());
-            } catch (...) {
-                return Error::cryptographic_failure;
-            }
         }
         pos += hsv5_ext_header_size + content_bytes;
     }
@@ -866,7 +867,9 @@ Error decode_v2_handshake_datagram(std::span<const std::byte> datagram,
     const bool allows_companions = (hdr.msg_type == SliceMessageType::m1
                                        || hdr.msg_type == SliceMessageType::m2)
         && hdr.slice_idx == 0U;
-    if (!allows_companions && !companion_exts.empty()) {
+    if (!allows_companions
+        && (!parsed.companions_before.empty()
+            || !parsed.companions_after.empty())) {
         return Error::invalid_extension;
     }
 
@@ -912,7 +915,6 @@ Error decode_v2_handshake_datagram(std::span<const std::byte> datagram,
         }
     }
 
-    ParsedV2HandshakeDatagram parsed {};
     parsed.packet_timestamp = read_u32_be(datagram, 8U);
     parsed.dest_socket_id = read_u32_be(datagram, 12U);
     parsed.hsv5_version = version;
@@ -921,15 +923,31 @@ Error decode_v2_handshake_datagram(std::span<const std::byte> datagram,
     parsed.syn_cookie = read_u32_be(cif, 28U);
     std::copy_n(cif.begin(), hsv5_cif_size, parsed.hsv5_cif_48.begin());
     parsed.slice_header = hdr;
+    parsed.slice_body = raw_slice_body.first(unpadded_len);
+    output = parsed;
+    return Error::none;
+}
+
+Error decode_v2_handshake_datagram(std::span<const std::byte> datagram,
+    ParsedV2HandshakeDatagram& output,
+    std::uint8_t expected_peer_slice_total) noexcept
+{
+    output = {};
+    HandshakeDatagramViewV2 view {};
+    const Error err = inspect_v2_handshake_datagram(
+        datagram, view, expected_peer_slice_total);
+    if (err != Error::none) {
+        return err;
+    }
+    ParsedV2HandshakeDatagram parsed {};
+    static_cast<HandshakeHeaderV2&>(parsed) = view;
     try {
-        if (unpadded_len > 0U) {
-            parsed.slice_body.assign(raw_slice_body.begin(),
-                raw_slice_body.begin()
-                    + static_cast<std::ptrdiff_t>(unpadded_len));
-        }
-        if (allows_companions || hdr.msg_type == SliceMessageType::m3) {
-            const Error env_err = build_hsv5_env(
-                parsed.hsv5_cif_48, companion_exts, parsed.hsv5_env);
+        parsed.slice_body.assign(
+            view.slice_body.begin(), view.slice_body.end());
+        if (view.slice_header.slice_idx == 0U
+            && view.slice_header.msg_type != SliceMessageType::slice_ack) {
+            const Error env_err = build_hsv5_env(parsed.hsv5_cif_48,
+                view.companions_before, view.companions_after, parsed.hsv5_env);
             if (env_err != Error::none) {
                 return env_err;
             }

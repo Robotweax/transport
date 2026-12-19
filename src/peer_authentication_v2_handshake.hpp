@@ -209,7 +209,7 @@ struct SliceDescriptorV2 {
 
 static_assert(sizeof(std::array<SliceDescriptorV2, max_slices>) == 32U);
 
-struct ParsedV2HandshakeDatagram {
+struct HandshakeHeaderV2 {
     std::uint32_t packet_timestamp = 0U;
     std::uint32_t dest_socket_id = 0U;
     std::uint32_t hsv5_version = 0U;
@@ -218,6 +218,17 @@ struct ParsedV2HandshakeDatagram {
     std::uint32_t syn_cookie = 0U;
     std::array<std::byte, 48> hsv5_cif_48 {};
     SliceHeader slice_header {};
+};
+
+// Borrows the datagram for admission and routing. Companion TLVs can occur
+// on either side of the flight extension and retain their original order.
+struct HandshakeDatagramViewV2 : HandshakeHeaderV2 {
+    std::span<const std::byte> slice_body;
+    std::span<const std::byte> companions_before;
+    std::span<const std::byte> companions_after;
+};
+
+struct ParsedV2HandshakeDatagram : HandshakeHeaderV2 {
     std::vector<std::byte> slice_body;
     // Populated only for M1/M2 slice_idx == 0 and M3:
     // hsv5_env = hsv5_cif_48 || LP16(companion_exts)
@@ -244,6 +255,10 @@ struct FragmentedFlightV2 {
     std::uint16_t flight_seq, std::uint8_t ack_bitmap,
     std::span<const std::byte, 48> hsv5_cif_48, std::uint32_t dest_socket_id,
     std::uint32_t timestamp, std::vector<std::byte>& output) noexcept;
+
+[[nodiscard]] Error inspect_v2_handshake_datagram(
+    std::span<const std::byte> datagram, HandshakeDatagramViewV2& output,
+    std::uint8_t expected_peer_slice_total = 0U) noexcept;
 
 [[nodiscard]] Error decode_v2_handshake_datagram(
     std::span<const std::byte> datagram, ParsedV2HandshakeDatagram& output,
@@ -502,10 +517,17 @@ public:
 
 private:
     friend class PeerAuthenticationV2Handshake;
+    friend class SetupContextPoolV2;
 
     void erase_secrets() noexcept;
+    [[nodiscard]] KmProcessingResult process_kmreq(
+        std::span<const std::byte, kmreq_v2_cif_size> cif,
+        TimePoint now) noexcept;
+    [[nodiscard]] Error build_wrapped_kmrsp_v2(std::uint64_t km_seq,
+        std::uint32_t km_status, std::vector<std::byte>& wrapped_out) noexcept;
 
     CryptoProvider& provider_;
+    std::uint32_t km_timestamp_seq_ = 1U;
     bool is_caller_ = true;
     SuiteId suite_id_ = SuiteId::x25519_mlkem768_sha384;
     std::uint32_t mode_flags_ = 0U;
@@ -682,8 +704,6 @@ private:
         std::uint32_t socket_id, std::uint32_t syn_cookie) const noexcept;
     [[nodiscard]] Error build_wrapped_kmreq_v2(
         std::vector<std::byte>& wrapped_out) noexcept;
-    [[nodiscard]] Error build_wrapped_kmrsp_v2(std::uint64_t km_seq,
-        std::uint32_t km_status, std::vector<std::byte>& wrapped_out) noexcept;
 
     [[nodiscard]] Result handle_caller_in_proofs(
         std::span<const std::byte> datagram, TimePoint now) noexcept;
@@ -795,6 +815,8 @@ public:
     // Dispatches an incoming listener datagram. M1 slice_idx > 0 without an
     // existing slot drops with 0 heap allocations and 0 asymmetric ops.
     // M1 slice_idx == 0 passes zero-crypto pre-admission before slot lookup.
+    // A published session may answer an initial KMREQ retry for up to 5 s.
+    // Serialize dispatch with control processing on the returned session.
     [[nodiscard]] DispatchResult dispatch(const PeerEndpointKey& endpoint,
         std::span<const std::byte> datagram, TimePoint now) noexcept;
 
@@ -826,6 +848,20 @@ private:
         std::unique_ptr<PeerAuthenticationV2Handshake> handshake;
     };
 
+    // Outside the setup quota. Neither prolong the session lifetime nor
+    // retain a second copy of its keys or ACP1 sequence state.
+    struct RetryRoute {
+        PeerEndpointKey endpoint {};
+        std::uint32_t socket_id = 0U;
+        TimePoint expires {};
+        std::weak_ptr<PeerAuthenticationV2Session> session;
+    };
+    void publish(DispatchResult& out, PeerAuthenticationV2Handshake& handshake,
+        const PeerEndpointKey& endpoint, TimePoint now) noexcept;
+    [[nodiscard]] bool handle_initial_retry(DispatchResult& out,
+        const PeerEndpointKey& endpoint, std::uint32_t dest_socket_id,
+        std::span<const std::byte> datagram, TimePoint now) noexcept;
+
     [[nodiscard]] NormalizedPeerAddress normalize_endpoint(
         const PeerEndpointKey& endpoint) const noexcept;
     [[nodiscard]] std::uint32_t allocate_child_socket_id(
@@ -841,6 +877,7 @@ private:
     bool configured_ = false;
     std::vector<KeyId> trusted_pin_ids_;
     std::vector<Entry> slots_;
+    std::array<RetryRoute, max_concurrent_setups> retry_routes_ {};
     std::uint32_t next_child_socket_id_ = 0x20000001U;
     std::size_t total_evictions_ = 0U;
     std::size_t total_zero_work_drops_ = 0U;

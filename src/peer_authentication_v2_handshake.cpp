@@ -596,26 +596,31 @@ Error PeerAuthenticationV2Handshake::build_wrapped_kmreq_v2(
         0x80000000U | (0x7fffU << 16U) | kmreq_v2_control_subtype;
     write_u32_be(dst, 0U, word0);
     write_u32_be(dst, 4U, 0U);
-    write_u32_be(dst, 8U, tx_timestamp_seq_++);
+    write_u32_be(dst, 8U, session_->km_timestamp_seq_++);
     write_u32_be(dst, 12U, peer_socket_id_);
     std::copy_n(cached_initial_kmreq_cif_.begin(), kmreq_v2_cif_size,
         inner.begin() + srt_ctrl_header_size);
     return session_->seal_control(inner, wrapped_out);
 }
 
-Error PeerAuthenticationV2Handshake::build_wrapped_kmrsp_v2(
-    std::uint64_t km_seq, std::uint32_t km_status,
-    std::vector<std::byte>& wrapped_out) noexcept
+KmProcessingResult PeerAuthenticationV2Session::process_kmreq(
+    std::span<const std::byte, kmreq_v2_cif_size> cif, TimePoint now) noexcept
 {
-    if (session_ == nullptr) {
-        return Error::invalid_state;
-    }
+    const auto& peer_kek = is_caller_ ? keys_.k_kek_l : keys_.k_kek_c;
+    return rx_rotation_.on_kmreq(provider_, steady_now_ms(now), keys_.k_session,
+        peer_kek, local_socket_id_, read_u64_be(cif, 0U),
+        cif.subspan<8U, haicrypt_km_msg_size>(), cif.last<48U>(),
+        is_caller_ ? sender_role_listener : sender_role_caller);
+}
+
+Error PeerAuthenticationV2Session::build_wrapped_kmrsp_v2(std::uint64_t km_seq,
+    std::uint32_t km_status, std::vector<std::byte>& wrapped_out) noexcept
+{
     const std::uint8_t local_role =
-        config_.is_caller ? sender_role_caller : sender_role_listener;
+        is_caller_ ? sender_role_caller : sender_role_listener;
     std::array<std::byte, kmrsp_v2_cif_size> cif {};
-    const Error enc_err =
-        encode_kmrsp_v2_cif(provider_, session_->keys_.k_session, local_role,
-            peer_socket_id_, km_seq, km_status, cif);
+    const Error enc_err = encode_kmrsp_v2_cif(provider_, keys_.k_session,
+        local_role, peer_socket_id_, km_seq, km_status, cif);
     if (enc_err != Error::none) {
         return enc_err;
     }
@@ -625,11 +630,11 @@ Error PeerAuthenticationV2Handshake::build_wrapped_kmrsp_v2(
         0x80000000U | (0x7fffU << 16U) | kmrsp_v2_control_subtype;
     write_u32_be(dst, 0U, word0);
     write_u32_be(dst, 4U, 0U);
-    write_u32_be(dst, 8U, tx_timestamp_seq_++);
+    write_u32_be(dst, 8U, km_timestamp_seq_++);
     write_u32_be(dst, 12U, peer_socket_id_);
     std::copy_n(
         cif.begin(), kmrsp_v2_cif_size, inner.begin() + srt_ctrl_header_size);
-    return session_->seal_control(inner, wrapped_out);
+    return seal_control(inner, wrapped_out);
 }
 
 Error PeerAuthenticationV2Handshake::init_operational_session(
@@ -639,8 +644,14 @@ Error PeerAuthenticationV2Handshake::init_operational_session(
     if (!key_schedule_.ready()) {
         return Error::invalid_state;
     }
-    auto sess = std::make_shared<PeerAuthenticationV2Session>(provider_);
+    std::shared_ptr<PeerAuthenticationV2Session> sess;
+    try {
+        sess = std::make_shared<PeerAuthenticationV2Session>(provider_);
+    } catch (...) {
+        return Error::cryptographic_failure;
+    }
     sess->is_caller_ = config_.is_caller;
+    sess->km_timestamp_seq_ = tx_timestamp_seq_;
     sess->suite_id_ = config_.suite_id;
     sess->mode_flags_ = config_.mode_flags;
     sess->local_socket_id_ = local_socket_id_;
@@ -681,9 +692,9 @@ Error PeerAuthenticationV2Handshake::init_operational_session(
     sess->tx_rotation_.effective_refresh_rate = config_.km_refresh_rate;
     sess->tx_rotation_.effective_preannounce =
         std::clamp(config_.km_preannounce, minimum_preannounce,
-            config_.km_refresh_rate / 2ULL);
+            config_.km_refresh_rate / 2U);
     sess->tx_rotation_.ceiling_per_sek =
-        std::min(2ULL * config_.km_refresh_rate, maximum_sequences_per_sek);
+        std::min(2U * config_.km_refresh_rate, maximum_sequences_per_sek);
     sess->tx_rotation_.publication_gate = &sess->publication_gate_;
     sess->tx_rotation_.init_isn(config_.initial_seq_31);
 
@@ -910,7 +921,12 @@ PeerAuthenticationV2Handshake::start_caller(TimePoint now) noexcept
     last_progress_ = now;
     setup_deadline_ = now + config_.connect_timeout;
     next_flight_retry_ = now + flight_retry_interval;
-    result.outgoing = cached_m1_slices_;
+    try {
+        result.outgoing = cached_m1_slices_;
+    } catch (...) {
+        fail(Error::cryptographic_failure, result);
+        return result;
+    }
     result.state_changed = true;
     result.made_progress = true;
     return result;
@@ -1478,8 +1494,15 @@ PeerAuthenticationV2Handshake::handle_caller_in_proofs(
     std::array<std::byte, 48> ss_t_buf {};
     std::array<std::byte, 32> ss_pq {};
     const std::span<std::byte> ss_t(ss_t_buf.data(), params.classical_ss_size);
-    std::vector<std::byte> eph_pk_t_c(params.classical_pk_size);
-    std::vector<std::byte> eph_ek_pq_c(params.pq_ek_size);
+    std::vector<std::byte> eph_pk_t_c;
+    std::vector<std::byte> eph_ek_pq_c;
+    try {
+        eph_pk_t_c.resize(params.classical_pk_size);
+        eph_ek_pq_c.resize(params.pq_ek_size);
+    } catch (...) {
+        fail(Error::cryptographic_failure, result);
+        return result;
+    }
 
     if (config_.suite_id == SuiteId::x25519_mlkem768_sha384) {
         if (eph_x_c_ == nullptr) {
@@ -1970,24 +1993,18 @@ PeerAuthenticationV2Handshake::handle_in_keys_or_connected(
             return result;
         }
         const std::uint64_t km_seq = read_u64_be(cif, 0U);
-        const auto haicrypt_msg =
-            std::span<const std::byte, haicrypt_km_msg_size>(
-                cif.data() + 8U, haicrypt_km_msg_size);
-        const auto km_mac = std::span<const std::byte, 48>(
-            cif.data() + 8U + haicrypt_km_msg_size, 48U);
-        const auto& peer_kek = config_.is_caller ? session_->keys_.k_kek_l
-                                                 : session_->keys_.k_kek_c;
-        const KmProcessingResult km_res = session_->rx_rotation_.on_kmreq(
-            provider_, steady_now_ms(now), session_->keys_.k_session, peer_kek,
-            local_socket_id_, km_seq, haicrypt_msg, km_mac, peer_role);
+        const auto previous_seq =
+            session_->rx_rotation_.highest_accepted_km_seq;
+        const auto km_res =
+            session_->process_kmreq(cif.first<kmreq_v2_cif_size>(), now);
         if (km_res == KmProcessingResult::abort) {
             fail(Error::authentication_failure, result);
             return result;
         }
         if (km_res == KmProcessingResult::accepted) {
             std::vector<std::byte> kmrsp_pkt;
-            const Error enc_err =
-                build_wrapped_kmrsp_v2(km_seq, km_status_ok, kmrsp_pkt);
+            const Error enc_err = session_->build_wrapped_kmrsp_v2(
+                km_seq, km_status_ok, kmrsp_pkt);
             if (enc_err != Error::none) {
                 fail(enc_err, result);
                 return result;
@@ -1996,6 +2013,10 @@ PeerAuthenticationV2Handshake::handle_in_keys_or_connected(
                 result.outgoing.push_back(std::move(kmrsp_pkt));
             } catch (...) {
                 fail(Error::cryptographic_failure, result);
+                return result;
+            }
+            // A retry still needs a fresh response, but installs no new key.
+            if (km_seq == previous_seq) {
                 return result;
             }
             last_progress_ = now;
@@ -2186,6 +2207,7 @@ Error SetupContextPoolV2::configure(const SetupPoolConfigV2& config) noexcept
         }
         slots_.clear();
         slots_.reserve(config_.max_concurrent);
+        retry_routes_.fill({});
     } catch (...) {
         return Error::cryptographic_failure;
     }
@@ -2223,7 +2245,12 @@ std::uint32_t SetupContextPoolV2::allocate_child_socket_id(
                 break;
             }
         }
-        if (!in_use) {
+        if (!in_use
+            && std::none_of(retry_routes_.begin(), retry_routes_.end(),
+                [candidate](const RetryRoute& route) {
+                    return route.socket_id == candidate
+                        && !route.session.expired();
+                })) {
             return candidate;
         }
     }
@@ -2269,6 +2296,79 @@ std::size_t SetupContextPoolV2::count_for_address(
     return count;
 }
 
+void SetupContextPoolV2::publish(DispatchResult& out,
+    PeerAuthenticationV2Handshake& handshake, const PeerEndpointKey& endpoint,
+    TimePoint now) noexcept
+{
+    out.session = handshake.release_session();
+    out.connected = out.session != nullptr;
+    if (!out.connected || !out.session->publication_gate().rx_enabled()) {
+        return;
+    }
+
+    // Keep an endpoint-bound route for a lost final response. Reuse an
+    // expired entry first, then replace the one closest to expiry.
+    auto* target = &retry_routes_.front();
+    for (auto& route : retry_routes_) {
+        if (route.expires <= now || route.session.expired()) {
+            target = &route;
+            break;
+        }
+        if (route.expires < target->expires) {
+            target = &route;
+        }
+    }
+    *target = RetryRoute {endpoint, out.session->local_socket_id(),
+        now + keys_deadline_max, out.session};
+}
+
+bool SetupContextPoolV2::handle_initial_retry(DispatchResult& out,
+    const PeerEndpointKey& endpoint, std::uint32_t dest_socket_id,
+    std::span<const std::byte> datagram, TimePoint now) noexcept
+{
+    // Only classify here. Authenticate the envelope and the KM request below
+    // using the live session, without consuming unrelated control packets.
+    if (datagram.size()
+            != acp1_v2_overhead + srt_ctrl_header_size + kmreq_v2_cif_size
+        || !is_acp1_v2_envelope(datagram)
+        || read_u32_be(datagram, acp1_v2_inner_offset)
+            != (0xffff0000U | kmreq_v2_control_subtype)
+        || read_u64_be(datagram, acp1_v2_inner_offset + srt_ctrl_header_size)
+            != 1U) {
+        return false;
+    }
+    for (const auto& route : retry_routes_) {
+        if (route.socket_id != dest_socket_id || route.endpoint != endpoint
+            || now >= route.expires) {
+            continue;
+        }
+        auto session = route.session.lock();
+        if (!session || session->rx_rotation_.highest_accepted_km_seq != 1U) {
+            return false;
+        }
+        std::span<const std::byte> inner;
+        if (session->open_control(datagram, inner) != Error::none
+            || inner.size() != srt_ctrl_header_size + kmreq_v2_cif_size
+            || read_u32_be(inner, 12U) != dest_socket_id
+            || session->process_kmreq(inner.last<kmreq_v2_cif_size>(), now)
+                != KmProcessingResult::accepted) {
+            return true;
+        }
+        std::vector<std::byte> response;
+        out.error = session->build_wrapped_kmrsp_v2(1U, km_status_ok, response);
+        if (out.error == Error::none) {
+            try {
+                out.outgoing.push_back(std::move(response));
+            } catch (...) {
+                out.error = Error::cryptographic_failure;
+            }
+        }
+        out.accepted_listener_socket_id = dest_socket_id;
+        return true;
+    }
+    return false;
+}
+
 SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
     const PeerEndpointKey& endpoint, std::span<const std::byte> datagram,
     TimePoint now) noexcept
@@ -2296,6 +2396,10 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         const auto slot_idx =
             find_slot_by_dest_socket(endpoint, dest_socket_id);
         if (!slot_idx.has_value()) {
+            if (handle_initial_retry(
+                    out, endpoint, dest_socket_id, datagram, now)) {
+                return out;
+            }
             out.dropped_zero_work = true;
             ++total_zero_work_drops_;
             return out;
@@ -2306,8 +2410,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         out.outgoing = std::move(res.outgoing);
         out.accepted_listener_socket_id = entry.accepted_socket_id;
         if (res.connected) {
-            out.connected = true;
-            out.session = entry.handshake->release_session();
+            publish(out, *entry.handshake, endpoint, now);
             slots_.erase(
                 slots_.begin() + static_cast<std::ptrdiff_t>(*slot_idx));
         } else if (res.failed) {
@@ -2317,9 +2420,9 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         return out;
     }
 
-    // HSv5 Handshake packet: decode without allocating any SetupContext.
-    ParsedV2HandshakeDatagram parsed {};
-    const Error dec_err = decode_v2_handshake_datagram(datagram, parsed);
+    // Inspect borrowed bytes before allocating a setup or copying any payload.
+    HandshakeDatagramViewV2 parsed {};
+    const Error dec_err = inspect_v2_handshake_datagram(datagram, parsed);
     if (dec_err != Error::none) {
         // Route malformed M3 to existing slot by dest_socket_id if present so
         // its malformed_m3_count_ tracks it cleanly; otherwise drop zero-work.
@@ -2355,8 +2458,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         out.outgoing = std::move(res.outgoing);
         out.accepted_listener_socket_id = entry.accepted_socket_id;
         if (res.connected) {
-            out.connected = true;
-            out.session = entry.handshake->release_session();
+            publish(out, *entry.handshake, endpoint, now);
             slots_.erase(
                 slots_.begin() + static_cast<std::ptrdiff_t>(*existing));
         } else if (res.failed) {
@@ -2384,24 +2486,18 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         ++total_zero_work_drops_;
         return out;
     }
-    std::vector<Nonce> active_nonces;
-    if (config_.listener_template.outbound_nonce_registry != nullptr) {
-        try {
-            active_nonces =
-                config_.listener_template.outbound_nonce_registry->snapshot();
-        } catch (...) {
-            out.error = Error::cryptographic_failure;
-            out.dropped_zero_work = true;
-            ++total_zero_work_drops_;
-            return out;
-        }
-    }
     M1PreAdmissionPolicy policy {};
     policy.expected_suite = config_.listener_template.suite_id;
     policy.expected_mode_flags = config_.listener_template.mode_flags;
     policy.local_key_id = config_.listener_template.local_credentials->key_id();
     policy.trusted_pins = trusted_pin_ids_;
-    policy.active_outbound_caller_nonces = active_nonces;
+    const auto* registry = config_.listener_template.outbound_nonce_registry;
+    if (registry != nullptr && registry->contains(prefix.nonce_c)) {
+        out.error = Error::authentication_failure;
+        out.dropped_zero_work = true;
+        ++total_zero_work_drops_;
+        return out;
+    }
     policy.caller_socket_id = parsed.sender_socket_id;
     policy.listener_discovery_socket_id =
         config_.listener_template.listener_discovery_socket_id;
@@ -2520,8 +2616,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
     out.outgoing = std::move(res.outgoing);
 
     if (res.connected) {
-        out.connected = true;
-        out.session = hs->release_session();
+        publish(out, *hs, endpoint, now);
         return out;
     }
 
@@ -2537,6 +2632,12 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
 std::vector<std::pair<PeerEndpointKey, std::vector<std::vector<std::byte>>>>
 SetupContextPoolV2::tick(TimePoint now) noexcept
 {
+    for (auto& route : retry_routes_) {
+        if (route.socket_id != 0U
+            && (route.expires <= now || route.session.expired())) {
+            route = {};
+        }
+    }
     std::vector<std::pair<PeerEndpointKey, std::vector<std::vector<std::byte>>>>
         emitted;
     std::size_t i = 0U;
