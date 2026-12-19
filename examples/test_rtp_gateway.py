@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""Public-API dual-path RTP-over-SRT gateway loopback, PeerAuth, IPv6, and interop tests."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+def make_rtp_ts(ssrc: int, seq: int, ts: int, ts_pkts: int = 7) -> bytes:
+    hdr = struct.pack("!BBHII", 0x80, 33, seq & 0xFFFF, ts & 0xFFFFFFFF, ssrc & 0xFFFFFFFF)
+    body = bytearray(ts_pkts * 188)
+    for i in range(ts_pkts):
+        off = i * 188
+        body[off] = 0x47
+        body[off + 1] = (seq >> 8) & 0xFF
+        body[off + 2] = seq & 0xFF
+        body[off + 3] = i & 0xFF
+    return hdr + bytes(body)
+
+
+def free_udp_port(family: int, bind_host: str, excluded: set[int]) -> int:
+    for _ in range(40):
+        with socket.socket(family, socket.SOCK_DGRAM) as s:
+            s.bind((bind_host, 0))
+            port = int(s.getsockname()[1])
+            if port not in excluded:
+                excluded.add(port)
+                return port
+    raise RuntimeError(f"cannot allocate free UDP port on {bind_host}")
+
+
+def ipv6_loopback_available() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+            s.bind(("::1", 0))
+        return True
+    except OSError:
+        return False
+
+
+class GatewayProc:
+    def __init__(self, cmd: list[str], env: dict[str, str]) -> None:
+        self.cmd = cmd
+        self.console_break = os.name == "nt"
+        self.proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if self.console_break else 0),
+        )
+        self._cond = threading.Condition()
+        self.stdout_lines: list[str] = []
+        self.stderr_lines: list[str] = []
+        self._stdout_eof = False
+        self._stderr_eof = False
+        self._stdout_consumed: set[int] = set()
+        self._stderr_consumed: set[int] = set()
+        self._t_out = threading.Thread(
+            target=self._reader, args=(self.proc.stdout, False),
+            daemon=True,
+        )
+        self._t_err = threading.Thread(
+            target=self._reader, args=(self.proc.stderr, True),
+            daemon=True,
+        )
+        self._t_out.start()
+        self._t_err.start()
+
+    def _reader(self, stream, is_stderr: bool) -> None:
+        assert stream is not None
+        for line in stream:
+            with self._cond:
+                if is_stderr:
+                    self.stderr_lines.append(line)
+                else:
+                    self.stdout_lines.append(line)
+                self._cond.notify_all()
+        with self._cond:
+            if is_stderr:
+                self._stderr_eof = True
+            else:
+                self._stdout_eof = True
+            self._cond.notify_all()
+
+    def wait_event(self, event_name: str, *, leg: int | None = None,
+                   from_stderr: bool = False, timeout: float = 10.0) -> dict:
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while True:
+                lines = self.stderr_lines if from_stderr else self.stdout_lines
+                consumed = self._stderr_consumed if from_stderr else self._stdout_consumed
+                eof = self._stderr_eof if from_stderr else self._stdout_eof
+                for idx, line in enumerate(lines):
+                    if idx in consumed:
+                        continue
+                    line_s = line.strip()
+                    if not line_s.startswith("{"):
+                        continue
+                    try:
+                        obj = json.loads(line_s)
+                    except json.JSONDecodeError:
+                        continue
+                    if obj.get("event") != event_name:
+                        continue
+                    if leg is not None and obj.get("leg") != leg:
+                        continue
+                    consumed.add(idx)
+                    return obj
+                remaining = deadline - time.monotonic()
+                if eof or remaining <= 0:
+                    break
+                self._cond.wait(timeout=min(remaining, 0.2))
+            stdout_dump = "".join(self.stdout_lines)
+            stderr_dump = "".join(self.stderr_lines)
+        raise AssertionError(
+            f"timed out waiting for event={event_name} leg={leg} stderr={from_stderr}\n"
+            f"cmd={self.cmd}\n"
+            f"rc={self.proc.poll()}\n"
+            f"STDOUT:\n{stdout_dump}\n"
+            f"STDERR:\n{stderr_dump}"
+        )
+
+    def stop_and_complete(self) -> tuple[int, dict]:
+        if self.proc.poll() is None:
+            if self.console_break:
+                self.proc.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                self.proc.terminate()
+        try:
+            rc = self.proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            rc = self.proc.wait(timeout=5)
+            raise AssertionError("gateway failed to stop cleanly")
+        finally:
+            self._t_out.join(timeout=2)
+            self._t_err.join(timeout=2)
+        for line in reversed(self.stdout_lines):
+            s = line.strip()
+            if s.startswith("{"):
+                obj = json.loads(s)
+                if obj.get("event") == "complete":
+                    return rc, obj
+        raise AssertionError(
+            f"missing complete event (rc={rc})\n"
+            f"STDOUT:\n{''.join(self.stdout_lines)}\n"
+            f"STDERR:\n{''.join(self.stderr_lines)}"
+        )
+
+    def kill(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+        self._t_out.join(timeout=2)
+        self._t_err.join(timeout=2)
+
+
+def run_dual_transfer(
+    tx_bin: Path,
+    rx_bin: Path,
+    *,
+    ts_pkts: int,
+    payload_size: int,
+    pkt_count: int = 120,
+    start_seq: int = 100,
+    playout_mode: str = "rtp-ts",
+    playout_delay_ms: int = 60,
+    hold_ms: int = 120,
+    leg_a_v6: bool = False,
+    leg_b_v6: bool = False,
+    udp_v6: bool = False,
+    extra_tx: list[str] | None = None,
+    extra_rx: list[str] | None = None,
+    env_tx: dict[str, str] | None = None,
+    env_rx: dict[str, str] | None = None,
+    expect_both_connected: bool = True,
+    prom_file: Path | None = None,
+) -> tuple[dict, dict, list[float]]:
+    used: set[int] = set()
+    udp_fam = socket.AF_INET6 if udp_v6 else socket.AF_INET
+    udp_host = "::1" if udp_v6 else "127.0.0.1"
+    udp_in_port = free_udp_port(udp_fam, udp_host, used)
+    udp_out_port = free_udp_port(udp_fam, udp_host, used)
+
+    fam_a = socket.AF_INET6 if leg_a_v6 else socket.AF_INET
+    host_a = "[::1]" if leg_a_v6 else "127.0.0.1"
+    port_a = free_udp_port(fam_a, "::1" if leg_a_v6 else "127.0.0.1", used)
+
+    fam_b = socket.AF_INET6 if leg_b_v6 else socket.AF_INET
+    host_b = "[::1]" if leg_b_v6 else "127.0.0.1"
+    port_b = free_udp_port(fam_b, "::1" if leg_b_v6 else "127.0.0.1", used)
+
+    udp_in_arg = f"[{udp_host}]:{udp_in_port}" if udp_v6 else f"{udp_host}:{udp_in_port}"
+    udp_out_arg = f"[{udp_host}]:{udp_out_port}" if udp_v6 else f"{udp_host}:{udp_out_port}"
+
+    rx_cmd = [
+        str(rx_bin), "rx",
+        "--udp-out", udp_out_arg,
+        "--leg-a", f"listener:{host_a}:{port_a}",
+        "--leg-b", f"listener:{host_b}:{port_b}",
+        "--payload-size", str(payload_size),
+        "--latency-ms", "60",
+        "--strategy", "merge",
+        "--playout-mode", playout_mode,
+        "--playout-delay-ms", str(playout_delay_ms),
+        "--hold-ms", str(hold_ms),
+        "--max-window-pkts", "1024",
+        "--strict-mpegts",
+        "--stats-interval-ms", "0",
+    ]
+    if prom_file is not None:
+        rx_cmd += ["--prom-file", str(prom_file)]
+    if extra_rx:
+        rx_cmd += extra_rx
+
+    tx_cmd = [
+        str(tx_bin), "tx",
+        "--udp-in", udp_in_arg,
+        "--leg-a", f"caller:{host_a}:{port_a}",
+        "--leg-b", f"caller:{host_b}:{port_b}",
+        "--payload-size", str(payload_size),
+        "--latency-ms", "60",
+        "--strict-mpegts",
+        "--stats-interval-ms", "0",
+    ]
+    if extra_tx:
+        tx_cmd += extra_tx
+
+    sink = socket.socket(udp_fam, socket.SOCK_DGRAM)
+    sink.bind((udp_host, udp_out_port))
+    sink.settimeout(5.0)
+    src = socket.socket(udp_fam, socket.SOCK_DGRAM)
+
+    rx = GatewayProc(rx_cmd, env_rx or os.environ.copy())
+    tx: GatewayProc | None = None
+    try:
+        rx.wait_event("ready")
+        rx.wait_event("leg_listening", leg=0)
+        rx.wait_event("leg_listening", leg=1)
+        tx = GatewayProc(tx_cmd, env_tx or os.environ.copy())
+        tx.wait_event("ready")
+        tx_conn_a = tx.wait_event("leg_connected", leg=0)
+        rx_conn_a = rx.wait_event("leg_connected", leg=0)
+        if expect_both_connected:
+            tx_conn_b = tx.wait_event("leg_connected", leg=1)
+            rx_conn_b = rx.wait_event("leg_connected", leg=1)
+            assert tx_conn_b["eff_payload"] == payload_size, tx_conn_b
+            assert rx_conn_b["eff_payload"] == payload_size, rx_conn_b
+        assert tx_conn_a["eff_payload"] == payload_size, tx_conn_a
+        assert rx_conn_a["eff_payload"] == payload_size, rx_conn_a
+
+        expected: list[bytes] = []
+        received: list[bytes] = []
+        rx_times: list[float] = []
+        ssrc = 0x52570502
+
+        def recv_loop() -> None:
+            while len(received) < pkt_count:
+                try:
+                    data, _ = sink.recvfrom(4096)
+                    rx_times.append(time.monotonic())
+                    received.append(data)
+                except socket.timeout:
+                    break
+
+        t_recv = threading.Thread(target=recv_loop, daemon=True)
+        t_recv.start()
+
+        # Pace at 2 ms / 180 ticks (90 kHz) so rtp-ts playout spacing is clear.
+        t0 = time.monotonic()
+        for i in range(pkt_count):
+            pkt = make_rtp_ts(ssrc, start_seq + i, 90000 + i * 180, ts_pkts)
+            expected.append(pkt)
+            target = t0 + i * 0.002
+            rem = target - time.monotonic()
+            if rem > 0:
+                time.sleep(rem)
+            src.sendto(pkt, (udp_host, udp_in_port))
+
+        t_recv.join(timeout=6.0)
+        time.sleep(0.15)
+
+        tx_rc, tx_done = tx.stop_and_complete()
+        rx_rc, rx_done = rx.stop_and_complete()
+        assert tx_rc == 0, (tx_rc, tx_done)
+        assert rx_rc == 0, (rx_rc, rx_done)
+        assert len(received) == pkt_count, (
+            f"expected {pkt_count} pkts, got {len(received)}; rx_done={rx_done}"
+        )
+        assert received == expected, "payload mismatch on received RTP stream"
+
+        merge = rx_done["merge"]
+        assert merge["emitted_total"] == pkt_count, merge
+        assert merge["missing_skipped_total"] == 0, merge
+        assert merge["payload_conflict_count"] == 0, merge
+        if expect_both_connected:
+            assert merge["duplicates_suppressed"] == pkt_count, merge
+        return tx_done, rx_done, rx_times
+    except Exception:
+        if tx is not None:
+            tx.kill()
+        rx.kill()
+        raise
+    finally:
+        sink.close()
+        src.close()
+
+
+def run_cli_validation_checks(gateway: Path) -> None:
+    def expect_fail(args: list[str], substr: str = "") -> None:
+        r = subprocess.run(
+            [str(gateway), *args], capture_output=True, text=True, timeout=5
+        )
+        assert r.returncode == 1, (args, r.returncode, r.stdout, r.stderr)
+        if substr:
+            assert substr in r.stderr, (substr, r.stderr)
+
+    # --hold-ms < --playout-delay-ms in rtp-ts mode must fail closed
+    expect_fail([
+        "rx", "--udp-out", "127.0.0.1:5004", "--leg-a", "listener:127.0.0.1:19001",
+        "--playout-mode", "rtp-ts", "--playout-delay-ms", "300", "--hold-ms", "150",
+    ], "--hold-ms must be >=")
+    # invalid playout mode
+    expect_fail([
+        "rx", "--udp-out", "127.0.0.1:5004", "--leg-a", "listener:127.0.0.1:19001",
+        "--playout-mode", "bogus",
+    ], "--playout-mode")
+    # IPv4/IPv6 bind family mismatch
+    expect_fail([
+        "tx", "--udp-in", "127.0.0.1:5000", "--leg-a", "caller:127.0.0.1:19001",
+        "--bind-a", "::1",
+    ], "address family")
+    # IPv6 payload ceiling (1437 > 1436)
+    expect_fail([
+        "tx", "--udp-in", "127.0.0.1:5000", "--leg-a", "caller:[::1]:19001",
+        "--payload-size", "1437",
+    ], "exceeds ceiling")
+
+
+def run_loopback_suite(gateway: Path) -> None:
+    run_cli_validation_checks(gateway)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        prom = Path(tmp) / "rx.prom"
+        # 1. Default rtp-ts mode, 7-TS 1328 B, per-leg asymmetric latencies
+        _, rx_done, _ = run_dual_transfer(
+            gateway, gateway,
+            ts_pkts=7, payload_size=1328, pkt_count=120,
+            playout_mode="rtp-ts", playout_delay_ms=100, hold_ms=150,
+            extra_rx=["--latency-a-ms", "50", "--latency-b-ms", "100"],
+            extra_tx=["--latency-a-ms", "50", "--latency-b-ms", "100",
+                      "--maxbw-a", "6000000", "--maxbw-b", "6000000"],
+            prom_file=prom,
+        )
+        assert rx_done["merge"]["playout_mode"] == "rtp-ts", rx_done
+        prom_txt = prom.read_text(encoding="ascii")
+        assert "rtp_srt_gw_rx_emitted_packets_total 120" in prom_txt, prom_txt
+        assert "rtp_srt_gw_rx_inter_emit_spacing_p99_ms" in prom_txt, prom_txt
+
+        # 2. Immediate regression mode, 6-TS 1140 B, AES-CTR-256
+        env = os.environ.copy()
+        env["RW_RTP_GW_PASS"] = "rtp-gateway-ctr-test-secret"
+        _, rx_ctr, _ = run_dual_transfer(
+            gateway, gateway,
+            ts_pkts=6, payload_size=1140, pkt_count=100,
+            playout_mode="immediate", playout_delay_ms=0, hold_ms=120,
+            extra_tx=["--passphrase-env", "RW_RTP_GW_PASS", "--crypto-mode", "ctr"],
+            extra_rx=["--passphrase-env", "RW_RTP_GW_PASS", "--crypto-mode", "ctr"],
+            env_tx=env, env_rx=env,
+        )
+        assert rx_ctr["merge"]["playout_mode"] == "immediate", rx_ctr
+
+        # 3. IPv6 + mixed IPv4/IPv6 dual-leg (if host supports ::1)
+        if ipv6_loopback_available():
+            run_dual_transfer(
+                gateway, gateway,
+                ts_pkts=6, payload_size=1140, pkt_count=80,
+                playout_mode="rtp-ts", playout_delay_ms=80, hold_ms=120,
+                leg_a_v6=True, leg_b_v6=True, udp_v6=True,
+            )
+            run_dual_transfer(
+                gateway, gateway,
+                ts_pkts=7, payload_size=1328, pkt_count=80,
+                playout_mode="rtp-ts", playout_delay_ms=80, hold_ms=120,
+                leg_a_v6=False, leg_b_v6=True, udp_v6=False,
+            )
+
+
+def run_peer_auth_suite(gateway: Path, keygen: Path) -> None:
+    def gen_pair(root: Path, name: str) -> tuple[Path, Path, dict]:
+        kp = root / f"{name}.key"
+        pp = root / f"{name}.pub"
+        res = subprocess.run(
+            [str(keygen), "generate", "--format", "raw",
+             "--key-out", str(kp), "--pub-out", str(pp), "--json"],
+            capture_output=True, text=True, timeout=15, check=True,
+        )
+        return kp, pp, json.loads(res.stdout)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        tx_key, tx_pub, tx_meta = gen_pair(root, "tx")
+        rx_key, rx_pub, _ = gen_pair(root, "rx")
+        _, decoy_pub, decoy_meta = gen_pair(root, "decoy")
+
+        # Validate IPv4 GCM ceiling (1441 rejected) and passwordless multi-pin listener rejected
+        two_pins = root / "two_pins.hex"
+        two_pins.write_text(f"{tx_meta['public_key']}\n{decoy_meta['public_key']}\n", encoding="ascii")
+        for bad_args, substr in (
+            (["tx", "--udp-in", "127.0.0.1:5000", "--leg-a", "caller:127.0.0.1:19001",
+              "--payload-size", "1441", "--peer-auth", "passwordless",
+              "--peer-auth-key-file", str(tx_key), "--peer-auth-trusted-file", str(rx_pub)],
+             "exceeds ceiling 1440"),
+            (["rx", "--udp-out", "127.0.0.1:5004", "--leg-a", "listener:127.0.0.1:19001",
+              "--peer-auth", "passwordless",
+              "--peer-auth-key-file", str(rx_key), "--peer-auth-trusted-file", str(two_pins)],
+             "exactly one trusted peer key"),
+        ):
+            r = subprocess.run([str(gateway), *bad_args], capture_output=True, text=True, timeout=5)
+            assert r.returncode == 1 and substr in r.stderr, (bad_args, r.returncode, r.stderr)
+
+        # 1. Dual-leg passwordless (AES-GCM-256 + ACP1) + v0.5.2 wire pacing + DF + 16-bit seq rollover
+        tx_done, rx_done, _ = run_dual_transfer(
+            gateway, gateway,
+            ts_pkts=7, payload_size=1328, pkt_count=80, start_seq=65500,
+            playout_mode="rtp-ts", playout_delay_ms=80, hold_ms=120,
+            extra_tx=[
+                "--peer-auth", "passwordless",
+                "--peer-auth-key-file", str(tx_key),
+                "--peer-auth-trusted-file", str(rx_pub),
+                "--dont-fragment",
+                "--maxbw", "6000000",
+                "--maxbw-include-ipudp",
+            ],
+            extra_rx=[
+                "--peer-auth", "passwordless",
+                "--peer-auth-key-file", str(rx_key),
+                "--peer-auth-trusted-file", str(tx_pub),
+                "--dont-fragment",
+            ],
+        )
+        assert rx_done["leg_a"]["acp1_active"] is True, rx_done
+        assert rx_done["leg_b"]["acp1_active"] is True, rx_done
+        assert rx_done["leg_a"]["crypto_mode"] == 2, rx_done
+        assert len(rx_done["leg_a"]["peer_key_fp"]) == 16, rx_done
+        assert tx_done["leg_a"]["srt"]["telemetry_available"] is True, tx_done
+        assert tx_done["leg_a"]["srt"]["wire_bytes_sent"] > 0, tx_done
+
+        # 2. Dual-leg hybrid-psk with hex key from env + 6-TS 1140 B
+        env = os.environ.copy()
+        env["RW_PA_PSK"] = "hybrid-psk-rtp-gateway-secret"
+        env["RW_PA_TX_KEY"] = tx_key.read_bytes().hex()
+        _, rx_h, _ = run_dual_transfer(
+            gateway, gateway,
+            ts_pkts=6, payload_size=1140, pkt_count=60,
+            playout_mode="rtp-ts", playout_delay_ms=60, hold_ms=100,
+            extra_tx=[
+                "--peer-auth", "hybrid-psk",
+                "--passphrase-env", "RW_PA_PSK",
+                "--peer-auth-key-env", "RW_PA_TX_KEY",
+                "--peer-auth-trusted-file", str(rx_pub),
+            ],
+            extra_rx=[
+                "--peer-auth", "hybrid-psk",
+                "--passphrase-env", "RW_PA_PSK",
+                "--peer-auth-key-file", str(rx_key),
+                "--peer-auth-trusted-file", str(tx_pub),
+            ],
+            env_tx=env, env_rx=env,
+        )
+        assert rx_h["leg_a"]["acp1_active"] is True and rx_h["leg_b"]["acp1_active"] is True
+
+        # 3. Single-bad-leg auth resilience: Leg A valid, Leg B untrusted key!
+        # Gateway must stay alive, alarm_auth_rejected on Leg B, and deliver 100% via Leg A.
+        tx_res, rx_res, _ = run_dual_transfer(
+            gateway, gateway,
+            ts_pkts=7, payload_size=1328, pkt_count=60,
+            playout_mode="rtp-ts", playout_delay_ms=60, hold_ms=100,
+            extra_tx=[
+                "--peer-auth", "passwordless",
+                "--peer-auth-key-file", str(tx_key),
+                "--peer-auth-trusted-a", str(rx_pub),
+                "--peer-auth-trusted-b", str(decoy_pub),
+            ],
+            extra_rx=[
+                "--peer-auth", "passwordless",
+                "--peer-auth-key-file", str(rx_key),
+                "--peer-auth-trusted-file", str(tx_pub),
+            ],
+            expect_both_connected=False,
+        )
+        assert tx_res["leg_b"]["srt"]["auth_rejects"] >= 1, tx_res
+        assert rx_res["merge"]["emitted_total"] == 60, rx_res
+        assert rx_res["merge"]["duplicates_suppressed"] == 0, rx_res
+
+        # 4. --fail-on-auth-reject exits with rc == 3 and emits alarm_auth_rejected
+        used: set[int] = set()
+        p_srt = free_udp_port(socket.AF_INET, "127.0.0.1", used)
+        p_in = free_udp_port(socket.AF_INET, "127.0.0.1", used)
+        p_out = free_udp_port(socket.AF_INET, "127.0.0.1", used)
+        rx_p = GatewayProc([
+            str(gateway), "rx",
+            "--udp-out", f"127.0.0.1:{p_out}",
+            "--leg-a", f"listener:127.0.0.1:{p_srt}",
+            "--strategy", "single",
+            "--peer-auth", "passwordless",
+            "--peer-auth-key-file", str(rx_key),
+            "--peer-auth-trusted-file", str(tx_pub),
+            "--stats-interval-ms", "0",
+        ], os.environ.copy())
+        tx_p: GatewayProc | None = None
+        try:
+            rx_p.wait_event("ready")
+            rx_p.wait_event("leg_listening", leg=0)
+            tx_p = GatewayProc([
+                str(gateway), "tx",
+                "--udp-in", f"127.0.0.1:{p_in}",
+                "--leg-a", f"caller:127.0.0.1:{p_srt}",
+                "--peer-auth", "passwordless",
+                "--peer-auth-key-file", str(tx_key),
+                "--peer-auth-trusted-file", str(decoy_pub),
+                "--fail-on-auth-reject",
+                "--stats-interval-ms", "0",
+            ], os.environ.copy())
+            alarm = tx_p.wait_event("alarm_auth_rejected", leg=0, from_stderr=True)
+            assert alarm["reject_reason"] == 11, alarm  # SRT_REJ_UNSECURE
+            rc = tx_p.proc.wait(timeout=8)
+            assert rc == 3, rc
+        finally:
+            if tx_p is not None:
+                tx_p.kill()
+            rx_p.kill()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--gateway", type=Path, help="Gateway binary path")
+    ap.add_argument("--tx-bin", type=Path, help="Optional TX binary for cross-provider interop")
+    ap.add_argument("--rx-bin", type=Path, help="Optional RX binary for cross-provider interop")
+    ap.add_argument("--keygen", type=Path, help="robotweax_srt_peer_auth_keygen path")
+    ap.add_argument("--peer-auth-only", action="store_true")
+    ap.add_argument("--interop-only", action="store_true")
+    args = ap.parse_args()
+
+    if args.interop_only:
+        assert args.tx_bin and args.rx_bin, "--interop-only requires --tx-bin and --rx-bin"
+        run_dual_transfer(
+            args.tx_bin, args.rx_bin,
+            ts_pkts=7, payload_size=1328, pkt_count=100,
+            playout_mode="rtp-ts", playout_delay_ms=80, hold_ms=120,
+        )
+        env = os.environ.copy()
+        env["RW_INTEROP_PASS"] = "interop-aes-ctr-256-secret"
+        run_dual_transfer(
+            args.tx_bin, args.rx_bin,
+            ts_pkts=6, payload_size=1140, pkt_count=100,
+            playout_mode="rtp-ts", playout_delay_ms=80, hold_ms=120,
+            extra_tx=["--passphrase-env", "RW_INTEROP_PASS"],
+            extra_rx=["--passphrase-env", "RW_INTEROP_PASS"],
+            env_tx=env, env_rx=env,
+        )
+        print("INTEROP_RTP_GATEWAY PASS")
+        return 0
+
+    assert args.gateway is not None, "--gateway is required"
+    if args.peer_auth_only:
+        assert args.keygen is not None, "--peer-auth-only requires --keygen"
+        run_peer_auth_suite(args.gateway, args.keygen)
+        print("PEERAUTH_RTP_GATEWAY PASS")
+        return 0
+
+    run_loopback_suite(args.gateway)
+    print("LOOPBACK_RTP_GATEWAY PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

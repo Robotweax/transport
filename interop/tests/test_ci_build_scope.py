@@ -924,6 +924,7 @@ class CiConsumerScopeTests(unittest.TestCase):
                     if examples:
                         targets += ["robotweax_srt_message_demo", "robotweax_srt_file_demo",
                                     "robotweax_srt_group_demo", "robotweax_srt_udp_bridge",
+                                    "robotweax_srt_rtp_gateway", "robotweax_srt_rtp_merge_engine_tests",
                                     "robotweax_srt_contribution", "robotweax_srt_recovery",
                                     "robotweax_srt_device", "robotweax_srt_multicast"]
                     self.assertEqual(calls, [["--build", "build", "--config", "Release",
