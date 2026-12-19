@@ -2847,10 +2847,12 @@ jobs:
             -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
           cmake --build build-peerauth-v2 \
             --parallel ${{ runner.os == 'macOS' && '3' || '4' }} \
-            --target robotweax_srt_peer_auth_v2_kat_tests
+            --target robotweax_srt_peer_auth_v2_kat_tests \
+            robotweax_srt_peer_auth_v2_handshake_tests \
+            robotweax_srt_peer_auth_v2_allocation_tests
           ctest --test-dir build-peerauth-v2 -C Release \
             --no-tests=error --output-on-failure \
-            -R "^robotweax_srt_peer_auth_v2_kat_tests$"
+            -R "^robotweax_srt_peer_auth_v2_(kat|handshake|allocation)_tests$"
       - name: Run targeted Hybrid control gates and soak (Unix)
         if: runner.os != 'Windows'
         shell: bash
