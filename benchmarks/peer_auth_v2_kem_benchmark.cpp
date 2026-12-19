@@ -30,8 +30,6 @@ namespace pa2 = robotweax::srt::peer_authentication_v2;
     return "openssl";
 #elif ROBOTWEAX_SRT_EXPECT_CRYPTO_BACKEND == 2
     return "bcrypt";
-#elif ROBOTWEAX_SRT_EXPECT_CRYPTO_BACKEND == 3
-    return "mbedtls";
 #else
     return "unknown";
 #endif

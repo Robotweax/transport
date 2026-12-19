@@ -13,8 +13,7 @@ repository.
 The current private implementation provides the record codec, transcript hashing,
 two-stage key schedule, secret cleanup and a complete three-message proof
 exchange using pinned P-256 identities. The OpenSSL and Windows BCrypt providers
-implement P-256 key generation/import, public-point validation, ECDH and ECDSA;
-Mbed TLS currently returns `Error::unsupported` for those operations. The
+implement P-256 key generation/import, public-point validation, ECDH and ECDSA. The
 `P256Key` interface exposes public keys and cryptographic operations and keeps
 private scalars internal to the provider.
 
@@ -91,8 +90,8 @@ publication and application sends remain blocked.
 
 This implementation has completed Stage A-1/A-2 design sign-offs and M1/M2/M3
 qualification, while the Stage B external implementation audit remains in
-progress. The feature is compiled by default on OpenSSL and Windows BCrypt
-(`OFF` by default on Mbed TLS), with runtime `SRTO_ROBOTWEAX_PEERAUTH_POLICY`
+progress. The feature is compiled by default on OpenSSL and Windows BCrypt,
+with runtime `SRTO_ROBOTWEAX_PEERAUTH_POLICY`
 remaining `OFF` by default. It is available for unicast and public Broadcast
 and Backup groups; Rendezvous remains unsupported.
 Caller/listener PEERAUTH authenticates runtime controls with ACP1 by default.
@@ -188,15 +187,14 @@ Peer authentication is compiled when
 `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON` (provisional option name). It
 defaults to `ON` on OpenSSL and Windows BCrypt builds (when
 `ENABLE_AEAD_API_PREVIEW` and `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1` are
-enabled) and `OFF` on Mbed TLS builds. Runtime activation remains opt-in
+enabled). Runtime activation remains opt-in
 (`SRTO_ROBOTWEAX_PEERAUTH_POLICY` defaults to `OFF`).
 
 - In a build configured with `-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=OFF`
   (or `-DENABLE_AEAD_API_PREVIEW=OFF`), every socket option in this document
   returns `SRT_EINVOP`, as the ACP1 options do without their gate. The `0x7f16`
   record is skipped like any unknown record, and no new provider operation or
-  dependency requirement exists. Default Mbed TLS builds keep their symmetric
-  module list unchanged.
+  dependency requirement exists.
 - Enabling it requires `ENABLE_AEAD_API_PREVIEW=ON` (AES-GCM) and
   `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON` (default `0x7f05` runtime-control
   authentication under `REQUIRED`). Explicit conflicting combinations fail at
@@ -313,14 +311,9 @@ What the repository establishes:
   ECDH and signing. The OpenSSL implementation is in
   `src/crypto_openssl_p256.hpp` and the Windows BCrypt implementation is in
   `src/crypto_bcrypt_p256.hpp` (using `src/p256_math.hpp` for constant-time
-  scalar/point validation and public-key derivation); Mbed TLS remains
-  symmetric-only and returns `Error::unsupported`.
+  scalar/point validation and public-key derivation).
   HKDF is built from the existing HMAC-SHA256 primitive.
 - OpenSSL 3.0 or later is required by `CMakeLists.txt`.
-- The Mbed TLS backend accepts 3.6.7 and later 3.6.x, links only `mbedcrypto`,
-  and rejects `MBEDTLS_USE_PSA_CRYPTO`
-  ([Cryptographic backends](crypto-backends.md)). Its required-module list has
-  no elliptic-curve module.
 - The [BCrypt backend](windows-bcrypt.md) links the system `bcrypt` library.
 
 P-256 is implemented and cross-verified between OpenSSL and Windows BCrypt
@@ -342,8 +335,6 @@ public-API interoperability matrix (`interop/run_peer_authentication_compat.py`)
   the same key into the ECDSA handle. The provider erases the entire blob with
   `SecureZeroMemory` on success and failure. Each `P256Key` owns its algorithm
   and key handles and destroys the keys before the algorithms.
-- Mbed TLS 3.6 remains symmetric-only (`Error::unsupported` for P-256) and
-  keeps its existing required-module list.
 - OpenSSL needs no newer version than the 3.0 already required, but it can be
   built without elliptic curves, so the build option adds a configure-time
   probe. BCrypt needs no additional library and verifies CNG P-256 headers at

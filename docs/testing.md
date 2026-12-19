@@ -41,8 +41,8 @@ Linux native CI jobs create a job-local dummy interface and select its index
 through this variable, because Linux loopback need not deliver IPv6 multicast.
 
 The required CI multicast job checks IPv4 loopback dispatch and the public
-MPEG-TS sample in plain, CTR and GCM modes on OpenSSL Linux/macOS/Windows,
-Mbed TLS Linux, and BCrypt Windows. It requires every named
+MPEG-TS sample in plain, CTR and GCM modes on OpenSSL Linux/macOS/Windows and
+BCrypt Windows. It requires every named
 dispatch regression to execute and rejects skips of required cases, missing
 cases, unsuccessful processes and incomplete summaries. A non-required case may
 be skipped only for a host limitation listed in `tools/qualify_multicast.py`
@@ -239,8 +239,8 @@ workflows, and two manual release/diagnostic workflows):
 
 - `.github/workflows/ci.yml` (`Required CI gate`): single source-code pull-request
   and `main` gate governed by `interop/ci_changes.py`, compiler-cached on Linux
-  and macOS via `.github/actions/compiler-cache`, covering OpenSSL, Mbed TLS 3.6,
-  and supported Windows x64 BCrypt backends.
+  and macOS via `.github/actions/compiler-cache`, covering OpenSSL and supported
+  Windows x64 BCrypt backends.
 - `.github/workflows/packaging.yml` and `.github/workflows/windows-sdk.yml`:
   path-scoped DEB/RPM, Homebrew, vcpkg, and Windows SDK packaging checks on
   `packaging/**` pull requests, `v*` release tags, and manual dispatch.
@@ -267,24 +267,22 @@ workflows, and two manual release/diagnostic workflows):
 2. **Tier 2 (subsystem path-scoped gates)**: `formal_verification` (both ACP1
    and PeerAuth/AG1 ProVerif models when `formal/**` or `tools/*proverif*.py`
    changes), `experimental_qualification` (targeted ACP1, `-L hybrid` + soak,
-   PeerAuth/AG1, legacy wire SHA-256, the ACP1 unit tests on Mbed TLS, and
-   cross-provider (including Group Rendezvous) and legacy peer harnesses
+   PeerAuth/AG1, legacy wire SHA-256, and legacy peer harnesses
    when experimental subsystems change, adding Windows timer-off + hybrid checks
    when timer/scheduler files change), `udp_batching` (targeted UDP, multicast,
    and transport partitions on socket/UDP/multicast/epoll changes),
-   `mbedtls_backend` (Linux Mbed TLS 3.6 targeted crypto/auth/package checks on
-   crypto or package changes), `openssl_floor` (session-authentication and ACP1
-   unit tests built against Ubuntu 22.04's OpenSSL 3.0.2 in a container, on the
-   same changes; the other Linux jobs link the runner's current OpenSSL),
+   `openssl_floor` (session-authentication and ACP1
+   unit tests built against Ubuntu 22.04's OpenSSL 3.0.2 in a container, on
+   crypto or package changes; the other Linux jobs link the runner's current OpenSSL),
    `windows_bcrypt` (supported Windows x64 BCrypt
    static, differential comparison, shared consumers, and OpenSSL/Haivision
    encrypted interop on crypto or package changes), `multicast_qualification`
-   (5-leg backend matrix on multicast/group/UDP/crypto changes),
+   (4-leg backend matrix on multicast/group/UDP/crypto changes),
    `reference_interop` (21 profiles packed into at most 5 domain shards),
    `gosrt_interop`, and `live_transmit_integration` (Linux on internal `src/`
    edits; 3-OS on public headers, package metadata, or harness edits).
 3. **Tier 3 (`v*` release tags, weekly Monday `schedule`, and `workflow_dispatch`)**:
-   3-OS `debug_matrix`, macOS Mbed TLS 3.6, Windows BCrypt Shared Debug plus
+   3-OS `debug_matrix`, Windows BCrypt Shared Debug plus
    experimental `Win32`/`ARM64` cross-builds, cross-OS `experimental_qualification`,
    and 3-OS `live_transmit_integration`. Release tags and manual runs add the
    full ecosystem builds (`FFmpeg`, `GStreamer`, `VLC`, and Linux/Windows/macOS
@@ -308,10 +306,10 @@ Public consumer validation distinguishes scopes without losing ABI coverage:
 | Changed input | Validation scope |
 | --- | --- |
 | Public demos and their test harnesses only | Build the demos; run example tests with the default library and with AES-GCM enabled on Linux, macOS, and Windows. Do not build the unrelated native suite or shared AEAD package. |
-| Explicitly listed package templates, export/ABI manifests, or package-consumer fixtures | Static and shared package/ABI checks (`aead_platform` including legacy layout relink), Linux Mbed TLS, 3-OS `srt-live-transmit`, and Python/documentation checks. No unrelated protocol interop matrix. |
+| Explicitly listed package templates, export/ABI manifests, or package-consumer fixtures | Static and shared package/ABI checks (`aead_platform` including legacy layout relink), `openssl_floor`, 3-OS `srt-live-transmit`, and Python/documentation checks. No unrelated protocol interop matrix. |
 | Internal `src/` sources | Native Release across Linux/macOS/Windows, unified all-experimental ASan/UBSan, Linux `srt-live-transmit`, and domain-specific subsystem/interoperability gates (`aead_platform` / shared ABI added when `src/compat/` or crypto/API options change). |
 | Public `include/` headers | Full 3-OS Release + examples, 3-OS shared ABI + AEAD preview (`aead_platform`), 3-OS `srt-live-transmit`, `gosrt`, and interoperability shards. |
-| Top-level CMake, `ci.yml`, classifier, or unknown build/package inputs | Conservative Tier 1 + Tier 2 validation without forcing Tier 3 schedule/release-only matrices (`debug_matrix`, macOS Mbed TLS, OBS platform jobs). |
+| Top-level CMake, `ci.yml`, classifier, or unknown build/package inputs | Conservative Tier 1 + Tier 2 validation without forcing Tier 3 schedule/release-only matrices (`debug_matrix`, OBS platform jobs). |
 
 `core_tests` selects the native suite, while `examples` and `package` select
 public-consumer checks. Mixed commits take the union: a demo change never

@@ -58,12 +58,6 @@ PYTHON_TOOLING_FILES = {
 MACOS_TEST_DRIVER_FILES = {
     "tools/run_macos_ci_tests.py",
 }
-MBEDTLS_TOOLING_FILES = {
-    "tools/build_mbedtls.py",
-    "tools/qualify_mbedtls_reference.py",
-    "interop/run_mbedtls_peers.py",
-    "tests/test_mbedtls_configuration.py",
-}
 MULTICAST_TOOLING_FILES = {
     "tools/qualify_multicast.py",
     "interop/tests/test_multicast_qualification.py",
@@ -238,7 +232,6 @@ CRYPTO_TOKENS = (
     "encrypt",
     "key_material",
     "bcrypt",
-    "mbedtls",
     "openssl",
     "aead",
     "aes",
@@ -339,7 +332,6 @@ EXPERIMENTAL_GATED_SOURCES = frozenset((
     "src/crypto.cpp",
     "src/crypto_bcrypt.cpp",
     "src/crypto_bcrypt_p256.hpp",
-    "src/crypto_mbedtls.cpp",
     "src/crypto_openssl.cpp",
     "src/crypto_openssl_p256.hpp",
     "src/handshake.cpp",
@@ -440,8 +432,7 @@ class ChangeSet:
     cpp: bool = False
     core_tests: bool = False
     package: bool = False
-    mbedtls: bool = False
-    mbedtls_macos: bool = False
+    openssl_floor: bool = False
     bcrypt: bool = False
     python: bool = False
     examples: bool = False
@@ -500,7 +491,7 @@ class ChangeSet:
 
     def enable_broad_validation(self, *, include_formal: bool = False) -> None:
         """Enable all Tier 1 + Tier 2 build/package/interop gates on broad PR edits
-        without forcing Tier 3 schedule/release-only matrices (debug, mbedtls_macos,
+        without forcing Tier 3 schedule/release-only matrices (debug,
         experimental_macos/windows, full).
         """
         self.docs_only = False
@@ -509,7 +500,7 @@ class ChangeSet:
         self.cpp = True
         self.core_tests = True
         self.package = True
-        self.mbedtls = True
+        self.openssl_floor = True
         self.bcrypt = True
         self.python = True
         self.examples = True
@@ -596,14 +587,6 @@ class ChangeSet:
             )
         )
         lines.append(
-            "mbedtls_platforms="
-            + json.dumps(
-                ["ubuntu-26.04", "macos-latest"]
-                if self.mbedtls_macos else ["ubuntu-26.04"],
-                separators=(",", ":"),
-            )
-        )
-        lines.append(
             "live_transmit_platforms="
             + json.dumps(
                 ["ubuntu-26.04", "macos-latest", "windows-latest"]
@@ -672,7 +655,7 @@ def is_broad_build_or_ci_path(path: str) -> bool:
     )
 
 
-def enable_mbedtls(change_set: ChangeSet, path: str) -> None:
+def enable_crypto_backends(change_set: ChangeSet, path: str) -> None:
     normalized = path.lower()
     known_root = path.startswith(
         (
@@ -688,23 +671,20 @@ def enable_mbedtls(change_set: ChangeSet, path: str) -> None:
         )
     )
     if not known_root:
-        change_set.mbedtls = True
-        change_set.mbedtls_macos = True
+        change_set.openssl_floor = True
         change_set.bcrypt = True
-    elif "fork_probe" in normalized:
-        change_set.mbedtls = True
     elif any(token in normalized for token in CRYPTO_TOKENS):
-        if "mbedtls" in normalized and "bcrypt" not in normalized:
-            change_set.mbedtls = True
-        elif "bcrypt" in normalized and "mbedtls" not in normalized:
+        if "bcrypt" in normalized and "openssl" not in normalized:
             change_set.bcrypt = True
+        elif "openssl" in normalized and "bcrypt" not in normalized:
+            change_set.openssl_floor = True
         else:
-            change_set.mbedtls = True
+            change_set.openssl_floor = True
             change_set.bcrypt = True
 
 
 def enable_cpp(change_set: ChangeSet, path: str) -> None:
-    enable_mbedtls(change_set, path)
+    enable_crypto_backends(change_set, path)
     change_set.code = True
     change_set.cpp = True
     change_set.core_tests = True
@@ -1054,7 +1034,7 @@ def classify(
             change_set.documentation = True
             change_set.code = True
             change_set.python = True
-            change_set.mbedtls = True
+            change_set.openssl_floor = True
             change_set.bcrypt = True
             change_set.interop = True
             change_set.aead_interop = True
@@ -1081,15 +1061,6 @@ def classify(
             change_set.core_tests = True
             change_set.portable = True
             change_set.debug = True
-            continue
-        if path in MBEDTLS_TOOLING_FILES:
-            change_set.code = True
-            change_set.python = True
-            change_set.mbedtls = True
-            change_set.mbedtls_macos = True
-            if path == "interop/run_mbedtls_peers.py":
-                change_set.experimental = True
-                change_set.experimental_interop = True
             continue
         if path in MULTICAST_TOOLING_FILES:
             change_set.code = True
@@ -1153,7 +1124,7 @@ def classify(
             change_set.live_transmit_macos_windows = True
             change_set.code = True
             change_set.package = True
-            change_set.mbedtls = True
+            change_set.openssl_floor = True
             change_set.bcrypt = True
             change_set.portable = True
             change_set.shared = True
@@ -1176,8 +1147,6 @@ def classify(
                 "interop/tests/test_ci_changes.py",
             }
             change_set.enable_broad_validation(include_formal=include_formal)
-            if path == "cmake/FindMbedTLS.cmake":
-                change_set.mbedtls_macos = True
             continue
         if path in SHARED_LIBRARY_INPUTS:
             change_set.shared = True
@@ -1248,7 +1217,7 @@ def classify(
                 change_set.multicast = True
             if suffix in CPP_SUFFIXES:
                 change_set.cpp = True
-                enable_mbedtls(change_set, path)
+                enable_crypto_backends(change_set, path)
                 change_set.format = True
             elif suffix == ".py":
                 change_set.python = True
@@ -1262,10 +1231,7 @@ def classify(
             continue
         # Unknown non-documentation paths are deliberately broad.
         change_set.enable_broad_validation(include_formal=True)
-        change_set.mbedtls_macos = True
 
-    # The Linux experimental job owns the cross-provider ACP1 checks.
-    change_set.experimental |= change_set.mbedtls
     return change_set
 
 

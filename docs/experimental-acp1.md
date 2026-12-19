@@ -430,8 +430,8 @@ clock/deadline separation, final-proof loss and real-wire tampering. The isolate
 provider matrix creates a fresh paired member during a 512-message bidirectional
 transfer and retires the original path.
 The optional fuzz target exercises raw and locally signed envelope inputs under
-ASan/UBSan. OpenSSL/Mbed TLS cross-provider peers exercise bidirectional rotation
-for 16/24/32-byte DATA keys in Caller/Listener, Rendezvous and both group modes. Windows BCrypt qualification remains CI-dependent.
+ASan/UBSan. OpenSSL/BCrypt cross-provider peers exercise bidirectional rotation
+for 16/24/32-byte DATA keys on Windows x64 CI.
 
 These are implementation checks, not independent cryptographic review. Review
 must assess KDF strength/key separation, negotiation/transcript coverage,

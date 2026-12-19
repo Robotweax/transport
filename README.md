@@ -9,7 +9,7 @@ It provides documented backward compatibility with the **SRT 1.5.7** wire protoc
 - **Permissive MIT License** — Embed cleanly in commercial broadcast appliances, SDKs, and cross-platform applications without copyleft constraints.
 - **Clean-Room C++20 Architecture** — Built from scratch with bounded protocol state, explicit compatibility boundaries, and reproducible automated tests (not a fork of `libsrt`).
 - **Backwards Compatible with SRT 1.5.7** — Familiar public C API (`<srt/srt.h>`), IPv4/IPv6 Caller/Listener/Rendezvous over HSv5, LiveCC/FileCC, and packet-filter FEC. Broadcast and Backup connection groups are built in. Only listener admission is disabled by default.
-- **Extended Security & Crypto Flexibility** — Default AES-CTR plus opt-in **AES-GCM** authenticated payloads, selectable crypto backends (**OpenSSL 3.x**, native **Windows x64 BCrypt**, and deprecated **Mbed TLS 3.6** planned for removal in `0.6.0`), path MTU / Don't-Fragment reporting, and pinned-key P-256 **peer/group authentication** with offline post-quantum release manifest signing.
+- **Extended Security & Crypto Flexibility** — Default AES-CTR plus opt-in **AES-GCM** authenticated payloads, selectable crypto backends (**OpenSSL 3.x** and native **Windows x64 BCrypt**), path MTU / Don't-Fragment reporting, and pinned-key P-256 **peer/group authentication** with offline post-quantum release manifest signing.
 - **Verified Ecosystem Adoption** — Used as the default Windows transport backend in **TSDuck** (`v3.45-4798+`), with documented CI build profiles for FFmpeg, GStreamer, VLC, and OBS Studio.
 
 The project favors explicit compatibility boundaries, bounded protocol state,
@@ -89,7 +89,7 @@ Requirements:
 
 - CMake 3.20 or newer;
 - a C++20 compiler;
-- OpenSSL 3.x development files, or the optional [Mbed TLS 3.6 backend](docs/crypto-backends.md);
+- OpenSSL 3.x development files (or native Windows x64 [BCrypt](docs/windows-bcrypt.md));
 - Python 3.10 or newer when building the test suite.
 
 Configure, build, and test an out-of-source Release tree:

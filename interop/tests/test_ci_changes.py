@@ -123,11 +123,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                 self.assertTrue(ci_changes.classify([path]).thread_sanitizer)
         self.assertFalse(ci_changes.classify(["src/file.cpp"]).thread_sanitizer)
 
-    def mbedtls_platforms(self, result: ci_changes.ChangeSet) -> list[str]:
-        output = dict(line.split("=", 1) for line in result.output_lines())
-        return json.loads(output["mbedtls_platforms"])
-
-    def test_mbedtls_unrelated_cpp_changes_skip_backend(self) -> None:
+    def test_openssl_floor_unrelated_cpp_changes_skip_job(self) -> None:
         for path in (
             "src/fec.cpp",
             "src/receive_buffer.cpp",
@@ -144,110 +140,64 @@ class CiChangeClassifierTests(unittest.TestCase):
             with self.subTest(path=path):
                 result = ci_changes.classify([path])
                 self.assertTrue(result.cpp)
-                self.assertFalse(result.mbedtls)
-                self.assertFalse(result.mbedtls_macos)
-                self.assertEqual(self.mbedtls_platforms(result), ["ubuntu-26.04"])
+                self.assertFalse(result.openssl_floor)
 
-    def test_mbedtls_crypto_and_package_changes_select_linux_while_tooling_and_full_keep_macos(self) -> None:
+    def test_openssl_floor_crypto_and_package_changes_select_job(self) -> None:
         for path in (
             "src/crypto.cpp",
-            "src/crypto_mbedtls.cpp",
+            "src/crypto_openssl.cpp",
             "src/session_authentication.cpp",
             "include/robotweax/srt/crypto.hpp",
-            "tests/fork_probe.cpp",
             "tests/test_crypto.cpp",
             "tests/test_aead.cpp",
             "tests/test_gcm.cpp",
             "tests/test_ctr.cpp",
             "tests/test_authentication.cpp",
-            "tests/mbedtls_provider_failures.cpp",
             "compat/robotweax-0.2-aead.json",
-            "tests/mbedtls_qualification/main.cpp",
             "experimental/new_crypto/provider.cpp",
             "tests/package_consumer/c_consumer.c",
             "cmake/RobotweaxSRTConfig.cmake.in",
             "CMakeLists.txt",
             ".github/workflows/ci.yml",
-        ):
-            with self.subTest(path=path):
-                result = ci_changes.classify([path])
-                self.assertTrue(result.mbedtls)
-                self.assertFalse(result.mbedtls_macos)
-                self.assertEqual(self.mbedtls_platforms(result), ["ubuntu-26.04"])
-
-        for path in (
-            "cmake/FindMbedTLS.cmake",
             "new_cpp_root/provider.cpp",
             "unknown-future-input",
         ):
             with self.subTest(path=path):
                 result = ci_changes.classify([path])
-                self.assertTrue(result.mbedtls)
-                self.assertTrue(result.mbedtls_macos)
-                self.assertEqual(
-                    self.mbedtls_platforms(result),
-                    ["ubuntu-26.04", "macos-latest"],
-                )
+                self.assertTrue(result.openssl_floor)
 
-    def test_mbedtls_python_runners_select_their_backend_jobs(self) -> None:
-        for path in ci_changes.MBEDTLS_TOOLING_FILES:
-            with self.subTest(path=path):
-                result = ci_changes.classify([path])
-                self.assertTrue(result.python)
-                self.assertTrue(result.mbedtls)
-                self.assertTrue(result.mbedtls_macos)
-                self.assertFalse(result.cpp)
-                self.assertFalse(result.interop)
-                self.assertFalse(result.full)
-
-    def test_mbedtls_documentation_tooling_and_empty_changes_skip_backend(self) -> None:
+    def test_openssl_floor_documentation_tooling_and_empty_changes_skip_job(self) -> None:
         for paths in ([], ["docs/crypto-backends.md"], ["tools/python"],
                       ["packaging/homebrew/robotweax-srt.rb"]):
             with self.subTest(paths=paths):
                 result = ci_changes.classify(paths)
-                self.assertFalse(result.mbedtls)
-                self.assertFalse(result.mbedtls_macos)
-                # A skipped job still receives a valid nonempty matrix.
-                self.assertEqual(self.mbedtls_platforms(result), ["ubuntu-26.04"])
+                self.assertFalse(result.openssl_floor)
         result = ci_changes.classify([], force_full=True)
-        self.assertTrue(result.mbedtls)
-        self.assertEqual(self.mbedtls_platforms(result),
-                         ["ubuntu-26.04", "macos-latest"])
+        self.assertTrue(result.openssl_floor)
 
-    def test_mbedtls_mixed_changes_cannot_narrow_crypto_coverage(self) -> None:
+    def test_openssl_floor_mixed_changes_cannot_narrow_crypto_coverage(self) -> None:
         narrow = "experimental/packet_filters/test_socket_filter.cpp"
-        for broad, expected_platforms in (
-            ("src/crypto_mbedtls.cpp", ["ubuntu-26.04"]),
-            ("tools/qualify_mbedtls_reference.py", ["ubuntu-26.04", "macos-latest"]),
-            ("unknown-future-input", ["ubuntu-26.04", "macos-latest"]),
+        for broad in (
+            "src/crypto_openssl.cpp",
+            "unknown-future-input",
         ):
             for paths in ([narrow, broad], [broad, narrow]):
                 with self.subTest(paths=paths):
                     result = ci_changes.classify(paths)
-                    self.assertTrue(result.mbedtls)
-                    self.assertEqual(self.mbedtls_platforms(result), expected_platforms)
-
-    def test_mbedtls_workflow_consumes_selected_platforms(self) -> None:
-        workflow = (INTEROP_DIRECTORY.parent / ".github/workflows/ci.yml").read_text()
-        self.assertIn("mbedtls: ${{ steps.classify.outputs.mbedtls }}", workflow)
-        self.assertIn("mbedtls_platforms: ${{ steps.classify.outputs.mbedtls_platforms }}",
-                      workflow)
-        job = workflow.split("\n  mbedtls_backend:\n", 1)[1].split("\n  ci_gate:\n", 1)[0]
-        self.assertIn("if: needs.changes.outputs.mbedtls == 'true'", job)
-        self.assertIn("os: ${{ fromJSON(needs.changes.outputs.mbedtls_platforms) }}", job)
-        self.assertIn("EXPECT_mbedtls_backend: ${{ needs.changes.outputs.mbedtls == 'true' }}",
-                      workflow)
+                    self.assertTrue(result.openssl_floor)
 
     def test_openssl_floor_job_pins_oldest_openssl_and_follows_crypto_changes(self) -> None:
         workflow = (INTEROP_DIRECTORY.parent / ".github/workflows/ci.yml").read_text()
+        self.assertIn("openssl_floor: ${{ steps.classify.outputs.openssl_floor }}", workflow)
+        self.assertNotIn("\n  mbedtls_backend:\n", workflow)
         job = workflow.split("\n  openssl_floor:\n", 1)[1].split("\n  ci_gate:\n", 1)[0]
-        self.assertIn("if: needs.changes.outputs.mbedtls == 'true'", job)
+        self.assertIn("if: needs.changes.outputs.openssl_floor == 'true'", job)
         self.assertRegex(job, r"ubuntu:22\.04@sha256:[0-9a-f]{64}")
         # The job must fail, not pass on a newer library, if the image changes.
         self.assertIn('openssl version | grep -F "OpenSSL 3.0.2 "', job)
         self.assertIn("--include session_authentication", job)
         self.assertIn("--include acp1", job)
-        self.assertIn("EXPECT_openssl_floor: ${{ needs.changes.outputs.mbedtls == 'true' }}",
+        self.assertIn("EXPECT_openssl_floor: ${{ needs.changes.outputs.openssl_floor == 'true' }}",
                       workflow)
 
     def test_package_manager_recipes_do_not_select_application_builds(self) -> None:
@@ -1240,7 +1190,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                 self.assertTrue(result.core_tests)
                 self.assertFalse(result.examples)
                 self.assertFalse(result.aead_platform)
-                self.assertFalse(result.mbedtls)
+                self.assertFalse(result.openssl_floor)
                 self.assertFalse(result.bcrypt)
                 self.assertFalse(result.multicast)
                 self.assertFalse(result.udp_batching)
@@ -1250,14 +1200,6 @@ class CiChangeClassifierTests(unittest.TestCase):
                      "src/compat/transport_runtime.cpp"):
             with self.subTest(path=path):
                 self.assertTrue(ci_changes.classify([path]).aead_platform)
-
-    def test_mbedtls_changes_select_the_parent_of_the_acp1_provider_step(self) -> None:
-        for path in ("src/crypto_mbedtls_config.hpp", "tools/build_mbedtls.py",
-                     "tests/test_mbedtls_configuration.py"):
-            with self.subTest(path=path):
-                result = ci_changes.classify([path])
-                self.assertTrue(result.mbedtls)
-                self.assertTrue(result.experimental)
 
     def test_sources_with_gated_experimental_code_select_the_experimental_build(self) -> None:
         for path in (
@@ -1379,16 +1321,16 @@ class CiChangeClassifierTests(unittest.TestCase):
         bcrypt_only = ci_changes.classify(["src/crypto_bcrypt.cpp"])
         self.assertTrue(bcrypt_only.bcrypt)
         self.assertTrue(bcrypt_only.experimental)
-        self.assertFalse(bcrypt_only.mbedtls)
+        self.assertFalse(bcrypt_only.openssl_floor)
 
-        mbedtls_only = ci_changes.classify(["src/crypto_mbedtls.cpp"])
-        self.assertTrue(mbedtls_only.mbedtls)
-        self.assertTrue(mbedtls_only.experimental)
-        self.assertFalse(mbedtls_only.bcrypt)
+        openssl_only = ci_changes.classify(["src/crypto_openssl.cpp"])
+        self.assertTrue(openssl_only.openssl_floor)
+        self.assertTrue(openssl_only.experimental)
+        self.assertFalse(openssl_only.bcrypt)
 
         shared_crypto = ci_changes.classify(["src/crypto.cpp"])
         self.assertTrue(shared_crypto.bcrypt)
-        self.assertTrue(shared_crypto.mbedtls)
+        self.assertTrue(shared_crypto.openssl_floor)
 
     def test_obs_platforms_require_explicit_full_selection(self) -> None:
         for paths in (["tests/obs/run_macos_desktop_smoke.py"],
@@ -1699,7 +1641,7 @@ class CiChangeClassifierTests(unittest.TestCase):
 
         # Both macOS OBS jobs upload text diagnostics only; fuzz smoke,
         # ProVerif, and experimental qualification preserve JSON/text logs only.
-        self.assertEqual(workflow.count("uses: actions/upload-artifact@"), 16)
+        self.assertEqual(workflow.count("uses: actions/upload-artifact@"), 15)
         timing_evidence = workflow.split(
             "      - name: Preserve AES-GCM timing failure diagnostics\n", 1
         )[1].split("      - name:", 1)[0]

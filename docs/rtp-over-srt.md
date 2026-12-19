@@ -114,8 +114,8 @@ packetization (for example, `6 TS = 1,140 B` RTP) rather than assuming
 `1,328 B` fits unfragmented.
 
 `v0.5.0` builds the AEAD API preview and ACP1 by default. P-256 peer
-authentication defaults to ON for OpenSSL and Windows BCrypt builds and OFF
-for Mbed TLS. These features require runtime opt-in. The default
+authentication defaults to ON on OpenSSL and Windows BCrypt builds. These
+features require runtime opt-in. The default
 [peer authentication](peer-authentication.md) profile uses AES-GCM for DATA
 and ACP1 for runtime controls. Explicit `HYBRID_PSK` compatibility with
 `v0.4.0` omits ACP1 but still uses AES-GCM for DATA.

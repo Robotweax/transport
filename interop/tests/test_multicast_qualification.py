@@ -83,7 +83,7 @@ class MulticastQualificationTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         job = workflow.split("\n  multicast_qualification:\n", 1)[1].split("\n  ci_gate:\n", 1)[0]
         self.assertEqual(job.count("backend: openssl"), 3)
-        self.assertIn("backend: mbedtls", job)
+        self.assertNotIn("backend: mbedtls", job)
         self.assertIn("backend: bcrypt", job)
         self.assertIn("python3 tools/qualify_multicast.py", job)
         self.assertIn("if: needs.changes.outputs.multicast == 'true'", job)
@@ -98,7 +98,7 @@ class MulticastQualificationTests(unittest.TestCase):
             fake = root / "cmake"
             fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE"\n')
             fake.chmod(0o755)
-            for backend in ["openssl", "mbedtls", "bcrypt"]:
+            for backend in ["openssl", "bcrypt"]:
                 with self.subTest(backend=backend):
                     capture = root / "args.txt"
                     result = subprocess.run(["/bin/bash", "-c", script.replace("${{ matrix.backend }}", backend)],
@@ -113,7 +113,7 @@ class MulticastQualificationTests(unittest.TestCase):
     def test_linux_native_jobs_prepare_multicast_interface(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         for name in ["linux_release", "portable_release", "debug_matrix",
-                     "aead_platform", "sanitizers", "thread_sanitizer", "mbedtls_backend"]:
+                     "aead_platform", "sanitizers", "thread_sanitizer"]:
             with self.subTest(job=name):
                 job = workflow.split("\n  "+name+":\n", 1)[1]
                 job = re.split(r"\n  [a-z_]+:\n", job, maxsplit=1)[0]
