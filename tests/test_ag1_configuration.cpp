@@ -46,7 +46,6 @@ struct Fixture {
         p.common.stream_id[0] = std::byte {7};
         p.slots[0].caller[0] = p.slots[1].caller[0] = std::byte {1};
         p.slots[0].listener[0] = p.slots[1].listener[0] = std::byte {2};
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         for (unsigned which = 1; which <= 2; ++which) {
             std::array<std::byte, 32> scalar {};
             scalar.back() = std::byte(which);
@@ -64,7 +63,6 @@ struct Fixture {
                     slot.listener = id;
             }
         }
-#endif
         return p;
     }
     CredentialOwners owners()
@@ -78,7 +76,6 @@ struct Fixture {
         REQUIRE_EQ(srt_group_data(group, nullptr, &count), 0);
         REQUIRE_EQ(count, 0U);
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     void credentials()
     {
         std::array<std::byte, 32> scalar {};
@@ -110,10 +107,8 @@ struct Fixture {
                 0);
         }
     }
-#endif
 };
 }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 TEST(g1_T10a_configured_private_profile_reaches_shared_connect_refusal)
 {
     Fixture f;
@@ -236,27 +231,7 @@ TEST(g1_configuration_weak_owners_close_and_generation_exhaustion_refuse)
         connect_caller(f.group, result.configuration, f.endpoints.data(), 2),
         SRT_ERROR);
 }
-#else
-TEST(g1_T11b_disabled_authenticated_entry_never_calls_ordinary_connect)
-{
-    Fixture f;
-    auto p = f.profile();
-    const auto count = SocketRegistry::instance().size();
-    auto configured = configure_caller(f.group, p, f.owners());
-    REQUIRE_EQ(configured.status, ConfigureStatus::unsupported);
-    REQUIRE(!configured.configuration);
-    REQUIRE_EQ(connect_caller(
-                   f.group, configured.configuration, f.endpoints.data(), 2),
-        SRT_ERROR);
-    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-    f.empty();
-    REQUIRE_EQ(SocketRegistry::instance().size(), count);
-    REQUIRE_EQ(f.endpoints[0].errorcode, SRT_SUCCESS);
-    REQUIRE_EQ(f.endpoints[1].errorcode, SRT_SUCCESS);
-}
-#endif
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 namespace {
 std::array<std::byte, 64> listener_fixture_public(unsigned n)
 {
@@ -475,16 +450,3 @@ TEST(g1_listener_attachment_preserves_ordinary_authentication_and_pool_capacity)
         ObserveStatus::full);
     REQUIRE(!may_start_authenticated_group(true));
 }
-#else
-TEST(g1_disabled_listener_configuration_is_unsupported_without_registration)
-{
-    Fixture f;
-    const auto count = SocketRegistry::instance().size();
-    ListenerProfile profile;
-    auto result = configure_listener(f.sockets[0], profile);
-    REQUIRE_EQ(result.status, ConfigureStatus::unsupported);
-    REQUIRE(!result.configuration);
-    REQUIRE(!listener_configuration_current(result.configuration));
-    REQUIRE_EQ(SocketRegistry::instance().size(), count);
-}
-#endif

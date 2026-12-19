@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-
 #include "robotweax/srt/error.hpp"
 
 #include <algorithm>
@@ -249,4 +247,3 @@ private:
 
 } // namespace robotweax::srt::compat
 
-#endif

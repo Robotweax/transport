@@ -96,12 +96,7 @@ int main(int argc, char** argv)
             set(socket.handle, SRTO_ENFORCEDENCRYPTION, 1);
             set(socket.handle, SRTO_ROBOTWEAX_SESSIONAUTH,
                 authenticated ? 1 : 0);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
             set(socket.handle, SRTO_ROBOTWEAX_ACP1_REQUIRED, acp1 ? 1 : 0);
-#else
-            if (acp1)
-                throw std::runtime_error("ACP1 experimental build required");
-#endif
             if (group) {
                 if (!caller && !rendezvous)
                     set(socket.handle, SRTO_GROUPCONNECT, 1);
@@ -124,12 +119,7 @@ int main(int argc, char** argv)
             const linger draining {group ? 0 : 1, group ? 0 : 2};
             check(srt_setsockflag(
                 socket.handle, SRTO_LINGER, &draining, sizeof(draining)));
-#ifdef ENABLE_AEAD_API_PREVIEW
             set(socket.handle, SRTO_CRYPTOMODE, gcm ? 2 : 1);
-#else
-            if (gcm)
-                throw std::runtime_error("GCM preview required");
-#endif
             sockaddr_in address {};
             address.sin_family = AF_INET;
             address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -213,14 +203,12 @@ int main(int argc, char** argv)
                 check(accepted.handle);
                 transport = accepted.handle;
             }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
             bool active = false;
             int active_size = sizeof(active);
             check(srt_getsockflag(
                 transport, SRTO_ROBOTWEAX_ACP1_ACTIVE, &active, &active_size));
             if (active != acp1)
                 throw std::runtime_error("ACP1 activation mismatch");
-#endif
             for (unsigned n = 0; n < messages; ++n) {
                 try {
                     if (group_rendezvous && n == messages / 2) {
@@ -271,13 +259,11 @@ int main(int argc, char** argv)
                 transport, SRTO_SNDKMSTATE, &state, &state_size));
             if (state != SRT_KM_S_SECURED)
                 throw std::runtime_error("sender keys are not secured");
-#ifdef ENABLE_AEAD_API_PREVIEW
             state_size = sizeof(state);
             check(srt_getsockflag(
                 transport, SRTO_CRYPTOMODE, &state, &state_size));
             if (state != (gcm ? 2 : 1))
                 throw std::runtime_error("negotiated cipher mode mismatch");
-#endif
             std::int32_t backend = 0;
             int size = sizeof(backend);
             check(srt_getsockflag(

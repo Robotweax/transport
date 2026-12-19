@@ -142,11 +142,9 @@ void run_tail_loss(int crypto, int lost, bool warmup, bool probe,
             REQUIRE_EQ(srt_setsockflag(
                            socket, SRTO_PASSPHRASE, secret, sizeof(secret) - 1),
                 0);
-#ifdef ENABLE_AEAD_API_PREVIEW
             REQUIRE_EQ(srt_setsockflag(
                            socket, SRTO_CRYPTOMODE, &crypto, sizeof(crypto)),
                 0);
-#endif
         }
     }
     const int policy = ROBOTWEAX_SRT_FECPOLICY_ARQFIRST;
@@ -278,10 +276,8 @@ void run_tail_loss(int crypto, int lost, bool warmup, bool probe,
 TEST(arq_transport_recovers_tail_with_measured_rtt)
 {
     for (const int crypto : {0, 1
-#ifdef ENABLE_AEAD_API_PREVIEW
              ,
              2
-#endif
          }) {
         for (const int lost : {1, 2}) {
             run_tail_loss(crypto, lost, true, true, 400, true);

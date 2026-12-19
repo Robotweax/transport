@@ -5,9 +5,7 @@
 #include "robotweax/srt/connection_group.hpp"
 #include "robotweax/srt/handshake_extensions.hpp"
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "peer_authentication.hpp"
-#endif
 #include <array>
 #include <algorithm>
 
@@ -31,9 +29,7 @@ namespace {
     case HandshakeExtensionType::stream_id:
     case HandshakeExtensionType::congestion:
     case HandshakeExtensionType::packet_filter:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     case HandshakeExtensionType::peer_authentication:
-#endif
     case HandshakeExtensionType::session_authentication:
     case HandshakeExtensionType::path_identifier:
     case HandshakeExtensionType::standby_rtt:
@@ -248,7 +244,6 @@ HandshakeDatagramDecodeResult decode_handshake_datagram(
             }
             message.has_multicast_dispatch = true;
             message.multicast_dispatch = dispatch.dispatch;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         } else if (decoded.extension.type
             == HandshakeExtensionType::peer_authentication) {
             peer_authentication::Record record;
@@ -262,7 +257,6 @@ HandshakeDatagramDecodeResult decode_handshake_datagram(
             std::copy(decoded.extension.content.begin(),
                 decoded.extension.content.end(),
                 message.peer_authentication.bytes.begin());
-#endif
         } else if (decoded.extension.type
             == HandshakeExtensionType::multicast_source) {
             if (message.has_multicast_source)
@@ -280,10 +274,8 @@ HandshakeDatagramDecodeResult decode_handshake_datagram(
                 || content[0] != std::byte {0} || content[1] != std::byte {0}
                 || content[2] != std::byte {0}
                 || (content[3] != std::byte {session_authentication_version}
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
                     && !is_acp1_session_version(
                         std::to_integer<std::uint8_t>(content[3]))
-#endif
                         ))
                 return {.error = Error::invalid_extension};
             message.has_session_authentication = true;
@@ -328,7 +320,6 @@ HandshakeDatagramDecodeResult decode_handshake_datagram(
         return {.error = Error::invalid_extension};
     if (!valid_multicast_source_context(message))
         return {.error = Error::invalid_extension};
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (message.has_peer_authentication) {
         peer_authentication::Record record;
         const auto decoded = peer_authentication::decode_record(
@@ -343,11 +334,9 @@ HandshakeDatagramDecodeResult decode_handshake_datagram(
         std::copy(packet.packet.payload.begin(), packet.packet.payload.end(),
             message.peer_authentication_payload.bytes.begin());
     }
-#endif
     return {.message = message, .control = packet.packet.control};
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 HandshakeDatagramEncodeResult encode_peer_authentication_datagram(
     std::span<const std::byte> payload, PacketTimestamp timestamp,
     std::uint32_t destination_socket_id,
@@ -376,7 +365,6 @@ HandshakeDatagramEncodeResult encode_peer_authentication_datagram(
         return {.error = Error::invalid_extension};
     return {.bytes_written = required};
 }
-#endif
 
 HandshakeDatagramEncodeResult encode_handshake_datagram(
     const HandshakeAction& action,
@@ -454,7 +442,6 @@ HandshakeDatagramEncodeResult encode_handshake_datagram(
         + measurement_extension_size + dispatch_extension_size
         + source_extension_size + npd_size;
     std::size_t total_required = ordinary_required;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (action.has_peer_authentication) {
         peer_authentication::Record record;
         if (action.has_session_authentication
@@ -471,7 +458,6 @@ HandshakeDatagramEncodeResult encode_handshake_datagram(
                     + peer_authentication::maximum_payload_size)
             return {.error = Error::buffer_too_small};
     }
-#endif
     if ((action.has_npd || action.has_path_identifier || action.has_standby_rtt
             || action.has_multicast_dispatch || action.has_multicast_source)
         && (action.packet.maximum_transmission_unit < 48U
@@ -699,7 +685,6 @@ HandshakeDatagramEncodeResult encode_handshake_datagram(
         if (!encoded)
             return {.error = encoded.error};
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (action.has_peer_authentication) {
         const auto extension =
             encode_extension(HandshakeExtensionType::peer_authentication,
@@ -709,7 +694,6 @@ HandshakeDatagramEncodeResult encode_handshake_datagram(
         if (!extension)
             return {.error = extension.error};
     }
-#endif
     if (identity_size != 0) {
         const auto identity =
             encode_implementation_identity(action.implementation_identity,
@@ -717,7 +701,6 @@ HandshakeDatagramEncodeResult encode_handshake_datagram(
         if (!identity)
             return {.error = identity.error};
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (action.has_peer_authentication) {
         peer_authentication::Record record;
         const auto decoded = peer_authentication::decode_record(
@@ -731,7 +714,6 @@ HandshakeDatagramEncodeResult encode_handshake_datagram(
         if (validated != Error::none)
             return {.error = validated};
     }
-#endif
     return {.bytes_written = total_required + identity_size};
 }
 

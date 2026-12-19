@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 // Private Windows CNG (BCrypt) P-256 provider implementation, included only
 // from src/crypto_bcrypt.cpp when PEERAUTH is enabled.
 #include "p256_math.hpp"
@@ -494,4 +493,3 @@ inline Error verify_sha256(std::span<const std::byte, 64> public_key,
 }
 
 } // namespace robotweax::srt::bcrypt_peer_auth
-#endif

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "compat/ag1_channel_lease.hpp"
 #include "compat/transport_runtime.hpp"
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 namespace robotweax::srt::compat {
 std::optional<Ag1InitialRlJob> Ag1InitialRlJob::create(
     std::shared_ptr<Ag1SubmissionGate> gate, Ag1SubmissionGate::Member member,
@@ -73,4 +72,3 @@ Ag1ChannelLease::Result Ag1ChannelLease::submit(
     return {Status::submitted, *attempt, io};
 }
 } // namespace robotweax::srt::compat
-#endif

@@ -66,13 +66,12 @@ Invoke-Checked python @("$Source/tests/package_consumer/check_documentation.py",
 # The producer must supply the exact dependency license next to its build.
 if ($Crypto) { Copy-Item "$OpenSSLRoot/LICENSE.txt" "$Stage/OpenSSL-LICENSE.txt" }
 $Dependencies = if ($CryptoBackend -eq 'openssl') { 'libcrypto.lib;crypt32.lib;advapi32.lib;user32.lib;bcrypt.lib' } else { 'bcrypt.lib' }
-$FeatureDefinitions = @()
-$AeadEnabled = @($Cache | Where-Object { $_ -eq 'ENABLE_AEAD_API_PREVIEW:BOOL=ON' }).Count -eq 1
-$Acp1Enabled = @($Cache | Where-Object { $_ -eq 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1:BOOL=ON' }).Count -eq 1
-$PeerAuthEnabled = @($Cache | Where-Object { $_ -eq 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH:BOOL=ON' }).Count -eq 1
-if ($AeadEnabled) { $FeatureDefinitions += 'ENABLE_AEAD_API_PREVIEW' }
-if ($Acp1Enabled) { $FeatureDefinitions += 'ROBOTWEAX_SRT_EXPERIMENTAL_ACP1' }
-if ($PeerAuthEnabled) { $FeatureDefinitions += 'ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH' }
+$FeatureDefinitions = @('ENABLE_AEAD_API_PREVIEW')
+$PqcEnabled = @($Cache | Where-Object { $_ -eq 'ROBOTWEAX_SRT_PQC_RESOLVED:INTERNAL=ON' }).Count -eq 1
+if ($PqcEnabled) {
+  $FeatureDefinitions += 'ROBOTWEAX_SRT_PQC'
+  $FeatureDefinitions += 'ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2'
+}
 $FeatureDefinitionsText = $FeatureDefinitions -join ';'
 @"
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
@@ -86,5 +85,5 @@ $FeatureDefinitionsText = $FeatureDefinitions -join ';'
 @{platform=$Platform; configuration=$Configuration; runtime=$Runtime;
   source=(git -C $Source rev-parse HEAD); crypto_backend=$CryptoBackend;
   crypto_sha256=$(if ($Crypto) { (Get-FileHash $Crypto).Hash } else { $null });
-  aead_api_preview=$AeadEnabled; acp1=$Acp1Enabled; peerauth=$PeerAuthEnabled
+  aead_api_preview=$true; acp1=$true; peerauth=$true; pqc=$PqcEnabled
 } | ConvertTo-Json | Set-Content "$Stage/lib/$Configuration-$Platform/build.json"

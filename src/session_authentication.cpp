@@ -20,12 +20,10 @@ bool hybrid_version(std::uint8_t version) noexcept
     return false;
 #endif
 }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 bool control_version(std::uint8_t version) noexcept
 {
     return is_acp1_session_version(version) || hybrid_version(version);
 }
-#endif
 bool zero(std::span<const std::byte> bytes) noexcept
 {
     std::byte value {};
@@ -92,11 +90,8 @@ void SessionAuthentication::prepare_mac_contexts() noexcept
 {
     clear_mac_contexts();
     (void)provider_.make_hmac_sha256(key_, mac_context_);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     const bool controls = control_version(parameters_.version)
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         || peer_authentication_acp1_
-#endif
         ;
     if (controls) {
         (void)provider_.make_hmac_sha256(
@@ -104,31 +99,24 @@ void SessionAuthentication::prepare_mac_contexts() noexcept
         (void)provider_.make_hmac_sha256(
             listener_control_key_, listener_control_mac_context_);
     }
-#endif
 }
 
 void SessionAuthentication::clear_mac_contexts() noexcept
 {
     mac_context_.reset();
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     caller_control_mac_context_.reset();
     listener_control_mac_context_.reset();
-#endif
 }
 
 void SessionAuthentication::erase_keys() noexcept
 {
     keys_erased_ = true;
     ready_ = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     acp1_controls_active_.store(false, std::memory_order_release);
-#endif
     clear_mac_contexts();
     provider_.secure_erase(key_);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     provider_.secure_erase(caller_control_key_);
     provider_.secure_erase(listener_control_key_);
-#endif
     provider_.secure_erase(last_sent_);
     provider_.secure_erase(last_received_);
     last_sent_size_ = 0;
@@ -139,7 +127,6 @@ SessionAuthentication::~SessionAuthentication()
 {
     erase_keys();
 }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 Error SessionAuthentication::import_peer_key(bool caller,
     std::span<const std::byte, 32> key, bool ag1,
     std::span<const std::byte> caller_control_key,
@@ -150,7 +137,6 @@ Error SessionAuthentication::import_peer_key(bool caller,
     const bool has_controls =
         !caller_control_key.empty() || !listener_control_key.empty();
     if (has_controls) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
         if (ag1 || caller_control_key.size() != 32U
             || listener_control_key.size() != 32U)
             return Error::invalid_state;
@@ -160,10 +146,6 @@ Error SessionAuthentication::import_peer_key(bool caller,
             listener_control_key_.begin());
         peer_authentication_acp1_ = true;
         peer_authentication_group_bound_ = group_bound;
-#else
-        (void)group_bound;
-        return Error::unsupported;
-#endif
     } else {
         (void)group_bound;
     }
@@ -172,19 +154,14 @@ Error SessionAuthentication::import_peer_key(bool caller,
     parameters_.version = session_authentication_version;
     started_ = ready_ = peer_authentication_ = true;
     peer_authentication_ag1_ = ag1;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     update_acp1_controls_active();
-#endif
     prepare_mac_contexts();
     return Error::none;
 }
-#endif
 Error SessionAuthentication::start(bool caller, std::uint8_t version) noexcept
 {
     if (version != session_authentication_version
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
         && !is_acp1_session_version(version) && !hybrid_version(version)
-#endif
     )
         return Error::invalid_state;
     if (started_ || keys_erased_)
@@ -280,7 +257,6 @@ Error SessionAuthentication::establish(std::span<const std::byte> passphrase,
         provider_.secure_erase(candidate_key);
         return result;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     std::array<std::byte, 32> candidate_caller_control {};
     std::array<std::byte, 32> candidate_listener_control {};
     if (control_version(parameters_.version)) {
@@ -302,7 +278,6 @@ Error SessionAuthentication::establish(std::span<const std::byte> passphrase,
             }
         }
     }
-#endif
     if (caller_) {
         parameters_.listener_nonce = peer.listener_nonce;
     } else {
@@ -310,14 +285,12 @@ Error SessionAuthentication::establish(std::span<const std::byte> passphrase,
     }
     key_ = candidate_key;
     provider_.secure_erase(candidate_key);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     if (control_version(parameters_.version)) {
         caller_control_key_ = candidate_caller_control;
         listener_control_key_ = candidate_listener_control;
         provider_.secure_erase(candidate_caller_control);
         provider_.secure_erase(candidate_listener_control);
     }
-#endif
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
     if (hybrid_version(parameters_.version)) {
         std::copy(group_context.begin(), group_context.end(),
@@ -327,9 +300,7 @@ Error SessionAuthentication::establish(std::span<const std::byte> passphrase,
     }
 #endif
     ready_ = true;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     update_acp1_controls_active();
-#endif
     prepare_mac_contexts();
     return Error::none;
 }
@@ -339,24 +310,18 @@ Error SessionAuthentication::retract_unverified() noexcept
         || hybrid_version(parameters_.version) || sent_counter_
         || received_counter_ || fec_sent_counter_ || fec_received_counter_)
         return Error::invalid_state;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_)
         return Error::invalid_state;
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     if (control_sent_counter_ || control_received_counter_)
         return Error::invalid_state;
     provider_.secure_erase(caller_control_key_);
     provider_.secure_erase(listener_control_key_);
-#endif
     clear_mac_contexts();
     provider_.secure_erase(key_);
     provider_.secure_erase(parameters_.listener_nonce);
     provider_.secure_erase(parameters_.proof);
     ready_ = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     acp1_controls_active_.store(false, std::memory_order_release);
-#endif
     return Error::none;
 }
 
@@ -371,10 +336,8 @@ Error SessionAuthentication::establish_and_verify(
     if (!started_ || ready_ || keys_erased_ || !caller_ || passphrase.empty()
         || !local_socket_id || !peer_socket_id)
         return Error::invalid_state;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_)
         return Error::invalid_state;
-#endif
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
     if (hybrid_version(parameters_.version) && hybrid_revoked_)
         return Error::invalid_state;
@@ -452,7 +415,6 @@ Error SessionAuthentication::establish_and_verify(
         return mac_result == Error::none ? Error::invalid_key_material
                                          : mac_result;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     std::array<std::byte, 32> candidate_caller_control {};
     std::array<std::byte, 32> candidate_listener_control {};
     if (control_version(parameters_.version)) {
@@ -473,18 +435,15 @@ Error SessionAuthentication::establish_and_verify(
             }
         }
     }
-#endif
     parameters_.listener_nonce = peer.listener_nonce;
     key_ = candidate_key;
     provider_.secure_erase(candidate_key);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     if (control_version(parameters_.version)) {
         caller_control_key_ = candidate_caller_control;
         listener_control_key_ = candidate_listener_control;
         provider_.secure_erase(candidate_caller_control);
         provider_.secure_erase(candidate_listener_control);
     }
-#endif
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
     if (hybrid_version(parameters_.version)) {
         std::copy(group_context.begin(), group_context.end(),
@@ -495,9 +454,7 @@ Error SessionAuthentication::establish_and_verify(
     }
 #endif
     ready_ = true;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     update_acp1_controls_active();
-#endif
     prepare_mac_contexts();
     return Error::none;
 }
@@ -534,7 +491,6 @@ Error SessionAuthentication::mac_with_key(std::span<const std::byte, 32> key,
     std::copy(domain_label.begin(), domain_label.end(), bytes.begin());
     bytes[14] =
         std::byte {static_cast<unsigned char>('0' + parameters_.version)};
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_) {
         if (peer_authentication_ag1_) {
             constexpr char label[] = "RWSRT-AG1-PEERAUTH-1";
@@ -548,7 +504,6 @@ Error SessionAuthentication::mac_with_key(std::span<const std::byte, 32> key,
                 bytes[i] = std::byte {static_cast<unsigned char>(label[i])};
         }
     }
-#endif
     bytes[prefix] = std::byte {domain};
     bytes[prefix + 1U] = static_cast<std::byte>(caller ? 1U : 2U);
     put64(std::span {bytes}.subspan(prefix + 2U, 8U).first<8>(), counter);
@@ -605,10 +560,8 @@ Error SessionAuthentication::handshake_proof(bool caller,
     SessionAuthenticationParameters& output,
     std::span<const std::byte> transcript) noexcept
 {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_)
         return Error::invalid_state;
-#endif
     if (!ready_ || keys_erased_)
         return Error::invalid_state;
     output = parameters_;
@@ -717,7 +670,6 @@ Error SessionAuthentication::fec_mac(bool caller, std::uint64_t counter,
     std::copy(domain_label.begin(), domain_label.end(), header_bytes.begin());
     header_bytes[14] =
         std::byte {static_cast<unsigned char>('0' + parameters_.version)};
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_) {
         if (peer_authentication_ag1_) {
             constexpr char label[] = "RWSRT-AG1-PEERAUTH-1";
@@ -733,7 +685,6 @@ Error SessionAuthentication::fec_mac(bool caller, std::uint64_t counter,
                     std::byte {static_cast<unsigned char>(label[i])};
         }
     }
-#endif
     header_bytes[prefix] = std::byte {4};
     header_bytes[prefix + 1U] = static_cast<std::byte>(caller ? 1U : 2U);
     put64(
@@ -821,7 +772,6 @@ bool SessionAuthentication::open_fec(const DataHeader& header,
     parity = body;
     return true;
 }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 namespace {
 bool acp1_control(const PacketView& packet, std::uint8_t version,
     bool peer_auth_group_bound) noexcept
@@ -854,12 +804,8 @@ void SessionAuthentication::update_acp1_controls_active() noexcept
 {
     bool active = ready_ && !keys_erased_;
     if (active) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         active = peer_authentication_acp1_
             || is_acp1_session_version(parameters_.version);
-#else
-        active = is_acp1_session_version(parameters_.version);
-#endif
     }
     acp1_controls_active_.store(active, std::memory_order_release);
 }
@@ -871,10 +817,8 @@ bool SessionAuthentication::control_ready() const noexcept
 {
     if (!ready_ || keys_erased_)
         return false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_acp1_)
         return true;
-#endif
     if (!control_version(parameters_.version))
         return false;
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
@@ -934,11 +878,7 @@ Error SessionAuthentication::seal_control(std::span<const std::byte> packet,
         || control_sent_counter_ == std::numeric_limits<std::uint64_t>::max())
         return Error::invalid_state;
     const bool peer_auth_group_bound =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         peer_authentication_group_bound_;
-#else
-        false;
-#endif
     const auto decoded = decode_packet(packet);
     if (!decoded
         || !acp1_control(
@@ -994,11 +934,7 @@ bool SessionAuthentication::open_control(
             return false;
     }
     const bool peer_auth_group_bound =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         peer_authentication_group_bound_;
-#else
-        false;
-#endif
     const auto inner_bytes =
         envelope.payload.subspan(12, envelope.payload.size() - 44);
     const auto decoded = decode_packet(inner_bytes);
@@ -1036,7 +972,6 @@ bool SessionAuthentication::open_control(
     packet = decoded.packet;
     return true;
 }
-#endif
 
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
 bool SessionAuthentication::hybrid_control_ready(
@@ -1060,9 +995,7 @@ void SessionAuthentication::revoke_hybrid_control() noexcept
     if (!hybrid_version(parameters_.version))
         return;
     ready_ = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     acp1_controls_active_.store(false, std::memory_order_release);
-#endif
     hybrid_revoked_ = true;
     hybrid_peer_confirmed_ = false;
     hybrid_claimed_ = true;

@@ -13,10 +13,8 @@
 #include <memory>
 #include <new>
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "crypto_openssl_p256.hpp"
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 #include "crypto_openssl_peerauth_v2.hpp"
 #endif
 
@@ -547,7 +545,6 @@ public:
         return Error::none;
     }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     Error generate_p256_key(std::unique_ptr<P256Key>& key) noexcept override
     {
         return openssl_peer_auth::generate(key);
@@ -587,9 +584,8 @@ public:
         secure_erase(output);
         return Error::cryptographic_failure;
     }
-#endif
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     Error sha384(std::span<const std::byte> input,
         std::span<std::byte, 48> output) noexcept override
     {

@@ -12,7 +12,7 @@
 #include "compat/socket_io.hpp"
 #include "compat/socket_registry.hpp"
 #include "compat/statistics.hpp"
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 #include "compat/peer_authentication_v2_transport.hpp"
 #endif
 
@@ -130,9 +130,7 @@ const char* const srt_rejectreason_msg[] = {
     "Packet Filter settings error",
     "Group settings collision",
     "Connection timeout",
-#ifdef ENABLE_AEAD_API_PREVIEW
     "Conflicting cryptographic modes",
-#endif
 };
 
 int srt_startup(void)
@@ -719,7 +717,7 @@ int srt_bistats(
     }
 
     std::shared_ptr<robotweax::srt::compat::ConnectionRuntime> runtime;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     std::shared_ptr<robotweax::srt::compat::PeerAuthV2ConnectionRuntime>
         v2_runtime;
 #endif
@@ -745,7 +743,7 @@ int srt_bistats(
             return SRT_ERROR;
         }
         const bool has_runtime = record->runtime != nullptr
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
             || record->peer_auth_v2_runtime != nullptr
 #endif
             ;
@@ -755,12 +753,12 @@ int srt_bistats(
             return SRT_ERROR;
         }
         runtime = record->runtime;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         v2_runtime = record->peer_auth_v2_runtime;
 #endif
     }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     if (v2_runtime != nullptr) {
         v2_runtime->populate_statistics(
             *statistics, clear != 0, instantaneous != 0);
@@ -902,7 +900,7 @@ int srt_getsndbuffer(
     }
 
     std::shared_ptr<robotweax::srt::compat::ConnectionRuntime> runtime;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     std::shared_ptr<robotweax::srt::compat::PeerAuthV2ConnectionRuntime>
         v2_runtime;
 #endif
@@ -913,11 +911,11 @@ int srt_getsndbuffer(
             return SRT_ERROR;
         }
         runtime = record->runtime;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         v2_runtime = record->peer_auth_v2_runtime;
 #endif
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     if (v2_runtime != nullptr) {
         const auto status = v2_runtime->sender_buffer_status();
         if (blocks != nullptr) {
@@ -1039,7 +1037,6 @@ int srt_getrejectreason(SRTSOCKET socket)
     if (!stateful_api_available()) {
         return SRT_REJ_UNKNOWN;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (robotweax::srt::compat::is_group_handle(socket)) {
         const auto group =
             robotweax::srt::compat::GroupRegistry::instance().find(socket);
@@ -1048,7 +1045,6 @@ int srt_getrejectreason(SRTSOCKET socket)
         std::lock_guard lock(group->mutex);
         return group->signer_rejection_reason;
     }
-#endif
     const auto record =
         robotweax::srt::compat::SocketRegistry::instance().find(socket);
     if (record == nullptr) {

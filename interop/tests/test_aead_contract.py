@@ -99,11 +99,16 @@ class AeadContractTests(unittest.TestCase):
         self.assertRegex(
             header,
             re.compile(
-                r"#ifdef ENABLE_AEAD_API_PREVIEW\s+"
-                r"SRTO_CRYPTOMODE = 62,\s+#endif\s+"
+                r"#ifndef ENABLE_AEAD_API_PREVIEW\s+"
+                r"#define ENABLE_AEAD_API_PREVIEW 1\s+#endif"
+            ),
+        )
+        self.assertRegex(
+            header,
+            re.compile(
+                r"SRTO_CRYPTOMODE = 62,\s+"
                 r"#ifdef ENABLE_MAXREXMITBW\s+SRTO_MAXREXMITBW = 63,\s+"
-                r"SRTO_E_SIZE = 64\s+#elif defined\(ENABLE_AEAD_API_PREVIEW\)\s+"
-                r"SRTO_E_SIZE = 63\s+#else\s+SRTO_E_SIZE = 62\s+#endif"
+                r"SRTO_E_SIZE = 64\s+#else\s+SRTO_E_SIZE = 63\s+#endif"
             ),
         )
 
@@ -300,7 +305,7 @@ class AeadContractTests(unittest.TestCase):
         )
         self.assertIn("robotweax-srt-${PROJECT_VERSION}.txt", cmake)
         self.assertNotIn("robotweax_srt_0_2_abi_baseline_tests", cmake)
-        self.assertIn("ROBOTWEAX_SRT_AEAD_API_PREVIEW", cmake)
+        self.assertIn("PUBLIC ENABLE_AEAD_API_PREVIEW", cmake)
         self.assertIn("ROBOTWEAX_SRT_PACKAGE_VERSION", cmake)
         self.assertIn("install(DIRECTORY docs/", cmake)
         self.assertIn('FILES_MATCHING PATTERN "*.md"', cmake)
@@ -318,9 +323,7 @@ class AeadContractTests(unittest.TestCase):
         workflow = CI_PATH.read_text(encoding="utf-8")
         self.assertIn("aead_platform:", workflow)
         self.assertIn("os: [ubuntu-26.04, macos-latest, windows-latest]", workflow)
-        self.assertGreaterEqual(
-            workflow.count("-DENABLE_AEAD_API_PREVIEW=ON"), 5
-        )
+        self.assertIn("-DENABLE_AEAD_API_PREVIEW=ON", workflow)
         self.assertIn('aead-platform=$AEAD_PLATFORM', workflow)
 
     def test_file_stream_evidence_matrix_is_intentionally_narrow(self):
@@ -528,10 +531,7 @@ class AeadContractTests(unittest.TestCase):
         )
         self.assertRegex(
             header,
-            re.compile(
-                r"#ifdef ENABLE_AEAD_API_PREVIEW\s+"
-                r"SRT_REJ_CRYPTO,\s+#endif"
-            ),
+            re.compile(r"SRT_REJ_TIMEOUT,\s+SRT_REJ_CRYPTO,\s+SRT_REJ_E_SIZE"),
         )
 
     def test_upstream_sources_use_immutable_revisions(self):

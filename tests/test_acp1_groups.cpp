@@ -15,7 +15,6 @@
 #include <vector>
 using namespace robotweax::srt;
 using namespace robotweax::srt::compat;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 namespace {
 struct Sockets {
     std::vector<SRTSOCKET> handles;
@@ -60,12 +59,8 @@ void configure(SRTSOCKET s, bool acp = true, bool gcm = true)
     set(s, SRTO_RCVTIMEO, 2000);
     set(s, SRTO_KMREFRESHRATE, 8);
     set(s, SRTO_KMPREANNOUNCE, 1);
-#ifdef ENABLE_AEAD_API_PREVIEW
     if (gcm)
         set(s, SRTO_CRYPTOMODE, 2);
-#else
-    (void)gcm;
-#endif
 }
 std::shared_ptr<ConnectionRuntime> connected_runtime(SRTSOCKET s)
 {
@@ -165,10 +160,6 @@ TEST(acp1_groups_broadcast_backup_rotation_late_join_replacement_and_policy)
 {
     for (const auto type : {SRT_GTYPE_BROADCAST, SRT_GTYPE_BACKUP}) {
         for (const bool gcm : {false, true}) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-            if (gcm)
-                continue;
-#endif
             transfer_case = type == SRT_GTYPE_BROADCAST
                 ? (gcm ? "Broadcast, AES-GCM" : "Broadcast, AES-CTR")
                 : (gcm ? "Backup, AES-GCM" : "Backup, AES-CTR");
@@ -843,4 +834,3 @@ TEST(acp1_queued_controls_keep_counter_order_across_coalesced_reports)
     REQUIRE(peer_error_accepted);
     REQUIRE_EQ(last_ackack, 71U);
 }
-#endif

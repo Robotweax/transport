@@ -255,7 +255,6 @@ int main()
         require(provider.hmac_sha256(key, key, mac) == Error::none);
         require(provider.hmac_sha256(key, {}, mac) == Error::none);
         require(fault::remaining == 0 && fault::handles == 0);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         {
             std::array<std::byte, 32> digest {};
             for (auto call : {fault::Call::algorithm, fault::Call::create_hash,
@@ -374,7 +373,6 @@ int main()
                 == Error::authentication_failure);
             require(fault::remaining == 0 && fault::handles == 0);
         }
-#endif
         std::cout << "CNG injected failure checks passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -120,8 +120,7 @@ def main() -> None:
                       ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip())
     try:
         cache = (args.build / "CMakeCache.txt").read_text()
-        for expected in [f"ROBOTWEAX_SRT_CRYPTO_BACKEND:STRING={args.backend}",
-                         "ENABLE_AEAD_API_PREVIEW:BOOL=ON"]:
+        for expected in [f"ROBOTWEAX_SRT_CRYPTO_BACKEND:STRING={args.backend}"]:
             if expected not in cache.splitlines():
                 raise ValueError("required build configuration missing: " + expected)
         native = binary(args.build, "", "robotweax_srt_tests", args.config)

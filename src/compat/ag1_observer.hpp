@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "compat/ag1_profile.hpp"
 #include "peer_authentication_object_id.hpp"
 #include <memory>
@@ -107,4 +106,3 @@ private:
 };
 } // namespace ag1
 } // namespace robotweax::srt::compat
-#endif

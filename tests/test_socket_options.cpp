@@ -254,7 +254,6 @@ TEST(socket_options_validate_encryption_and_rotation_contract)
     REQUIRE(!options.encryption_enabled());
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(socket_options_enable_gcm_only_through_the_preview_contract)
 {
     SocketOptions options;
@@ -425,8 +424,6 @@ TEST(socket_options_gcm_control_preserves_bundle_and_mandatory_encryption)
         Error::invalid_state);
     REQUIRE_EQ(optional.transmission_type(), TransmissionType::live);
 }
-
-#endif
 
 TEST(socket_options_expose_rendezvous_as_a_validated_boolean)
 {
@@ -945,13 +942,10 @@ TEST(socket_options_advertises_distinct_encryption_keys_only_when_compatible)
     REQUIRE_EQ(
         options.set(SocketOption::session_authentication, 0), Error::none);
     REQUIRE((options.handshake_parameters().flags & secdist) != 0U);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     REQUIRE_EQ(options.set(SocketOption::experimental_acp1, 1), Error::none);
     REQUIRE_EQ(options.handshake_parameters().flags & secdist, 0U);
     REQUIRE_EQ(options.set(SocketOption::experimental_acp1, 0), Error::none);
     REQUIRE((options.handshake_parameters().flags & secdist) != 0U);
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     REQUIRE_EQ(options.set(SocketOption::crypto_mode,
                    static_cast<std::int64_t>(CryptoMode::aes_gcm)),
         Error::none);
@@ -959,44 +953,5 @@ TEST(socket_options_advertises_distinct_encryption_keys_only_when_compatible)
     REQUIRE_EQ(
         options.set(SocketOption::peer_authentication_policy, 1), Error::none);
     REQUIRE_EQ(options.handshake_parameters().flags & secdist, 0U);
-#endif
 }
 
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-TEST(socket_options_peer_authentication_is_unavailable_by_default)
-{
-    REQUIRE_EQ(srt_startup(), 0);
-    const auto socket = srt_create_socket();
-    REQUIRE(socket != SRT_INVALID_SOCK);
-    for (auto option : {SRTO_ROBOTWEAX_PEERAUTH_POLICY,
-             SRTO_ROBOTWEAX_PEERAUTH_KEY, SRTO_ROBOTWEAX_PEERAUTH_SIGNER,
-             SRTO_ROBOTWEAX_PEERAUTH_TRUSTED, SRTO_ROBOTWEAX_PEERAUTH_OFFERED,
-             SRTO_ROBOTWEAX_PEERAUTH_PEER, SRTO_ROBOTWEAX_PEERAUTH_STALE_MS,
-             SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS,
-             SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY}) {
-        int value = 1, size = sizeof(value);
-        REQUIRE_EQ(srt_setsockflag(socket, option, &value, size), SRT_ERROR);
-        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-        REQUIRE_EQ(srt_getsockflag(socket, option, &value, &size), SRT_ERROR);
-        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-    }
-    // The answer does not depend on socket state: a listening socket must
-    // not report SRT_ECONNSOCK for an option this build does not have.
-    sockaddr_in address {};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    REQUIRE_EQ(srt_bind(socket, reinterpret_cast<const sockaddr*>(&address),
-                   sizeof(address)),
-        0);
-    REQUIRE_EQ(srt_listen(socket, 1), 0);
-    for (auto option : {SRTO_ROBOTWEAX_PEERAUTH_POLICY,
-             SRTO_ROBOTWEAX_PEERAUTH_KEY, SRTO_ROBOTWEAX_PEERAUTH_TRUSTED}) {
-        int value = 1;
-        REQUIRE_EQ(
-            srt_setsockflag(socket, option, &value, sizeof(value)), SRT_ERROR);
-        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-    }
-    REQUIRE_EQ(srt_close(socket), 0);
-    REQUIRE_EQ(srt_cleanup(), 0);
-}
-#endif

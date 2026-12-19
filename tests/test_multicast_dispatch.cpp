@@ -449,15 +449,11 @@ constexpr const char group_passphrase[] = "sixteen-char-key";
         REQUIRE_EQ(srt_setsockflag(group, SRTO_ROBOTWEAX_SESSIONAUTH,
                        &session_authentication, sizeof(session_authentication)),
             0);
-#ifdef ENABLE_AEAD_API_PREVIEW
     if (aes_gcm) {
         const std::int32_t gcm = 2;
         REQUIRE_EQ(
             srt_setsockflag(group, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)), 0);
     }
-#else
-    (void)aes_gcm;
-#endif
     REQUIRE_EQ(
         srt_setsockflag(group, SRTO_LATENCY, &latency_ms, sizeof(latency_ms)),
         0);
@@ -835,14 +831,12 @@ void run_dispatch_stream(const StreamScenario& scenario)
         REQUIRE_EQ(srt_setsockflag(listener, SRTO_PASSPHRASE, group_passphrase,
                        static_cast<int>(sizeof(group_passphrase) - 1U)),
             0);
-#ifdef ENABLE_AEAD_API_PREVIEW
         if (scenario.aes_gcm) {
             const std::int32_t gcm = 2;
             REQUIRE_EQ(
                 srt_setsockflag(listener, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)),
                 0);
         }
-#endif
         if (scenario.refresh_rate != 0) {
             REQUIRE_EQ(srt_setsockflag(listener, SRTO_KMPREANNOUNCE,
                            &scenario.preannouncement,
@@ -1569,7 +1563,6 @@ TEST(multicast_dispatch_group_delivers_one_stream_to_several_receivers)
     run_dispatch_stream({});
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(multicast_dispatch_group_authenticates_with_aes_gcm_group_key)
 {
     SKIP_UNLESS(
@@ -1588,7 +1581,6 @@ TEST(multicast_dispatch_group_authenticates_with_aes_gcm_group_key)
         .aes_gcm = true,
     });
 }
-#endif
 
 TEST(multicast_dispatch_group_encrypts_with_one_group_key_across_rotations)
 {
@@ -1784,14 +1776,12 @@ void investigate_hybrid_wire(bool encrypted, bool gcm, bool isolated = false)
         REQUIRE_EQ(srt_setsockflag(listener, SRTO_PASSPHRASE, group_passphrase,
                        sizeof(group_passphrase) - 1),
             0);
-#ifdef ENABLE_AEAD_API_PREVIEW
         if (gcm) {
             std::int32_t mode = 2;
             REQUIRE_EQ(
                 srt_setsockflag(listener, SRTO_CRYPTOMODE, &mode, sizeof(mode)),
                 0);
         }
-#endif
     }
     REQUIRE_EQ(srt_setsockflag(listener, SRTO_ROBOTWEAX_MCAST_GROUP,
                    &group_address, sizeof(group_address)),
@@ -1919,12 +1909,10 @@ TEST(investigation_hybrid_wire_ctr)
 {
     investigate_hybrid_wire(true, false);
 }
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(investigation_hybrid_wire_gcm)
 {
     investigate_hybrid_wire(true, true);
 }
-#endif
 
 TEST(investigation_hybrid_one_receiver_falls_back_while_other_keeps_multicast)
 {
@@ -1992,7 +1980,6 @@ TEST(multicast_dispatch_independent_ctr_preserves_group_rotations)
         .independent = true});
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(multicast_dispatch_independent_gcm_preserves_group_rotations)
 {
     SKIP_UNLESS(
@@ -2007,7 +1994,6 @@ TEST(multicast_dispatch_independent_gcm_preserves_group_rotations)
         .aes_gcm = true,
         .independent = true});
 }
-#endif
 
 TEST(multicast_dispatch_independent_shared_loss_uses_dedicated_repair_source)
 {
@@ -2322,10 +2308,6 @@ TEST(multicast_dispatch_native_conclusions_plain_ctr_gcm_and_async_capture)
     SKIP_UNLESS(
         loopback_multicast_available(), "no loopback multicast on this host");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         run_dispatch_stream({.encrypted = mode != 0,
             .first_batch = 3,
             .second_batch = 2,
@@ -2432,14 +2414,12 @@ struct CoordinatedNative {
             REQUIRE_EQ(srt_setsockflag(listener, SRTO_KMREFRESHRATE, &refresh,
                            sizeof(refresh)),
                 0);
-#ifdef ENABLE_AEAD_API_PREVIEW
             if (gcm) {
                 const std::int32_t mode = 2;
                 REQUIRE_EQ(srt_setsockflag(
                                listener, SRTO_CRYPTOMODE, &mode, sizeof(mode)),
                     0);
             }
-#endif
         }
         if (session_authentication) {
             REQUIRE_EQ(srt_setsockflag(listener, SRTO_ROBOTWEAX_SESSIONAUTH,
@@ -2973,10 +2953,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         StartupHooks hooks;
         CoordinatedNative f(1'000'000, mode != 0, mode == 2, 0, 120, true,
             false, StartupHooks::configure, &hooks);
@@ -3231,10 +3207,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, mode != 0, mode == 2);
         NativeHybridPair pair(f);
         pair.start();
@@ -3384,10 +3356,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, mode != 0, mode == 2);
         NativeHybridPair pair(f);
         const auto identity =
@@ -3558,10 +3526,6 @@ TEST(multicast_dispatch_native_receiver_reconciles_lost_commits_plain_ctr_gcm)
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, mode != 0, mode == 2);
         NativeReceiverOwners owners(f);
         const auto socket = SocketRegistry::instance().find(f.listener);
@@ -3699,10 +3663,6 @@ TEST(multicast_dispatch_native_automatic_fallback_lost_commits_plain_ctr_gcm)
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, mode != 0, mode == 2);
         const hn::DetectionConfiguration policy {.report_age_us = 800'000,
             .maximum_transit_us = 5'000,
@@ -3800,10 +3760,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned profile = 0; profile < 3; ++profile) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (profile == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, profile != 0, profile == 2);
         const hn::ReturnPolicy returning {1'000'000, 32, 4, 10'000, 200'000};
         NativeReceiverOwners owners(f, {}, std::nullopt, returning);
@@ -3883,10 +3839,6 @@ TEST(multicast_dispatch_native_automatic_return_lost_commits_plain_ctr_gcm)
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned profile = 0; profile < 3; ++profile) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (profile == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, profile != 0, profile == 2);
         const hn::DetectionConfiguration detection {.report_age_us = 800'000,
             .maximum_transit_us = 5'000,
@@ -4018,10 +3970,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned profile = 0; profile < 3; ++profile) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (profile == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, profile != 0, profile == 2);
         const hn::DetectionConfiguration detection {.report_age_us = 800'000,
             .maximum_transit_us = 5'000,
@@ -4262,10 +4210,6 @@ TEST(multicast_dispatch_native_authenticated_reporting_plain_ctr_gcm)
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, mode != 0, mode == 2);
         NativeReceiverOwners owners(f, {10'000, 100'000});
         owners.sender->pump();
@@ -4309,10 +4253,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, mode != 0, mode == 2);
         NativeReceiverOwners owners(f);
         for (int i = 0; i < 3; ++i)
@@ -4642,10 +4582,6 @@ TEST(
     SKIP_UNLESS(
         loopback_multicast_available(), "no loopback multicast on this host");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, mode != 0, mode == 2);
         DropOneOriginal probe;
         probe.channel = f.source();
@@ -5141,7 +5077,6 @@ TEST(multicast_dispatch_coordinated_ctr_public_rotations_and_empty_rejoin)
         .coordinated = true});
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(multicast_dispatch_coordinated_gcm_public_rotations_and_empty_rejoin)
 {
     SKIP_UNLESS(
@@ -5157,7 +5092,6 @@ TEST(multicast_dispatch_coordinated_gcm_public_rotations_and_empty_rejoin)
         .independent = true,
         .coordinated = true});
 }
-#endif
 
 TEST(multicast_dispatch_independent_transient_repair_uses_unicast_retry)
 {
@@ -5231,10 +5165,6 @@ TEST(
     SKIP_UNLESS(
         loopback_multicast_available(), "no loopback multicast on this host");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, mode != 0, mode == 2);
         const auto healthy =
             make_receiver(f.peers, f.bound, mode != 0, mode == 2, 120, true);
@@ -5357,10 +5287,6 @@ TEST(multicast_dispatch_delivery_policy_committed_unicast_survives_source_error)
     SKIP_UNLESS(
         loopback_multicast_available(), "no loopback multicast on this host");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, mode != 0, mode == 2);
         auto actor = f.actor();
         std::array<PolicyActor::Member, 1> rows;
@@ -5392,10 +5318,6 @@ TEST(
     SKIP_UNLESS(
         loopback_multicast_available(), "no loopback multicast on this host");
     for (const bool gcm : {false, true}) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (gcm)
-            continue;
-#endif
         CoordinatedNative f(30'000, gcm, gcm, 64, 1000);
         std::vector<SRTSOCKET> receivers {f.receiver};
         for (unsigned i = 1; i < 6; ++i)
@@ -5551,10 +5473,6 @@ TEST(
     SKIP_UNLESS(
         loopback_multicast_available(), "no loopback multicast on this host");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, mode != 0, mode == 2, 64);
         const auto second =
             make_receiver(f.peers, f.bound, mode != 0, mode == 2, 120, true);
@@ -5725,10 +5643,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         CoordinatedNative f(1'000'000, mode != 0, mode == 2, 64);
         const hn::DetectionConfiguration detection {.report_age_us = 800'000,
             .maximum_transit_us = 5'000,
@@ -5903,10 +5817,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         StartupHooks hooks;
         hooks.maximum_recoveries = 1;
         hooks.reporting = {10'000, 600'000};
@@ -6409,10 +6319,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         HybridNetworkFixture net;
         CoordinatedNative f(1'000'000, mode != 0, mode == 2, 0, 200, true,
             false, HybridNetworkFixture::configure, &net,
@@ -6960,10 +6866,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         HybridMultiScenario f(mode);
         f.add();
         f.add();
@@ -7037,10 +6939,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         HybridMultiScenario f(mode);
         f.add();
         f.add();
@@ -7440,10 +7338,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 1; mode <= 2; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         HybridKeyScenario f(mode);
         HybridKeyFaultLink requests(f.net.source, {2'000, 38'000, 0, 2});
         HybridKeyFaultLink responses(f.net.caller, {2'000, 8'000, 0, 2, 0, 1});
@@ -7482,10 +7376,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 1; mode <= 2; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         HybridKeyScenario f(mode);
         HybridKeyFaultLink requests(f.net.source, {1'000});
         HybridKeyFaultLink responses(f.net.caller, {1'000});
@@ -7537,10 +7427,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 1; mode <= 2; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         HybridKeyScenario f(mode);
         // Isolate KM timing from independent auxiliary-loss expiry. Commits
         // remain dropped, but correlated status queries can refresh normally.
@@ -7612,10 +7498,6 @@ TEST(
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     for (unsigned mode = 1; mode <= 2; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         HybridKeyScenario f(mode);
         // Isolate KM timing from independent auxiliary-loss expiry. Commits
         // remain dropped, but correlated status queries can refresh normally.
@@ -7933,13 +7815,11 @@ TEST(hybrid_load_network_bounded_packet_rate_latency_and_recovery_ctr)
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     hybrid_load_matrix(1);
 }
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(hybrid_load_network_bounded_packet_rate_latency_and_recovery_gcm)
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     hybrid_load_matrix(2);
 }
-#endif
 
 namespace {
 unsigned hybrid_soak_seconds()
@@ -8374,13 +8254,11 @@ TEST(hybrid_soak_network_upper_profile_ctr)
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     hybrid_upper_soak(1);
 }
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(hybrid_soak_network_upper_profile_gcm)
 {
     SKIP_UNLESS(loopback_multicast_available(), "no loopback multicast");
     hybrid_upper_soak(2);
 }
-#endif
 #endif
 
 TEST(multicast_dispatch_repair_limit_charges_only_accepted_udp_sends)

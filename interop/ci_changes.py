@@ -286,6 +286,7 @@ ACP1_TOKENS = (
 PEERAUTH_TOKENS = (
     "peer_authentication",
     "peerauth",
+    "p256",
     "ag1",
 )
 HYBRID_TOKENS = (
@@ -294,41 +295,29 @@ HYBRID_TOKENS = (
     "runtime_scheduler",
 )
 # Sources whose names carry none of the tokens above but which contain code
-# behind an experimental or private build option (ACP1, PEERAUTH, hybrid
-# control, AG1). Only the experimental qualification job compiles that code,
+# behind an optional, experimental, or private build option (PQC, hybrid
+# control, AG1). The experimental qualification job exercises these gates,
 # so a change to one of these files selects it, on Linux.
 # interop/tests/test_ci_changes.py checks this list against the tree.
 EXPERIMENTAL_BUILD_MACRO_PATTERN = (
-    r"ROBOTWEAX_SRT_(PRIVATE_AG1|EXPERIMENTAL_(ACP1|PEERAUTH|HYBRID))"
+    r"ROBOTWEAX_SRT_(PRIVATE_AG1|EXPERIMENTAL_HYBRID|PQC\b)"
 )
 EXPERIMENTAL_GATED_SOURCES = frozenset((
     "include/robotweax/srt/crypto.hpp",
     "include/robotweax/srt/crypto_provider.hpp",
-    "include/robotweax/srt/handshake.hpp",
-    "include/robotweax/srt/handshake_datagram.hpp",
-    "include/robotweax/srt/handshake_extensions.hpp",
-    "include/robotweax/srt/socket_options.hpp",
+    "include/srt/srt.h",
     "src/compat/connection.cpp",
-    "src/compat/connection.hpp",
     "src/compat/group_api.cpp",
-    "src/compat/group_config.cpp",
     "src/compat/group_prepared_admission.cpp",
-    "src/compat/group_prepared_admission.hpp",
     "src/compat/group_registry.cpp",
     "src/compat/group_registry.hpp",
     "src/compat/group_runtime_admission.cpp",
     "src/compat/group_runtime_admission.hpp",
     "src/compat/group_send_coordinator.cpp",
     "src/compat/group_send_coordinator.hpp",
-    "src/compat/handshake_flight_assembler.hpp",
-    "src/compat/listener_connection_setup.hpp",
     "src/compat/listener_connection_setup_sources.cpp",
     "src/compat/listener_connection_setup_sources.hpp",
-    "src/compat/listener_handshake_router.cpp",
     "src/compat/message_io.cpp",
-    "src/compat/peer_credentials.hpp",
-    "src/compat/peer_setup_observation.hpp",
-    "src/compat/public_socket_options.hpp",
     "src/compat/readiness.cpp",
     "src/compat/socket_options.cpp",
     "src/compat/socket_registry.cpp",
@@ -337,17 +326,7 @@ EXPERIMENTAL_GATED_SOURCES = frozenset((
     "src/compat/transport_runtime.cpp",
     "src/compat/transport_runtime.hpp",
     "src/crypto.cpp",
-    "src/crypto_bcrypt.cpp",
-    "src/crypto_bcrypt_p256.hpp",
     "src/crypto_openssl.cpp",
-    "src/crypto_openssl_p256.hpp",
-    "src/handshake.cpp",
-    "src/handshake_datagram.cpp",
-    "src/handshake_extensions.cpp",
-    "src/p256_math.hpp",
-    "src/rendezvous.cpp",
-    "src/session.cpp",
-    "src/socket_options.cpp",
 ))
 BROAD_INTEROP_TOKENS = {
     "connection",
@@ -752,7 +731,7 @@ def enable_cpp(change_set: ChangeSet, path: str) -> None:
         change_set.experimental = True
     if any(token in normalized for token in ACP1_TOKENS + PEERAUTH_TOKENS):
         change_set.experimental_interop = True
-    if path in EXPERIMENTAL_GATED_SOURCES:
+    if path in EXPERIMENTAL_GATED_SOURCES or normalized == "src/crypto_bcrypt.cpp":
         change_set.experimental = True
     if any(token in normalized for token in ("platform_timer", "runtime_scheduler")):
         change_set.experimental_windows = True

@@ -3,7 +3,6 @@
 #include "compat/ag1_lock_diagnostics.hpp"
 
 // Private L2 seam foundation. This does not enable AG1 admission or change the wire.
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -239,4 +238,3 @@ private:
 #endif
 };
 } // namespace robotweax::srt::compat
-#endif

@@ -118,28 +118,36 @@ class ApiInventoryTests(unittest.TestCase):
         )
         options = {item["name"]: item for item in inventory["socket_options"]}
 
-        expected = {
-            "SRTO_CRYPTOMODE": "ENABLE_AEAD_API_PREVIEW",
-            "SRTO_MAXREXMITBW": "ENABLE_MAXREXMITBW",
-        }
-        for name, condition in expected.items():
-            self.assertEqual(options[name]["status"], "excluded")
-            self.assertEqual(options[name]["conditional"], condition)
+        self.assertEqual(options["SRTO_CRYPTOMODE"]["status"], "implemented")
+        self.assertEqual(
+            options["SRTO_CRYPTOMODE"]["conditional"],
+            "ENABLE_AEAD_API_PREVIEW",
+        )
+        self.assertEqual(options["SRTO_MAXREXMITBW"]["status"], "excluded")
+        self.assertEqual(
+            options["SRTO_MAXREXMITBW"]["conditional"],
+            "ENABLE_MAXREXMITBW",
+        )
 
         public_header = (REPOSITORY_ROOT / "include/srt/srt.h").read_text(
             encoding="utf-8"
         )
-        for name, condition in expected.items():
-            if name not in public_header:
-                continue
-            self.assertRegex(
-                public_header,
-                re.compile(
-                    rf"#ifdef {re.escape(condition)}[\s\S]*?"
-                    rf"\b{re.escape(name)}\b[\s\S]*?#endif"
-                ),
-                f"{name} must remain inside its explicit preview guard",
-            )
+        self.assertRegex(
+            public_header,
+            re.compile(
+                r"#ifndef ENABLE_AEAD_API_PREVIEW\s+"
+                r"#define ENABLE_AEAD_API_PREVIEW 1\s+#endif"
+            ),
+        )
+        self.assertIn("SRTO_CRYPTOMODE = 62,", public_header)
+        self.assertRegex(
+            public_header,
+            re.compile(
+                r"#ifdef ENABLE_MAXREXMITBW[\s\S]*?"
+                r"\bSRTO_MAXREXMITBW\b[\s\S]*?#endif"
+            ),
+            "SRTO_MAXREXMITBW must remain inside its explicit preview guard",
+        )
 
 
 if __name__ == "__main__":

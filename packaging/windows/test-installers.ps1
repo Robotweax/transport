@@ -6,6 +6,7 @@ $Legacy = [Environment]::GetEnvironmentVariable('ROBOTWEAX_SRT','Machine')
 $Paths = @{}
 $Executables = @{}
 $OlderExecutables = @{}
+$DowngradeExecutables = @{}
 $Version = [regex]::Match((Get-Content "$PSScriptRoot/../../CMakeLists.txt" -Raw), 'project\(robotweax_srt VERSION ([0-9.]+)').Groups[1].Value
 $Compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 if (!(Test-Path $Compiler)) { throw 'Inno Setup 6 is required' }
@@ -76,19 +77,22 @@ function Test-Upgrade([string]$Backend) {
     }
     if ([Environment]::GetEnvironmentVariable(('ROBOTWEAX_SRT_' + $Other.ToUpperInvariant()),'Machine') -ne $Paths[$Other]) { throw 'Other backend variable changed during upgrade' }
     # Exercise this recipe's downgrade guard, not the older installer's guard.
-    $FixtureRoot = Join-Path $Root ('downgrade-' + $Backend + '-' + [guid]::NewGuid())
-    $FixtureSdk = Join-Path $FixtureRoot 'sdk'
-    New-Item -ItemType Directory $FixtureSdk -Force | Out-Null
-    $Inventory = Get-Content "$Destination/checksums.json" -Raw | ConvertFrom-Json
-    foreach ($Entry in $Inventory.PSObject.Properties) {
-        $Target = Join-Path $FixtureSdk $Entry.Name
-        New-Item -ItemType Directory (Split-Path $Target) -Force | Out-Null
-        Copy-Item -LiteralPath (Join-Path $Destination $Entry.Name) -Destination $Target
+    if (!$DowngradeExecutables.ContainsKey($Backend)) {
+        $FixtureRoot = Join-Path $Root ('downgrade-' + $Backend + '-' + [guid]::NewGuid())
+        $FixtureSdk = Join-Path $FixtureRoot 'sdk'
+        New-Item -ItemType Directory $FixtureSdk -Force | Out-Null
+        $Inventory = Get-Content "$Destination/checksums.json" -Raw | ConvertFrom-Json
+        foreach ($Entry in $Inventory.PSObject.Properties) {
+            $Target = Join-Path $FixtureSdk $Entry.Name
+            New-Item -ItemType Directory (Split-Path $Target) -Force | Out-Null
+            Copy-Item -LiteralPath (Join-Path $Destination $Entry.Name) -Destination $Target
+        }
+        Copy-Item "$Destination/checksums.json" $FixtureSdk
+        & $Compiler "/DSdkRoot=$FixtureSdk" '/DProductVersion=0.0.1' "/DCryptoBackend=$Backend" "/O$FixtureRoot" "$PSScriptRoot/sdk.iss"
+        if ($LASTEXITCODE -ne 0) { throw 'Downgrade fixture compilation failed' }
+        $DowngradeExecutables[$Backend] = "$FixtureRoot/robotweax-srt-0.0.1-windows-sdk-$Backend.exe"
     }
-    Copy-Item "$Destination/checksums.json" $FixtureSdk
-    & $Compiler "/DSdkRoot=$FixtureSdk" '/DProductVersion=0.0.1' "/DCryptoBackend=$Backend" "/O$FixtureRoot" "$PSScriptRoot/sdk.iss"
-    if ($LASTEXITCODE -ne 0) { throw 'Downgrade fixture compilation failed' }
-    Run-Installer "$FixtureRoot/robotweax-srt-0.0.1-windows-sdk-$Backend.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' $true 7
+    Run-Installer $DowngradeExecutables[$Backend] '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' $true 7
     Assert-Installed $Backend
     # Same-version repair overwrites a damaged current file.
     'damaged props fixture' | Set-Content "$Destination/srt.props"

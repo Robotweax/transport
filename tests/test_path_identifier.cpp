@@ -308,10 +308,6 @@ TEST(path_identifier_snapshot_capacity_broken_retention_and_removal)
 TEST(srt_compat_group_pathid_real_connections_and_replacement_overlap)
 {
     for (int profile = 0; profile < 6; ++profile) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (profile >= 4)
-            continue;
-#endif
         REQUIRE_EQ(srt_startup(), 0);
         Sockets sockets;
         sockets.listener = srt_create_socket();
@@ -330,14 +326,12 @@ TEST(srt_compat_group_pathid_real_connections_and_replacement_overlap)
                     0);
                 if (profile == 3 || profile == 5)
                     enable(socket, SRTO_ROBOTWEAX_SESSIONAUTH);
-#ifdef ENABLE_AEAD_API_PREVIEW
                 if (profile >= 4) {
                     const int mode = 2;
                     REQUIRE_EQ(srt_setsockflag(socket, SRTO_CRYPTOMODE, &mode,
                                    sizeof(mode)),
                         0);
                 }
-#endif
             }
         }
         auto target = address();

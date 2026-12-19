@@ -39,8 +39,6 @@ bool authenticated_identity(SRTSOCKET socket)
 
 bool verify_m1_compat_kek_state(SRTSOCKET socket)
 {
-#if defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)                               \
-    && defined(ROBOTWEAX_SRT_EXPERIMENTAL_ACP1)
     auto record =
         robotweax::srt::compat::SocketRegistry::instance().find(socket);
     if (record == nullptr)
@@ -62,10 +60,6 @@ bool verify_m1_compat_kek_state(SRTSOCKET socket)
         tx_wraps, rx_unwraps, acp1_active ? 1 : 0);
     std::fflush(stdout);
     return tx_wraps == 1U && rx_unwraps == 1U && !acp1_active;
-#else
-    (void)socket;
-    return false;
-#endif
 }
 
 bool exchange_payload(SRTSOCKET socket, bool caller)

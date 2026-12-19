@@ -146,7 +146,6 @@ jobs:
         run: |
           cmake -S . -B build-diagnostics \
             -DCMAKE_BUILD_TYPE=Release \
-            -DENABLE_AEAD_API_PREVIEW=ON \
             -DROBOTWEAX_SRT_BUILD_TESTS=OFF \
             -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF \
             -DROBOTWEAX_SRT_BUILD_TOOLS=ON
@@ -430,7 +429,7 @@ jobs:
           New-Item -ItemType Directory evidence | Out-Null
           "runner=$env:RUNNER_ARCH; process=$([Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture); sha=$env:GITHUB_SHA" | Set-Content evidence/architecture.txt
           if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'Native ARM64 runner required' }
-          Run cmake @('-S','.', '-B','arm-build','-A','ARM64','-DROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt','-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON','-DENABLE_AEAD_API_PREVIEW=ON')
+          Run cmake @('-S','.', '-B','arm-build','-A','ARM64','-DROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt','-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON')
           Run cmake @('-S','tests/crypto_provider_comparison','-B','failures','-A','ARM64','-DCOMPARE_OPENSSL=OFF','-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON')
           foreach ($config in 'Release','Debug') {
             Run cmake @('--build','arm-build','--config',$config,'--parallel','2','--target','robotweax_srt_tests')
@@ -527,7 +526,7 @@ jobs:
           if ($env:RUNNER_ARCH -ine $env:TARGET_ARCH) { throw 'Native target runner required' }
           $options = @('-S','.', '-B','build-npd','-A',$env:TARGET_ARCH,
             "-DROBOTWEAX_SRT_CRYPTO_BACKEND=$env:CRYPTO_BACKEND",
-            '-DENABLE_AEAD_API_PREVIEW=ON','-DROBOTWEAX_SRT_BUILD_TOOLS=ON',
+            '-DROBOTWEAX_SRT_BUILD_TOOLS=ON',
             '-DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF')
           if ($env:CRYPTO_BACKEND -eq 'bcrypt') { $options += '-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON' }
           Run cmake $options

@@ -1480,7 +1480,6 @@ bool Exchange::group_bound() const noexcept
 
 } // namespace robotweax::srt::peer_authentication
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 namespace robotweax::srt {
 Error PeerAuthenticationExternalSigner::create(
     std::span<const std::byte, 64> public_key, SignCallback sign,
@@ -1782,4 +1781,3 @@ Error SocketOptions::configure_peer_authentication(
     return peer_authentication_credentials_.configure(exchange, flags);
 }
 } // namespace robotweax::srt
-#endif

@@ -18,7 +18,6 @@ void require(bool value)
     }
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 namespace {
 template <std::size_t N> std::array<std::byte, N> hex(std::string_view s)
 {
@@ -234,7 +233,6 @@ void compare_p256_providers(CryptoProvider& native, CryptoProvider& oracle)
         == Error::authentication_failure);
 }
 } // namespace
-#endif
 int main()
 {
     try {
@@ -354,9 +352,7 @@ int main()
                 }));
             }
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         compare_p256_providers(native, oracle);
-#endif
         std::cout << "BCrypt/OpenSSL comparisons passed\n";
         return 0;
     } catch (const std::exception& error) {
