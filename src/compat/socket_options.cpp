@@ -468,6 +468,13 @@ int get_socket_option(
         return write_value(value, value_size, options.tsbpd_mode);
 #ifdef ENABLE_AEAD_API_PREVIEW
     case SRTO_CRYPTOMODE: {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (socket.peer_auth_v2_session != nullptr
+            && socket.peer_auth_v2_session->publication_gate().connected()) {
+            return write_value(value, value_size,
+                static_cast<std::int32_t>(CryptoMode::aes_gcm));
+        }
+#endif
         const CryptoMode mode = socket.runtime != nullptr
             ? socket.runtime->crypto_mode()
             : static_cast<CryptoMode>(
