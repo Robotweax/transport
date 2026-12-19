@@ -269,7 +269,20 @@ if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
                 EVP_KEM_free(kem768);
                 return ok ? 0 : 1;
             }")
+        set(_robotweax_srt_can_run_target TRUE)
         if(CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
+            set(_robotweax_srt_can_run_target FALSE)
+        elseif(WIN32)
+            string(TOUPPER "${CMAKE_HOST_SYSTEM_PROCESSOR}" _robotweax_host_arch)
+            string(TOUPPER
+                "${CMAKE_GENERATOR_PLATFORM};${MSVC_CXX_ARCHITECTURE_ID};${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}"
+                _robotweax_target_arch)
+            if(_robotweax_target_arch MATCHES "ARM64|AARCH64"
+                    AND NOT _robotweax_host_arch MATCHES "ARM64|AARCH64")
+                set(_robotweax_srt_can_run_target FALSE)
+            endif()
+        endif()
+        if(NOT _robotweax_srt_can_run_target)
             # Without an emulator we can only check the target headers and linkage.
             check_cxx_source_compiles("${_robotweax_srt_pqc_probe}"
                 ROBOTWEAX_SRT_OPENSSL_PQC_SUPPORTED)
@@ -1102,6 +1115,8 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         target_link_libraries(robotweax_srt_peer_auth_v2_kat_tests
             PRIVATE RobotweaxSRT::srt Threads::Threads)
         if(MSVC)
+            target_compile_definitions(robotweax_srt_peer_auth_v2_kat_tests
+                PRIVATE _CRT_SECURE_NO_WARNINGS)
             target_compile_options(robotweax_srt_peer_auth_v2_kat_tests PRIVATE /W4 /permissive-)
             if(ROBOTWEAX_SRT_WARNINGS_AS_ERRORS)
                 target_compile_options(robotweax_srt_peer_auth_v2_kat_tests PRIVATE /WX)
@@ -1130,6 +1145,8 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             target_link_libraries(${peerauth_v2_target}
                 PRIVATE RobotweaxSRT::srt Threads::Threads)
             if(MSVC)
+                target_compile_definitions(${peerauth_v2_target}
+                    PRIVATE _CRT_SECURE_NO_WARNINGS)
                 target_compile_options(${peerauth_v2_target} PRIVATE /W4 /permissive-)
                 if(ROBOTWEAX_SRT_WARNINGS_AS_ERRORS)
                     target_compile_options(${peerauth_v2_target} PRIVATE /WX)

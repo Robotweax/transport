@@ -2789,6 +2789,11 @@ jobs:
             --target robotweax_srt_tests \
             robotweax_srt_peer_auth_p256_benchmark \
             robotweax_srt_peer_auth_keygen \
+            robotweax_srt_peer_auth_v2_kat_tests \
+            robotweax_srt_peer_auth_v2_handshake_tests \
+            robotweax_srt_peer_auth_v2_allocation_tests \
+            robotweax_srt_peer_auth_v2_runtime_tests \
+            robotweax_srt_peer_auth_v2_live_tests \
             robotweax_srt_multicast \
             robotweax_srt_multicast_test \
             robotweax_srt_udp_bridge \
