@@ -2806,6 +2806,10 @@ int main(int argc, char** argv)
 
         std::signal(SIGINT, handle_signal);
         std::signal(SIGTERM, handle_signal);
+#ifdef SIGBREAK
+        // Windows delivers Ctrl+Break as SIGBREAK to process-group leaders.
+        std::signal(SIGBREAK, handle_signal);
+#endif
 
         if (srt_startup() == SRT_ERROR) {
             std::cerr << "srt_startup failed\n";
