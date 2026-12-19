@@ -1376,19 +1376,19 @@ TEST(peerauth_v2_setup_context_pool_opens_no_slot_when_new_setup_is_refused)
 
     const PeerEndpointKey endpoint {
         NormalizedPeerAddress::from_ipv4({192, 0, 2, 20}), 5000U};
-    const auto refused = pool.dispatch(endpoint, m1.outgoing[0], t0,
-        SetupContextPoolV2::NewSetup::refused);
+    const auto refused = pool.dispatch(
+        endpoint, m1.outgoing[0], t0, SetupContextPoolV2::NewSetup::refused);
     REQUIRE(refused.dropped_zero_work);
     REQUIRE(refused.outgoing.empty());
     REQUIRE_EQ(pool.active_count(), 0U);
 
-    const auto admitted = pool.dispatch(endpoint, m1.outgoing[0], t0,
-        SetupContextPoolV2::NewSetup::allowed);
+    const auto admitted = pool.dispatch(
+        endpoint, m1.outgoing[0], t0, SetupContextPoolV2::NewSetup::allowed);
     REQUIRE(!admitted.dropped_zero_work);
     REQUIRE_EQ(pool.active_count(), 1U);
 
-    const auto continued = pool.dispatch(endpoint, m1.outgoing[1], t0,
-        SetupContextPoolV2::NewSetup::refused);
+    const auto continued = pool.dispatch(
+        endpoint, m1.outgoing[1], t0, SetupContextPoolV2::NewSetup::refused);
     REQUIRE(!continued.dropped_zero_work);
     REQUIRE_EQ(pool.active_count(), 1U);
 }

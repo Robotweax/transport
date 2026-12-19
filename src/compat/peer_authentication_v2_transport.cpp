@@ -2440,8 +2440,8 @@ void PeerAuthV2ListenerRuntime::handle_datagram(
     }
 
     // 4. Dispatch into bounded DoS-hardened SetupContextPoolV2.
-    const auto res = pool_.dispatch(
-        to_peer_endpoint_key(peer), datagram, now, new_setup);
+    const auto res =
+        pool_.dispatch(to_peer_endpoint_key(peer), datagram, now, new_setup);
     for (const auto& pkt : res.outgoing) {
         (void)channel_->send_datagram(pkt, peer);
     }

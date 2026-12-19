@@ -1318,10 +1318,10 @@ TEST(peerauth_v2_live_listener_opens_a_setup_only_for_a_cookie_it_issued)
     REQUIRE(cookie != 0U);
 
     TrustedPinV2 listener_pin {};
-    REQUIRE_EQ(TrustedPinV2::create(provider, suite,
-                   listener_id.creds->static_public_key_t(),
-                   listener_id.creds->static_encapsulation_key_pq(),
-                   listener_pin),
+    REQUIRE_EQ(
+        TrustedPinV2::create(provider, suite,
+            listener_id.creds->static_public_key_t(),
+            listener_id.creds->static_encapsulation_key_pq(), listener_pin),
         Error::none);
     const auto make_m1 = [&](std::uint32_t with_cookie) {
         HandshakeV2Config config {};
