@@ -375,7 +375,7 @@ jobs:
           set -euo pipefail
           targets=(robotweax_srt)
           if [[ "$EXAMPLES" == "true" ]]; then
-            targets+=(robotweax_srt_message_demo robotweax_srt_file_demo robotweax_srt_group_demo robotweax_srt_udp_bridge robotweax_srt_contribution robotweax_srt_recovery robotweax_srt_device robotweax_srt_multicast)
+            targets+=(robotweax_srt_message_demo robotweax_srt_file_demo robotweax_srt_group_demo robotweax_srt_udp_bridge robotweax_srt_rtp_gateway robotweax_srt_rtp_merge_engine_tests robotweax_srt_contribution robotweax_srt_recovery robotweax_srt_device robotweax_srt_multicast)
           fi
           cmake --build build --config Release --parallel --target "${targets[@]}"
       - name: Test
@@ -594,7 +594,7 @@ jobs:
           set -euo pipefail
           targets=(robotweax_srt)
           if [[ "$EXAMPLES" == "true" ]]; then
-            targets+=(robotweax_srt_message_demo robotweax_srt_file_demo robotweax_srt_group_demo robotweax_srt_udp_bridge robotweax_srt_contribution robotweax_srt_recovery robotweax_srt_device robotweax_srt_multicast)
+            targets+=(robotweax_srt_message_demo robotweax_srt_file_demo robotweax_srt_group_demo robotweax_srt_udp_bridge robotweax_srt_rtp_gateway robotweax_srt_rtp_merge_engine_tests robotweax_srt_contribution robotweax_srt_recovery robotweax_srt_device robotweax_srt_multicast)
           fi
           cmake --build build --config Release --parallel --target "${targets[@]}"
       - name: Test
@@ -1226,7 +1226,7 @@ jobs:
           cmake --build build-aead-static
           --config Release
           --parallel ${{ runner.os == 'macOS' && '3' || '4' }}
-          --target robotweax_srt_message_demo robotweax_srt_file_demo robotweax_srt_group_demo robotweax_srt_udp_bridge robotweax_srt_contribution robotweax_srt_recovery robotweax_srt_device robotweax_srt_multicast
+          --target robotweax_srt_message_demo robotweax_srt_file_demo robotweax_srt_group_demo robotweax_srt_udp_bridge robotweax_srt_rtp_gateway robotweax_srt_rtp_merge_engine_tests robotweax_srt_contribution robotweax_srt_recovery robotweax_srt_device robotweax_srt_multicast
       - name: Test explicit CTR and GCM demo modes
         if: needs.changes.outputs.examples == 'true'
         run: >-
@@ -2812,6 +2812,7 @@ jobs:
             robotweax_srt_multicast \
             robotweax_srt_multicast_test \
             robotweax_srt_udp_bridge \
+            robotweax_srt_rtp_gateway \
             robotweax_srt_ag1_configuration_tests \
             robotweax_srt_ag1_profile_tests \
             robotweax_srt_ag1_privacy_tests \
@@ -3297,7 +3298,7 @@ jobs:
             echo "Installed bcrypt-peerauth static archive check failed or leaked test hooks (rc=$rc)" >&2
             exit 1
           fi
-          cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt_tests robotweax_srt_peer_auth_p256_benchmark robotweax_srt_peer_auth_keygen robotweax_srt_udp_bridge -- -p:UseMultiToolTask=true -p:EnforceProcessCountAcrossBuilds=true -p:CL_MPCount=4
+          cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt_tests robotweax_srt_peer_auth_p256_benchmark robotweax_srt_peer_auth_keygen robotweax_srt_udp_bridge robotweax_srt_rtp_gateway -- -p:UseMultiToolTask=true -p:EnforceProcessCountAcrossBuilds=true -p:CL_MPCount=4
           ./bcrypt-peerauth/Release/robotweax_srt_peer_auth_p256_benchmark.exe --iterations 200
           ctest --test-dir bcrypt-peerauth -C Release --no-tests=error --output-on-failure \
             -R "^robotweax_srt_(peer_auth_|acp1_|parallel_listener_setup_)" \
