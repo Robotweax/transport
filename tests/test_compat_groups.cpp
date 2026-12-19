@@ -5135,10 +5135,10 @@ TEST(compat_backup_group_retires_members_when_every_path_fails_for_good)
         std::lock_guard lock(group_record->send_mutex);
         group_record->replay_history = GroupReplayBuffer(64U, 1U);
     }
-    const auto primary_runtime = attach_group_runtime(
-        group, primary, initial_sequence, 20);
-    const auto backup_runtime = attach_group_runtime(
-        group, backup, initial_sequence, 10);
+    const auto primary_runtime =
+        attach_group_runtime(group, primary, initial_sequence, 20);
+    const auto backup_runtime =
+        attach_group_runtime(group, backup, initial_sequence, 10);
 
     constexpr char first[] = "first";
     constexpr char second[] = "second";
@@ -5171,8 +5171,8 @@ TEST(compat_backup_group_retires_members_when_every_path_fails_for_good)
     }
     REQUIRE(srt_getsockstate(backup) != SRTS_CONNECTED);
     REQUIRE(srt_getsockstate(primary) != SRTS_CONNECTED);
-    REQUIRE_EQ(srt_send(group, unsafe_suffix,
-                   static_cast<int>(sizeof(unsafe_suffix))),
+    REQUIRE_EQ(
+        srt_send(group, unsafe_suffix, static_cast<int>(sizeof(unsafe_suffix))),
         SRT_ERROR);
     REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ENOCONN);
     REQUIRE_EQ(srt_close(group), 0);
@@ -6021,10 +6021,8 @@ TEST(compat_backup_group_unanswered_probe_does_not_hold_back_replay_retirement)
     // retirement, or the history fills with packets the active path already
     // confirmed.
     TestClock clock;
-    clock.channel = std::make_shared<
-        robotweax::srt::compat::DatagramChannel>();
-    clock.channel->set_send_hook_for_testing(
-        accept_test_datagram, nullptr);
+    clock.channel = std::make_shared<robotweax::srt::compat::DatagramChannel>();
+    clock.channel->set_send_hook_for_testing(accept_test_datagram, nullptr);
     const SRTSOCKET group = srt_create_group(SRT_GTYPE_BACKUP);
     const SRTSOCKET original = srt_create_socket();
     const SRTSOCKET preferred = srt_create_socket();
@@ -6036,8 +6034,8 @@ TEST(compat_backup_group_unanswered_probe_does_not_hold_back_replay_retirement)
         std::lock_guard lock(group_record->mutex);
         initial_sequence = group_record->initial_sequence;
     }
-    const auto original_runtime = attach_group_runtime(
-        group, original, initial_sequence, 5, &clock);
+    const auto original_runtime =
+        attach_group_runtime(group, original, initial_sequence, 5, &clock);
     constexpr char payload[] = "payload";
     const auto send = [group, &payload] {
         REQUIRE_EQ(srt_send(group, payload, static_cast<int>(sizeof(payload))),
@@ -6050,8 +6048,8 @@ TEST(compat_backup_group_unanswered_probe_does_not_hold_back_replay_retirement)
     send();
 
     clock.now_microseconds = 10'000;
-    const auto preferred_runtime = attach_group_runtime(
-        group, preferred, initial_sequence, 15, &clock);
+    const auto preferred_runtime =
+        attach_group_runtime(group, preferred, initial_sequence, 15, &clock);
     send();
     REQUIRE_EQ(preferred_runtime->sender_buffer_status().packets, 2U);
     {
