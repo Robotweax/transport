@@ -1069,6 +1069,17 @@ int GroupRegistry::get_io_option(
         set_last_error(SRT_EINVOP);
         return SRT_ERROR;
     }
+    if (option == SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_IPV6_PREFIX_BITS
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID
+        || option == SRTO_ROBOTWEAX_EXPORTER) {
+        set_last_error(SRT_EINVOP);
+        return SRT_ERROR;
+    }
     if (option == SRTO_STATE) {
         bool coordinated = false;
         {
@@ -1507,7 +1518,15 @@ int GroupRegistry::set_io_option(SRTSOCKET group, SRT_SOCKOPT option,
         || option == SRTO_ROBOTWEAX_ACP1_ACTIVE
         || option == SRTO_ROBOTWEAX_PATHID
         || option == SRTO_ROBOTWEAX_PEER_IDENTITY
-        || option == SRTO_ROBOTWEAX_IDENTITY_ADVERTISEMENT) {
+        || option == SRTO_ROBOTWEAX_IDENTITY_ADVERTISEMENT
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_IPV6_PREFIX_BITS
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID
+        || option == SRTO_ROBOTWEAX_EXPORTER) {
         set_last_error(SRT_EINVOP);
         return SRT_ERROR;
     }

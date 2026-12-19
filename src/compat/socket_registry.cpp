@@ -133,9 +133,16 @@ void finish_close(DeferredClose close) noexcept
         }
     }
     bool retire_now = true;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+#if defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)                               \
+    || defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
     RuntimeCallbackScope callback_scope;
+#endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_signer;
+#endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    std::shared_ptr<const peer_authentication_v2::PeerCredentialsV2>
+        displaced_v2_credentials;
 #endif
     if (close.record != nullptr) {
         std::lock_guard lock(close.record->mutex);
@@ -145,6 +152,9 @@ void finish_close(DeferredClose close) noexcept
         close.record->native_options.clear_peer_authentication();
         close.record->has_authenticated_peer = false;
         close.record->authenticated_peer = {};
+#endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        displaced_v2_credentials = close.record->clear_peer_auth_v2();
 #endif
         if (close.record->callback_retire_deferred) {
             const bool break_active = close.record->break_callback
@@ -741,6 +751,10 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_signer;
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    std::shared_ptr<const peer_authentication_v2::PeerCredentialsV2>
+        displaced_v2_credentials;
+#endif
     {
         // Setup workers have been cancelled/joined (or this is their own
         // terminal callback). Established runtimes own their crypto state;
@@ -752,12 +766,21 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
         record->has_incoming_peer_authentication = false;
         record->incoming_peer_authentication = {};
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        displaced_v2_credentials = record->clear_peer_auth_v2();
+#endif
         (void)record->native_options.set_passphrase({});
     }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (displaced_signer != nullptr) {
         RuntimeCallbackScope callback_scope;
         displaced_signer.reset();
+    }
+#endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    if (displaced_v2_credentials != nullptr) {
+        RuntimeCallbackScope callback_scope;
+        displaced_v2_credentials.reset();
     }
 #endif
     if (honor_linger

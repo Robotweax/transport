@@ -106,6 +106,22 @@ _Static_assert(SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY == 0x01000031,
     "transport telemetry option value is ABI");
 _Static_assert(SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP == 0x01000032,
     "maxbw include ip/udp option value is ABI");
+_Static_assert(SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE == 0x01000033,
+    "peerauth v2 suite option value is ABI");
+_Static_assert(SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS == 0x01000034,
+    "peerauth v2 credentials option value is ABI");
+_Static_assert(SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED == 0x01000035,
+    "peerauth v2 trusted option value is ABI");
+_Static_assert(SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION == 0x01000036,
+    "peerauth v2 direction option value is ABI");
+_Static_assert(SRTO_ROBOTWEAX_PEERAUTH_V2_IPV6_PREFIX_BITS == 0x01000037,
+    "peerauth v2 ipv6 prefix bits option value is ABI");
+_Static_assert(SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY == 0x01000038,
+    "peerauth v2 allow self key option value is ABI");
+_Static_assert(SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID == 0x01000039,
+    "peerauth v2 peer key id option value is ABI");
+_Static_assert(
+    SRTO_ROBOTWEAX_EXPORTER == 0x0100003a, "exporter option value is ABI");
 _Static_assert(sizeof(ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1) == 72,
     "transport telemetry ABI size");
 _Static_assert(offsetof(ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1, elapsed_us) == 16,
@@ -365,6 +381,82 @@ int main(void)
             || telemetry.wire_bytes_sent != 0u
             || telemetry.pacer_late_wake_resets != 0u)
             return 22;
+    }
+
+    {
+        ROBOTWEAX_SRT_PEERAUTH_V2_CREDENTIALS_V1 v2_creds = {0};
+        v2_creds.abi_version = ROBOTWEAX_SRT_PEERAUTH_V2_CRED_VERSION;
+        v2_creds.struct_size = (uint32_t)sizeof(v2_creds);
+        v2_creds.suite_id =
+            ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_X25519_MLKEM768_SHA384;
+        ROBOTWEAX_SRT_PEERAUTH_V2_PIN_V1 v2_pin = {0};
+        v2_pin.abi_version = ROBOTWEAX_SRT_PEERAUTH_V2_PIN_VERSION;
+        v2_pin.struct_size = (uint32_t)sizeof(v2_pin);
+        ROBOTWEAX_SRT_EXPORTER_V1 exporter = {0};
+        exporter.abi_version = ROBOTWEAX_SRT_EXPORTER_VERSION;
+        exporter.struct_size = (uint32_t)sizeof(exporter);
+        if (v2_creds.abi_version != 1u || v2_pin.abi_version != 1u
+            || exporter.abi_version != 1u)
+            return 23;
+#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        {
+            int32_t suite = ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF;
+            int opt_len = (int)sizeof(suite);
+            if (srt_getsockflag(
+                    socket, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, &suite, &opt_len)
+                    != SRT_ERROR
+                || srt_getlasterror(NULL) != SRT_EINVOP)
+                return 24;
+            if (srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE,
+                    &suite, (int)sizeof(suite))
+                    != SRT_ERROR
+                || srt_getlasterror(NULL) != SRT_EINVOP)
+                return 25;
+            if (srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS,
+                    &v2_creds, (int)sizeof(v2_creds))
+                    != SRT_ERROR
+                || srt_getlasterror(NULL) != SRT_EINVOP)
+                return 26;
+            if (srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED,
+                    &v2_pin, (int)sizeof(v2_pin))
+                    != SRT_ERROR
+                || srt_getlasterror(NULL) != SRT_EINVOP)
+                return 27;
+            int32_t dir = ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX;
+            if (srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION,
+                    &dir, (int)sizeof(dir))
+                    != SRT_ERROR
+                || srt_getlasterror(NULL) != SRT_EINVOP)
+                return 28;
+            int32_t prefix = 64;
+            if (srt_setsockflag(socket,
+                    SRTO_ROBOTWEAX_PEERAUTH_V2_IPV6_PREFIX_BITS, &prefix,
+                    (int)sizeof(prefix))
+                    != SRT_ERROR
+                || srt_getlasterror(NULL) != SRT_EINVOP)
+                return 29;
+            bool allow_self = false;
+            if (srt_setsockflag(socket,
+                    SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY, &allow_self,
+                    (int)sizeof(allow_self))
+                    != SRT_ERROR
+                || srt_getlasterror(NULL) != SRT_EINVOP)
+                return 30;
+            uint8_t peer_kid[32] = {0};
+            int kid_len = (int)sizeof(peer_kid);
+            if (srt_getsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID,
+                    peer_kid, &kid_len)
+                    != SRT_ERROR
+                || srt_getlasterror(NULL) != SRT_EINVOP)
+                return 31;
+            int exp_len = (int)sizeof(exporter);
+            if (srt_getsockflag(
+                    socket, SRTO_ROBOTWEAX_EXPORTER, &exporter, &exp_len)
+                    != SRT_ERROR
+                || srt_getlasterror(NULL) != SRT_EINVOP)
+                return 32;
+        }
+#endif
     }
 
     {

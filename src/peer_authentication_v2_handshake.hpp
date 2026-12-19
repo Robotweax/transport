@@ -47,6 +47,8 @@ using DecapsulateCombineCallback = int (*)(void* userdata,
     std::size_t ct_t_len, const std::uint8_t* ct_pq, std::size_t ct_pq_len,
     std::uint8_t out_z[48]);
 
+using CredentialsReleaseCallback = void (*)(void* userdata);
+
 class PeerCredentialsV2 {
 public:
     virtual ~PeerCredentialsV2() = default;
@@ -135,7 +137,10 @@ public:
         std::span<const std::byte> static_pk_t,
         std::span<const std::byte> static_ek_pq,
         DecapsulateCombineCallback callback, void* userdata,
-        std::shared_ptr<const PeerCredentialsV2>& output) noexcept;
+        std::shared_ptr<const PeerCredentialsV2>& output,
+        CredentialsReleaseCallback release = nullptr) noexcept;
+
+    ~CallbackPeerCredentialsV2() override;
 
     [[nodiscard]] SuiteId suite_id() const noexcept override
     {
@@ -171,7 +176,8 @@ private:
     CallbackPeerCredentialsV2(CryptoProvider& provider, SuiteId suite,
         std::vector<std::byte> static_pk_t, std::vector<std::byte> static_ek_pq,
         const KeyId& kid, const KeyId& equiv_id, const KeyId& pq_id,
-        DecapsulateCombineCallback callback, void* userdata) noexcept;
+        DecapsulateCombineCallback callback, CredentialsReleaseCallback release,
+        void* userdata) noexcept;
 
     CryptoProvider& provider_;
     SuiteId suite_;
@@ -181,6 +187,7 @@ private:
     KeyId classical_equiv_id_ {};
     KeyId pq_comp_id_ {};
     DecapsulateCombineCallback callback_ = nullptr;
+    CredentialsReleaseCallback release_ = nullptr;
     void* userdata_ = nullptr;
 };
 
@@ -458,6 +465,18 @@ public:
     {
         return negotiated_flow_window_;
     }
+    [[nodiscard]] std::uint32_t local_initial_seq_31() const noexcept
+    {
+        return local_initial_seq_31_;
+    }
+    [[nodiscard]] std::uint32_t peer_initial_seq_31() const noexcept
+    {
+        return peer_initial_seq_31_;
+    }
+    [[nodiscard]] std::chrono::milliseconds smoothed_rtt() const noexcept
+    {
+        return smoothed_rtt_;
+    }
     [[nodiscard]] const KeyId& local_key_id() const noexcept
     {
         return local_key_id_;
@@ -518,6 +537,7 @@ public:
 private:
     friend class PeerAuthenticationV2Handshake;
     friend class SetupContextPoolV2;
+    friend class PeerAuthenticationV2Runtime;
 
     void erase_secrets() noexcept;
     [[nodiscard]] KmProcessingResult process_kmreq(
@@ -534,6 +554,9 @@ private:
     std::uint32_t local_socket_id_ = 0U;
     std::uint32_t peer_socket_id_ = 0U;
     std::uint32_t negotiated_flow_window_ = 0U;
+    std::uint32_t local_initial_seq_31_ = 0U;
+    std::uint32_t peer_initial_seq_31_ = 0U;
+    std::chrono::milliseconds smoothed_rtt_ {50};
     KeyId local_key_id_ {};
     KeyId peer_key_id_ {};
     DirectionRetirementParams retirement_ {};

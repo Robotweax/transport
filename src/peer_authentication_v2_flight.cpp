@@ -454,7 +454,8 @@ CallbackPeerCredentialsV2::CallbackPeerCredentialsV2(CryptoProvider& provider,
     SuiteId suite, std::vector<std::byte> static_pk_t,
     std::vector<std::byte> static_ek_pq, const KeyId& kid,
     const KeyId& equiv_id, const KeyId& pq_id,
-    DecapsulateCombineCallback callback, void* userdata) noexcept
+    DecapsulateCombineCallback callback, CredentialsReleaseCallback release,
+    void* userdata) noexcept
     : provider_(provider)
     , suite_(suite)
     , static_pk_t_(std::move(static_pk_t))
@@ -463,15 +464,24 @@ CallbackPeerCredentialsV2::CallbackPeerCredentialsV2(CryptoProvider& provider,
     , classical_equiv_id_(equiv_id)
     , pq_comp_id_(pq_id)
     , callback_(callback)
+    , release_(release)
     , userdata_(userdata)
 {
+}
+
+CallbackPeerCredentialsV2::~CallbackPeerCredentialsV2()
+{
+    if (release_ != nullptr) {
+        release_(userdata_);
+    }
 }
 
 Error CallbackPeerCredentialsV2::create(CryptoProvider& provider, SuiteId suite,
     std::span<const std::byte> static_pk_t,
     std::span<const std::byte> static_ek_pq,
     DecapsulateCombineCallback callback, void* userdata,
-    std::shared_ptr<const PeerCredentialsV2>& output) noexcept
+    std::shared_ptr<const PeerCredentialsV2>& output,
+    CredentialsReleaseCallback release) noexcept
 {
     output.reset();
     if (callback == nullptr
@@ -490,7 +500,8 @@ Error CallbackPeerCredentialsV2::create(CryptoProvider& provider, SuiteId suite,
             static_ek_pq.begin(), static_ek_pq.end());
         output = std::shared_ptr<const PeerCredentialsV2>(
             new CallbackPeerCredentialsV2(provider, suite, std::move(pk_copy),
-                std::move(ek_copy), kid, equiv_id, pq_id, callback, userdata));
+                std::move(ek_copy), kid, equiv_id, pq_id, callback, release,
+                userdata));
         return Error::none;
     } catch (...) {
         return Error::cryptographic_failure;

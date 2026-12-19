@@ -658,6 +658,11 @@ Error PeerAuthenticationV2Handshake::init_operational_session(
     sess->peer_socket_id_ = peer_socket_id_;
     sess->negotiated_flow_window_ =
         std::min(m1_neg.flow_window_size, m2_neg.flow_window_size);
+    sess->local_initial_seq_31_ =
+        config_.is_caller ? m1_neg.initial_seq_31 : m2_neg.initial_seq_31;
+    sess->peer_initial_seq_31_ =
+        config_.is_caller ? m2_neg.initial_seq_31 : m1_neg.initial_seq_31;
+    sess->smoothed_rtt_ = config_.smoothed_rtt;
     sess->local_key_id_ = config_.local_credentials->key_id();
     sess->peer_key_id_ = peer_key_id_;
     sess->retirement_ = derive_direction_retirement_params(m1_neg.flags,

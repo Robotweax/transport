@@ -415,6 +415,48 @@ typedef enum SRT_SOCKOPT {
      * Accepted on sockets and groups before connection/open and via
      * srt_config_add. */
     SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP = 0x01000032,
+    /** Experimental PEERAUTH v2-KEM cryptographic suite (PRE int32_t, default 0
+     * = off; 0x0002 = X25519+ML-KEM-768+SHA-384; 0x0003 = P-384+ML-KEM-1024+SHA-384).
+     * Mutually exclusive with SRTO_RENDEZVOUS, SRTO_ROBOTWEAX_SESSIONAUTH, and
+     * v1 SRTO_ROBOTWEAX_PEERAUTH_POLICY. Available only when built with
+     * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2; returns SRT_EINVOP otherwise. */
+    SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE = 0x01000033,
+    /** Experimental PEERAUTH v2-KEM local static credentials (PRE write-only
+     * ROBOTWEAX_SRT_PEERAUTH_V2_CREDENTIALS_V1, or 0 bytes to clear). Supports
+     * in-memory seeds or label-scoped hardware/PKCS#11 decapsulation callbacks
+     * with an optional release callback invoked outside internal locks. Returns
+     * SRT_EINVOP without ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2. */
+    SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS = 0x01000034,
+    /** Experimental PEERAUTH v2-KEM trusted peer pins (PRE write-only
+     * ROBOTWEAX_SRT_PEERAUTH_V2_PIN_V1, a canonical sim-binding-set-2 binary
+     * blob, or 0 bytes to clear). Enforces canonical public-key encoding and
+     * X25519 prime-order subgroup validation. Returns SRT_EINVOP without
+     * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2. */
+    SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED = 0x01000035,
+    /** Experimental PEERAUTH v2-KEM data-direction policy bitmask (PRE int32_t,
+     * default ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX = 0x30; non-zero subset
+     * of {0x10 CALLER_TX, 0x20 LISTENER_TX}). Returns SRT_EINVOP without
+     * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2. */
+    SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION = 0x01000036,
+    /** Experimental PEERAUTH v2-KEM listener IPv6 source quota prefix length
+     * (PRE int32_t, 32..128, default 64). Returns SRT_EINVOP without
+     * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2. */
+    SRTO_ROBOTWEAX_PEERAUTH_V2_IPV6_PREFIX_BITS = 0x01000037,
+    /** Experimental PEERAUTH v2-KEM explicit test opt-in allowing key_id_C ==
+     * local_key_id (PRE bool, default false). Dual-role self-reflection loopback
+     * remains blocked by active outbound nonce tracking. Returns SRT_EINVOP
+     * without ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2. */
+    SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY = 0x01000038,
+    /** Verified 32-byte PEERAUTH v2-KEM peer key_id (POST read-only, 32 bytes).
+     * Available only in SRTS_CONNECTED on a verified PEERAUTH v2 session;
+     * returns SRT_EINVOP otherwise. */
+    SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID = 0x01000039,
+    /** Session Key Exporter over a verified PEERAUTH v2-KEM session (POST
+     * read-only in/out ROBOTWEAX_SRT_EXPORTER_V1 via srt_getsockflag). Fails
+     * closed unless SRTS_CONNECTED with verified PEERAUTH v2 and valid
+     * label/context/output bounds. Returns SRT_EINVOP without
+     * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2. */
+    SRTO_ROBOTWEAX_EXPORTER = 0x0100003a,
 #ifdef ENABLE_AEAD_API_PREVIEW
     SRTO_CRYPTOMODE = 62,
 #endif
@@ -634,6 +676,81 @@ typedef struct ROBOTWEAX_SRT_PeerAuthSignerV1_ {
     robotweax_srt_peerauth_signer_release_fn release;
     void* user_data;
 } ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1;
+
+/* Experimental PEERAUTH v2-KEM options and structures (0x01000033..0x0100003a). */
+#define ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF 0
+#define ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_X25519_MLKEM768_SHA384 0x0002
+#define ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_P384_MLKEM1024_SHA384 0x0003
+
+#define ROBOTWEAX_SRT_PEERAUTH_V2_DIR_CALLER_TX 0x10
+#define ROBOTWEAX_SRT_PEERAUTH_V2_DIR_LISTENER_TX 0x20
+#define ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX 0x30
+
+#define ROBOTWEAX_SRT_KEM_PURPOSE_STAT_L 1u
+#define ROBOTWEAX_SRT_KEM_PURPOSE_STAT_C 2u
+#define ROBOTWEAX_SRT_KEM_PURPOSE_SIM_PROOF_2 3u
+
+#define ROBOTWEAX_SRT_PEERAUTH_V2_CRED_VERSION 1u
+#define ROBOTWEAX_SRT_PEERAUTH_V2_CRED_KIND_SEEDS 1u
+#define ROBOTWEAX_SRT_PEERAUTH_V2_CRED_KIND_CALLBACK 2u
+
+typedef int (*robotweax_srt_decapsulate_combine_fn)(void* user_data,
+    uint16_t suite_id, uint8_t purpose, const uint8_t* ct_t, size_t ct_t_len,
+    const uint8_t* ct_pq, size_t ct_pq_len, uint8_t out_z[48]);
+
+typedef void (*robotweax_srt_peerauth_v2_release_fn)(void* user_data);
+
+typedef struct ROBOTWEAX_SRT_PeerAuthV2CredentialsV1_ {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    uint32_t suite_id;
+    uint32_t kind;
+    uint32_t flags;
+    uint32_t reserved0;
+    /* For KIND_SEEDS: classical private key (32 B X25519 or 48 B P-384) and
+     * 64-byte FIPS 203 ML-KEM seed. Unused for KIND_CALLBACK. */
+    const uint8_t* classical_private_key;
+    size_t classical_private_key_len;
+    const uint8_t* mlkem_seed;
+    size_t mlkem_seed_len;
+    /* For KIND_CALLBACK: static public keys and label-scoped decapsulation
+     * callback (plus optional release callback invoked outside locks). */
+    const uint8_t* static_pk_t;
+    size_t static_pk_t_len;
+    const uint8_t* static_ek_pq;
+    size_t static_ek_pq_len;
+    robotweax_srt_decapsulate_combine_fn decapsulate_combine;
+    robotweax_srt_peerauth_v2_release_fn release;
+    void* user_data;
+} ROBOTWEAX_SRT_PEERAUTH_V2_CREDENTIALS_V1;
+
+#define ROBOTWEAX_SRT_PEERAUTH_V2_PIN_VERSION 1u
+
+typedef struct ROBOTWEAX_SRT_PeerAuthV2PinV1_ {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    uint32_t suite_id;
+    uint32_t flags;
+    const uint8_t* static_pk_t;
+    size_t static_pk_t_len;
+    const uint8_t* static_ek_pq;
+    size_t static_ek_pq_len;
+} ROBOTWEAX_SRT_PEERAUTH_V2_PIN_V1;
+
+#define ROBOTWEAX_SRT_EXPORTER_VERSION 1u
+
+typedef struct ROBOTWEAX_SRT_ExporterV1_ {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    uint32_t flags;
+    uint32_t has_context;
+    const char* label;
+    size_t label_len;
+    const uint8_t* context;
+    size_t context_len;
+    size_t out_len;
+    uint8_t out[64];
+} ROBOTWEAX_SRT_EXPORTER_V1;
 
 #define ROBOTWEAX_SRT_IDENTITY_OFF 0
 #define ROBOTWEAX_SRT_IDENTITY_NAME 1
