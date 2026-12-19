@@ -381,8 +381,9 @@ int srt_close(SRTSOCKET socket)
     /*
      * An unknown, closing or closed handle is a no-op that returns 0, as in
      * Haivision SRT 1.5.7 (srt_c_api.cpp checks srt_getsockstate first).
-     * Closed status is retained in bounded tombstone histories. Numeric
-     * handles are not recycled, so stale IDs cannot alias a newer socket.
+     * Closed status is retained in bounded tombstone histories. A numeric
+     * handle is not reissued while it is live or remembered there, and not
+     * at all before the whole handle space has been used once.
      */
     if (robotweax::srt::compat::is_group_handle(socket)) {
         robotweax::srt::compat::GroupRegistry::instance().close(socket);

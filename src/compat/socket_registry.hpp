@@ -324,9 +324,9 @@ private:
     std::atomic_bool clearing_ {false};
     std::atomic<std::uint64_t> clear_epoch_ {0};
     ::robotweax::srt::compat::lks::Mutex<> handle_mutex_;
-    // Allocation position in the handle permutation; never reset, so no
-    // handle is issued twice during the loaded runtime's lifetime.
-    std::uint32_t next_socket_index_ = 0;
+    // Allocation position in the handle permutation; never reset. No handle
+    // is issued twice within one epoch of the 30-bit space.
+    std::uint64_t next_socket_index_ = 0;
     ::robotweax::srt::compat::lks::Mutex<> closed_mutex_;
     std::uint64_t closed_epoch_ = 0;
     ClosedHandleHistory closed_handles_;

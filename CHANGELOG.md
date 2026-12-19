@@ -6,6 +6,14 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Socket and group creation no longer fails for the rest of the process
+  lifetime once a registry has issued all IDs of the positive 30-bit space.
+  Allocation continues with a new, independent keyed permutation and skips IDs
+  that are open or still in the closed-status history. A listener whose
+  callback rejects cookie-valid handshakes, or a long-running high-churn
+  server, could otherwise run out of IDs. IDs are still never reissued before
+  the space has been used once.
+
 - Removed the deprecated `ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` (`Mbed TLS 3.6.x`)
   crypto backend, its `FindMbedTLS.cmake` module, qualification harnesses, and
   CI jobs ahead of the March 2027 Mbed TLS 3.6 LTS upstream end-of-life.

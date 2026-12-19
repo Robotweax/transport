@@ -170,11 +170,13 @@ GroupRegistry& GroupRegistry::instance() noexcept
 
 namespace {
 
-// Group handles carry SRTGROUP_MASK on top of a permuted base. The permutation
-// never repeats a base; the lookup only guards the registry invariant.
+// Group handles carry SRTGROUP_MASK on top of a permuted base. Within the
+// first epoch the permutation never repeats a base and the lookup only guards
+// the registry invariant; later epochs skip a base that is live or whose
+// closed status is still remembered.
 [[nodiscard]] SRTSOCKET next_group_handle(
     const std::unordered_map<SRTSOCKET, std::shared_ptr<GroupRecord>>& groups,
-    std::uint32_t& index) noexcept
+    const ClosedHandleHistory& closed, std::uint64_t& index) noexcept
 {
     for (;;) {
         const SRTSOCKET base = next_registry_handle(HandleSpace::group, index);
@@ -182,9 +184,13 @@ namespace {
             return SRT_INVALID_SOCK;
         }
         const SRTSOCKET candidate = base | SRTGROUP_MASK;
-        if (groups.find(candidate) == groups.end()) {
-            return candidate;
+        if (groups.find(candidate) != groups.end()) {
+            continue;
         }
+        if (registry_handle_may_repeat(index) && closed.contains(candidate)) {
+            continue;
+        }
+        return candidate;
     }
 }
 
@@ -249,7 +255,7 @@ int32_t GroupRegistry::reserve_live_member(SRTSOCKET listener,
     if (group != live_groups_.end())
         return ROBOTWEAX_SRT_PRIVATE_AG1_STALE;
     snapshot.listener_group_socket =
-        next_group_handle(groups_, next_group_index_);
+        next_group_handle(groups_, closed_handles_, next_group_index_);
     if (snapshot.listener_group_socket == SRT_INVALID_SOCK
         || next_generation_ == 0)
         return ROBOTWEAX_SRT_PRIVATE_AG1_RESOURCE;
@@ -501,7 +507,7 @@ SRTSOCKET GroupRegistry::create(SRT_GROUP_TYPE type) noexcept
             return SRT_INVALID_SOCK;
         }
         const SRTSOCKET candidate =
-            next_group_handle(groups_, next_group_index_);
+            next_group_handle(groups_, closed_handles_, next_group_index_);
         if (candidate == SRT_INVALID_SOCK) {
             return SRT_INVALID_SOCK;
         }
@@ -2113,7 +2119,7 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
 #endif
 
         const SRTSOCKET candidate =
-            next_group_handle(groups_, next_group_index_);
+            next_group_handle(groups_, closed_handles_, next_group_index_);
         if (candidate == SRT_INVALID_SOCK) {
             return false;
         }
@@ -2317,7 +2323,7 @@ bool GroupRegistry::prepare_dispatch(SRTSOCKET listener,
         }
 
         const SRTSOCKET candidate =
-            next_group_handle(groups_, next_group_index_);
+            next_group_handle(groups_, closed_handles_, next_group_index_);
         if (candidate == SRT_INVALID_SOCK) {
             return false;
         }

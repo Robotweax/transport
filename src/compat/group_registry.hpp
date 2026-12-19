@@ -777,7 +777,7 @@ private:
     std::unordered_map<SRTSOCKET, std::uint64_t> listener_bond_scopes_;
     ClosedHandleHistory closed_handles_;
     // Allocation position in the group handle permutation; never reset.
-    std::uint32_t next_group_index_ = 0;
+    std::uint64_t next_group_index_ = 0;
     std::uint64_t next_generation_ = 1;
     bool clearing_ = false;
 };

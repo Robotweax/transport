@@ -908,17 +908,34 @@ SRTSOCKET SocketRegistry::create() noexcept
         }
         record->connection_initial_sequence = *initial_sequence;
         record->peer_connection_initial_sequence = *initial_sequence;
-        // The permutation never repeats a handle; the shard lookup only guards
-        // the registry invariant without holding two locks simultaneously.
+        // Within the first epoch the permutation never repeats a handle and
+        // the shard lookup only guards the registry invariant. Later epochs
+        // can return a handle issued before: skip it while it is live or its
+        // closed status is still remembered. No two locks are held at once.
         for (;;) {
             SRTSOCKET candidate = SRT_INVALID_SOCK;
+            bool may_repeat = false;
             {
                 std::lock_guard handle_lock(handle_mutex_);
+#ifdef ROBOTWEAX_SRT_REGISTRY_TEST_HOOKS
+                if (registry_test::advance_socket_index_to
+                    > next_socket_index_) {
+                    next_socket_index_ =
+                        registry_test::advance_socket_index_to;
+                }
+#endif
                 candidate = next_registry_handle(
                     HandleSpace::socket, next_socket_index_);
+                may_repeat = registry_handle_may_repeat(next_socket_index_);
             }
             if (candidate == SRT_INVALID_SOCK) {
                 return SRT_INVALID_SOCK;
+            }
+            if (may_repeat) {
+                std::lock_guard closed_lock(closed_mutex_);
+                if (closed_handles_.contains(candidate)) {
+                    continue;
+                }
             }
             Shard& shard = shard_for(candidate);
             std::lock_guard lock(shard.mutex);

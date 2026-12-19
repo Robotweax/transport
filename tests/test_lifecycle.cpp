@@ -348,18 +348,19 @@ TEST(lifecycle_concurrent_close_and_lookup_preserve_inflight_ownership)
     REQUIRE_EQ(srt_cleanup(), 0);
 }
 
-TEST(lifecycle_handle_permutation_never_recycles_ids)
+TEST(lifecycle_handle_permutation_never_recycles_ids_within_an_epoch)
 {
     using robotweax::srt::compat::HandleSpace;
     using robotweax::srt::compat::next_registry_handle;
+    using robotweax::srt::compat::registry_handle_may_repeat;
     using robotweax::srt::compat::registry_handle_space;
     // A permutation cannot repeat; this checks the construction on a prefix
     // and that both handle spaces are keyed independently.
     constexpr std::uint32_t prefix = 1U << 17;
     std::vector<SRTSOCKET> sockets;
     std::vector<SRTSOCKET> groups;
-    std::uint32_t socket_index = 0;
-    std::uint32_t group_index = 0;
+    std::uint64_t socket_index = 0;
+    std::uint64_t group_index = 0;
     while (sockets.size() < prefix) {
         const SRTSOCKET handle =
             next_registry_handle(HandleSpace::socket, socket_index);
@@ -374,14 +375,73 @@ TEST(lifecycle_handle_permutation_never_recycles_ids)
     REQUIRE(
         std::adjacent_find(sockets.begin(), sockets.end()) == sockets.end());
 
-    // The last position may be the one that maps to zero; after it the space
-    // is exhausted and allocation fails instead of wrapping around.
-    std::uint32_t last = registry_handle_space - 1U;
+    // The first epoch's positions are unchanged by the epoch input.
+    std::uint64_t replay_index = 0;
+    std::vector<SRTSOCKET> replay;
+    while (replay.size() < 64U) {
+        replay.push_back(
+            next_registry_handle(HandleSpace::socket, replay_index));
+    }
+    std::uint64_t again_index = 0;
+    for (const SRTSOCKET expected : replay) {
+        REQUIRE_EQ(
+            next_registry_handle(HandleSpace::socket, again_index), expected);
+    }
+
+    // The last position of an epoch may be the one that maps to zero. After
+    // it, allocation continues in the next epoch instead of failing for the
+    // rest of the process lifetime.
+    std::uint64_t last = registry_handle_space - 1U;
     (void)next_registry_handle(HandleSpace::socket, last);
-    REQUIRE_EQ(last, registry_handle_space);
-    REQUIRE_EQ(
-        next_registry_handle(HandleSpace::socket, last), SRT_INVALID_SOCK);
-    REQUIRE_EQ(last, registry_handle_space);
+    REQUIRE(last >= registry_handle_space);
+    REQUIRE(!registry_handle_may_repeat(registry_handle_space));
+    std::uint64_t next_epoch_index = registry_handle_space;
+    std::vector<SRTSOCKET> next_epoch;
+    while (next_epoch.size() < prefix) {
+        const SRTSOCKET handle =
+            next_registry_handle(HandleSpace::socket, next_epoch_index);
+        REQUIRE(handle > 0 && handle < SRTGROUP_MASK);
+        REQUIRE(registry_handle_may_repeat(next_epoch_index));
+        next_epoch.push_back(handle);
+    }
+    // A later epoch is a different permutation, and is itself repeat-free.
+    REQUIRE(!std::equal(replay.begin(), replay.end(), next_epoch.begin()));
+    std::sort(next_epoch.begin(), next_epoch.end());
+    REQUIRE(std::adjacent_find(next_epoch.begin(), next_epoch.end())
+        == next_epoch.end());
+}
+
+TEST(lifecycle_socket_creation_survives_handle_epoch_rollover)
+{
+    namespace hooks = robotweax::srt::compat::registry_test;
+    using robotweax::srt::compat::registry_handle_space;
+    REQUIRE_EQ(srt_startup(), 0);
+    const SRTSOCKET before = srt_create_socket();
+    REQUIRE(before != SRT_INVALID_SOCK);
+
+    // Jump to the last few positions of the first epoch. Sockets created
+    // across the boundary must stay valid, distinct and usable; before the
+    // epoch input, every creation after the boundary failed until restart.
+    hooks::advance_socket_index_to = registry_handle_space - 8U;
+    std::vector<SRTSOCKET> created;
+    for (int count = 0; count < 64; ++count) {
+        const SRTSOCKET socket = srt_create_socket();
+        hooks::advance_socket_index_to = 0;
+        REQUIRE(socket != SRT_INVALID_SOCK);
+        REQUIRE(socket > 0 && socket < SRTGROUP_MASK);
+        REQUIRE(socket != before);
+        REQUIRE_EQ(srt_getsockstate(socket), SRTS_INIT);
+        created.push_back(socket);
+    }
+    std::vector<SRTSOCKET> sorted = created;
+    std::sort(sorted.begin(), sorted.end());
+    REQUIRE(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end());
+    for (const SRTSOCKET socket : created) {
+        REQUIRE_EQ(srt_close(socket), 0);
+    }
+    REQUIRE_EQ(srt_getsockstate(before), SRTS_INIT);
+    REQUIRE_EQ(srt_close(before), 0);
+    REQUIRE_EQ(srt_cleanup(), 0);
 }
 
 TEST(lifecycle_socket_and_group_identities_are_unpredictable)

@@ -11,7 +11,8 @@
 namespace robotweax::srt::compat {
 
 // Registry-lock protected, allocation-free status history, not ownership.
-// Expired handles remain invalid; allocators never recycle their numeric IDs.
+// Allocators do not reissue a numeric ID that is still remembered here, and
+// reissue none at all before the 30-bit handle space has been used once.
 //
 // The ring keeps the insertion order for eviction; an open-addressing table
 // twice its size answers membership in O(1) expected instead of scanning the
