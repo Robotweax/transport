@@ -2114,6 +2114,18 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
                 PROPERTIES TIMEOUT 60
                 LABELS "example;integration;encryption;experimental;peerauth")
         endif()
+        if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2
+                AND ROBOTWEAX_SRT_BUILD_TOOLS)
+            add_test(NAME robotweax_srt_peer_auth_v2_udp_bridge_tests
+                COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_udp_bridge.py
+                    --demo $<TARGET_FILE:robotweax_srt_udp_bridge>
+                    --keygen $<TARGET_FILE:robotweax_srt_peer_auth_keygen>
+                    --peer-auth-v2-only)
+            set_tests_properties(robotweax_srt_peer_auth_v2_udp_bridge_tests
+                PROPERTIES TIMEOUT 90
+                LABELS "example;integration;encryption;experimental;peerauth-v2")
+        endif()
         foreach(message_demo_scenario IN ITEMS
                 caller-listener
                 rendezvous)
@@ -2361,6 +2373,18 @@ if(ROBOTWEAX_SRT_BUILD_BENCHMARKS)
         target_compile_features(robotweax_srt_peer_auth_p256_benchmark
             PRIVATE cxx_std_20)
     endif()
+    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+        add_executable(robotweax_srt_peer_auth_v2_kem_benchmark
+            benchmarks/peer_auth_v2_kem_benchmark.cpp)
+        target_link_libraries(robotweax_srt_peer_auth_v2_kem_benchmark
+            PRIVATE RobotweaxSRT::srt)
+        target_include_directories(robotweax_srt_peer_auth_v2_kem_benchmark
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_compile_definitions(robotweax_srt_peer_auth_v2_kem_benchmark
+            PRIVATE ROBOTWEAX_SRT_EXPECT_CRYPTO_BACKEND=${ROBOTWEAX_SRT_CRYPTO_BACKEND_ID})
+        target_compile_features(robotweax_srt_peer_auth_v2_kem_benchmark
+            PRIVATE cxx_std_20)
+    endif()
 
     if(ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER)
         add_executable(robotweax_srt_service_filter_multistream
@@ -2497,7 +2521,8 @@ if(ROBOTWEAX_SRT_BUILD_TOOLS)
         robotweax_srt_group_peer PRIVATE RobotweaxSRT::srt)
     target_compile_features(robotweax_srt_group_peer PRIVATE cxx_std_17)
 
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
+    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH
+            OR ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
         function(robotweax_add_keygen target)
             add_executable(${target} tools/peerauth_keygen.cpp)
             target_link_libraries(${target} PRIVATE RobotweaxSRT::srt)
@@ -2518,13 +2543,24 @@ if(ROBOTWEAX_SRT_BUILD_TOOLS)
                 PRIVATE ROBOTWEAX_SRT_TEST_FAIL_KEY_PUBLISH)
             add_dependencies(robotweax_srt_peer_auth_keygen
                 robotweax_srt_keygen_failure_fixture)
+            set(_robotweax_keygen_test_args)
+            if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+                if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
+                    list(APPEND _robotweax_keygen_test_args --enable-v2)
+                else()
+                    list(APPEND _robotweax_keygen_test_args --v2-only)
+                endif()
+                list(APPEND _robotweax_keygen_test_args
+                    --vectors "${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/peerauth_v2_test_vectors.json")
+            endif()
             add_test(NAME robotweax_srt_peer_auth_keygen_tests
                 COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_peerauth_keygen.py
                     --binary $<TARGET_FILE:robotweax_srt_peer_auth_keygen>
-                    --failure-binary $<TARGET_FILE:robotweax_srt_keygen_failure_fixture>)
+                    --failure-binary $<TARGET_FILE:robotweax_srt_keygen_failure_fixture>
+                    ${_robotweax_keygen_test_args})
             set_tests_properties(robotweax_srt_peer_auth_keygen_tests
-                PROPERTIES TIMEOUT 30
+                PROPERTIES TIMEOUT 60
                 LABELS "encryption;experimental;peerauth;tool")
         endif()
     endif()
@@ -3328,6 +3364,19 @@ if(ROBOTWEAX_SRT_BUILD_FUZZERS)
         target_link_libraries(fuzz_group_backup_control PRIVATE RobotweaxSRT::srt)
         target_compile_options(fuzz_group_backup_control PRIVATE -fsanitize=fuzzer,address,undefined)
         target_link_options(fuzz_group_backup_control PRIVATE -fsanitize=fuzzer,address,undefined)
+    endif()
+    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+        add_executable(fuzz_peerauth_v2 fuzz/fuzz_peerauth_v2.cpp)
+        target_include_directories(fuzz_peerauth_v2 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(fuzz_peerauth_v2 PRIVATE RobotweaxSRT::srt)
+        target_compile_options(fuzz_peerauth_v2 PRIVATE -fsanitize=fuzzer,address,undefined)
+        target_link_options(fuzz_peerauth_v2 PRIVATE -fsanitize=fuzzer,address,undefined)
+
+        add_executable(fuzz_flight_assembler fuzz/fuzz_flight_assembler.cpp)
+        target_include_directories(fuzz_flight_assembler PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(fuzz_flight_assembler PRIVATE RobotweaxSRT::srt)
+        target_compile_options(fuzz_flight_assembler PRIVATE -fsanitize=fuzzer,address,undefined)
+        target_link_options(fuzz_flight_assembler PRIVATE -fsanitize=fuzzer,address,undefined)
     endif()
     add_executable(fuzz_group_ack_intervals
         fuzz/fuzz_group_ack_intervals.cpp)

@@ -1602,6 +1602,7 @@ jobs:
           -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_FILTERS=ON
           -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON
           -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON
+          -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON
           -DENABLE_AEAD_API_PREVIEW=ON
       - name: Build
@@ -1623,6 +1624,8 @@ jobs:
           fuzz_group_backup_control
           fuzz_group_ack_intervals
           fuzz_keygen_parse
+          fuzz_peerauth_v2
+          fuzz_flight_assembler
           robotweax_srt_c_api_test
           robotweax_srt_compatible_header_test
       - name: Exercise ordinary consumers of the instrumented library
@@ -1638,13 +1641,16 @@ jobs:
             fuzz-corpus/null_packet_deletion fuzz-corpus/hybrid_control_decode \
             fuzz-corpus/acp1_control_open fuzz-corpus/peer_authentication \
             fuzz-corpus/group_floor_commit fuzz-corpus/group_backup_control \
-            fuzz-corpus/group_ack_intervals fuzz-corpus/keygen_parse
+            fuzz-corpus/group_ack_intervals fuzz-corpus/keygen_parse \
+            fuzz-corpus/peerauth_v2 fuzz-corpus/flight_assembler
           python3 -c "import struct; open('fuzz-corpus/acp1_control_open/keepalive','wb').write(struct.pack('!IIIII',0x80010000,0,7,102,0))"
           python3 fuzz/peer_authentication_corpus.py fuzz-corpus/peer_authentication
           cp -f fuzz/corpus/group_floor_commit/* fuzz-corpus/group_floor_commit/
           cp -f fuzz/corpus/group_backup_control/* fuzz-corpus/group_backup_control/
           cp -f fuzz/corpus/group_ack_intervals/* fuzz-corpus/group_ack_intervals/
           cp -f fuzz/corpus/keygen_parse/* fuzz-corpus/keygen_parse/
+          cp -f fuzz/corpus/peerauth_v2/* fuzz-corpus/peerauth_v2/
+          cp -f fuzz/corpus/flight_assembler/* fuzz-corpus/flight_assembler/
       - name: Exercise packet decoder
         run: ./build/fuzz_packet_decode -runs=10000 fuzz-corpus/packet_decode
       - name: Exercise handshake decoder
@@ -1677,11 +1683,17 @@ jobs:
         run: ./build/fuzz_group_ack_intervals fuzz-corpus/group_ack_intervals -runs=10000 -max_len=4096 -timeout=5
       - name: Exercise P-256 keygen parser and codec
         run: ./build/fuzz_keygen_parse fuzz-corpus/keygen_parse -runs=20000 -max_len=512 -timeout=5
+      - name: Exercise PEERAUTH v2-KEM codecs, handshake, and runtime paths
+        run: ./build/fuzz_peerauth_v2 fuzz-corpus/peerauth_v2 -runs=10000 -max_len=4096 -timeout=5
+      - name: Exercise PEERAUTH v2-KEM flight assembler and setup pool
+        run: ./build/fuzz_flight_assembler fuzz-corpus/flight_assembler -runs=20000 -max_len=4096 -timeout=5
       - name: Run scheduled time-boxed fuzz campaign and minimize corpus
         if: github.event_name == 'schedule'
         run: |
           for pair in \
             "fuzz_peer_authentication:peer_authentication:4500" \
+            "fuzz_peerauth_v2:peerauth_v2:4096" \
+            "fuzz_flight_assembler:flight_assembler:4096" \
             "fuzz_acp1_control_open:acp1_control_open:1500" \
             "fuzz_group_floor_commit:group_floor_commit:1024" \
             "fuzz_group_backup_control:group_backup_control:1024" \
@@ -2722,6 +2734,18 @@ jobs:
             --mutant formal/mutants/m2_unauthenticated_commit_ack_mutant.pv \
             --mutant formal/mutants/m2_premature_ackack_mutant.pv \
             --output "$RUNNER_TEMP/proverif-evidence/peerauth-proverif.json"
+      - name: Verify PEERAUTH v2-KEM models and non-vacuity mutants
+        run: |
+          python3 tools/run_proverif.py \
+            --proverif proverif-tool/bin/proverif \
+            --manifest formal/manifest.json \
+            --model formal/peer_authentication_v2_kem.pv \
+            --model formal/peer_authentication_v2_pfs.pv \
+            --model formal/peer_authentication_v2_group_bound.pv \
+            --mutant formal/mutants/v2_kem_unauthenticated_mode_flags_mutant.pv \
+            --mutant formal/mutants/v2_kem_shared_acp1_key_mutant.pv \
+            --mutant formal/mutants/v2_group_join_missing_key_id_mutant.pv \
+            --output "$RUNNER_TEMP/proverif-evidence/peerauth-v2-proverif.json"
       - name: Preserve formal verification evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2843,18 +2867,23 @@ jobs:
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON \
-            -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
-            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
+            -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
+            -DROBOTWEAX_SRT_BUILD_TOOLS=ON \
+            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=ON
           cmake --build build-peerauth-v2 \
             --parallel ${{ runner.os == 'macOS' && '3' || '4' }} \
             --target robotweax_srt_peer_auth_v2_kat_tests \
             robotweax_srt_peer_auth_v2_handshake_tests \
             robotweax_srt_peer_auth_v2_allocation_tests \
             robotweax_srt_peer_auth_v2_runtime_tests \
-            robotweax_srt_peer_auth_v2_live_tests
+            robotweax_srt_peer_auth_v2_live_tests \
+            robotweax_srt_peer_auth_keygen \
+            robotweax_srt_udp_bridge \
+            robotweax_srt_peer_auth_v2_kem_benchmark
+          ./build-peerauth-v2/robotweax_srt_peer_auth_v2_kem_benchmark --iterations 100
           ctest --test-dir build-peerauth-v2 -C Release \
             --no-tests=error --output-on-failure \
-            -R "^robotweax_srt_peer_auth_v2_(kat|handshake|allocation|runtime|live)_tests$"
+            -R "^robotweax_srt_peer_auth_(v2_(kat|handshake|allocation|runtime|live|udp_bridge)|keygen)_tests$"
       - name: Run targeted Hybrid control gates and soak (Unix)
         if: runner.os != 'Windows'
         shell: bash

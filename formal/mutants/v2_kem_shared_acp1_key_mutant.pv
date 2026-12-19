@@ -1,0 +1,235 @@
+(* SPDX-License-Identifier: MIT *)
+(* Non-vacuity mutant of formal/peer_authentication_v2_kem.pv:                *)
+(* Reuses lbl_acp1_c instead of lbl_acp1_l for k_acp1_l, collapsing           *)
+(* directional ACP1 v2 key separation. ProVerif must refute both 0x7f05       *)
+(* runtime control authenticity queries via reflection while all other        *)
+(* queries remain true.                                                       *)
+
+free io: channel.
+
+type scalar.
+type point.
+type l_stat_sk.
+type l_stat_pk.
+type c_stat_sk.
+type c_stat_pk.
+type eph_kem_sk.
+type eph_kem_ek.
+type kem_ss_t.
+type suite.
+type mflags.
+type keyid.
+type key.
+type nonce.
+type label.
+
+(* Ephemeral classical DH (X25519 / P-384) *)
+const g: point [data].
+fun dh(point, scalar): point.
+equation forall a: scalar, b: scalar; dh(dh(g, a), b) = dh(dh(g, b), a).
+
+(* Role-separated static hybrid KEMs (classical DHKEM + ML-KEM) *)
+fun l_stat_pk_of(l_stat_sk): l_stat_pk.
+fun stat_l_enc(l_stat_pk, kem_ss_t): bitstring.
+reduc forall sk: l_stat_sk, ss: kem_ss_t;
+    stat_l_dec(sk, stat_l_enc(l_stat_pk_of(sk), ss)) = ss.
+
+fun c_stat_pk_of(c_stat_sk): c_stat_pk.
+fun stat_c_enc(c_stat_pk, kem_ss_t): bitstring.
+reduc forall sk: c_stat_sk, ss: kem_ss_t;
+    stat_c_dec(sk, stat_c_enc(c_stat_pk_of(sk), ss)) = ss.
+
+(* Ephemeral PQ ML-KEM *)
+fun eph_kem_ek_of(eph_kem_sk): eph_kem_ek.
+fun eph_kem_enc(eph_kem_ek, kem_ss_t): bitstring.
+reduc forall sk: eph_kem_sk, ss: kem_ss_t;
+    eph_kem_dec(sk, eph_kem_enc(eph_kem_ek_of(sk), ss)) = ss.
+
+const suite_x25519_mlkem768: suite [data].
+const mf_full_duplex: mflags [data].
+const mf_caller_tx: mflags [data].
+const mf_ignored: mflags [data].
+
+const empty_ctx: bitstring [data].
+const lbl_kek_c: label [data].
+const lbl_kek_l: label [data].
+const lbl_acp1_c: label [data].
+const lbl_acp1_l: label [data].
+const lbl_exporter: label [data].
+
+const ctype_kmreq_v2: bitstring [data].
+const ctype_kmrsp_v2: bitstring [data].
+const ctype_keepalive: bitstring [data].
+const ctype_dropreq: bitstring [data].
+const ctr_km0: bitstring [data].
+const ctr_ctrl: bitstring [data].
+
+fun key_id_c(suite, c_stat_pk): keyid.
+fun key_id_l(suite, l_stat_pk): keyid.
+fun hash_t2(suite, mflags, bitstring, bitstring): bitstring.
+fun confirm_l_mac(suite, kem_ss_t, bitstring): bitstring.
+fun confirm_c_mac(suite, kem_ss_t, point, kem_ss_t, kem_ss_t, bitstring, bitstring): bitstring.
+fun k_subkey_of(suite, kem_ss_t, point, kem_ss_t, kem_ss_t, bitstring, bitstring, label): key.
+fun acp1_v2_mac(key, bitstring, bitstring, bitstring): bitstring.
+
+fun aes_wrap(key, key): bitstring.
+reduc forall wk: key, sek: key; aes_unwrap(wk, aes_wrap(wk, sek)) = sek.
+
+fun aead_enc(key, bitstring, bitstring, bitstring): bitstring.
+reduc forall k: key, iv: bitstring, aad: bitstring, m: bitstring;
+    aead_dec(k, iv, aad, aead_enc(k, iv, aad, m)) = m.
+
+free secret_v2_c2l: bitstring [private].
+free secret_v2_l2c: bitstring [private].
+free secret_v2_exporter_payload: bitstring [private].
+
+event ListenerSentM2(suite, mflags, keyid, keyid, bitstring).
+event CallerVerifiedM2(suite, mflags, keyid, keyid, bitstring).
+event CallerSentM3(suite, mflags, keyid, keyid, bitstring).
+event ListenerVerifiedM3(suite, mflags, keyid, keyid, bitstring).
+event CallerSentV2Ctrl(suite, mflags, keyid, keyid, bitstring, bitstring).
+event ListenerAcceptedV2Ctrl(suite, mflags, keyid, keyid, bitstring, bitstring).
+event ListenerSentV2Ctrl(suite, mflags, keyid, keyid, bitstring, bitstring).
+event CallerAcceptedV2Ctrl(suite, mflags, keyid, keyid, bitstring, bitstring).
+
+(* 1. Confidentiality of Caller->Listener and Listener->Caller AES-256-GCM media *)
+query attacker(secret_v2_c2l).
+query attacker(secret_v2_l2c).
+
+(* 2. Confidentiality of SRTO_ROBOTWEAX_EXPORTER derived secret *)
+query attacker(secret_v2_exporter_payload).
+
+(* 3. Injective agreement on suite, mode_flags, identities and transcript *)
+query s: suite, mf: mflags, cid: keyid, lid: keyid, t2: bitstring;
+    inj-event(CallerVerifiedM2(s, mf, cid, lid, t2))
+        ==> inj-event(ListenerSentM2(s, mf, cid, lid, t2)).
+
+query s: suite, mf: mflags, cid: keyid, lid: keyid, t2: bitstring;
+    inj-event(ListenerVerifiedM3(s, mf, cid, lid, t2))
+        ==> inj-event(CallerSentM3(s, mf, cid, lid, t2)).
+
+(* 4. Bidirectional 0x7f05 ACP1 v2 runtime control authenticity *)
+query s: suite, mf: mflags, cid: keyid, lid: keyid, t2: bitstring, ctrl: bitstring;
+    event(ListenerAcceptedV2Ctrl(s, mf, cid, lid, t2, ctrl))
+        ==> event(CallerSentV2Ctrl(s, mf, cid, lid, t2, ctrl)).
+
+query s: suite, mf: mflags, cid: keyid, lid: keyid, t2: bitstring, ctrl: bitstring;
+    event(CallerAcceptedV2Ctrl(s, mf, cid, lid, t2, ctrl))
+        ==> event(ListenerSentV2Ctrl(s, mf, cid, lid, t2, ctrl)).
+
+let V2Caller(s: suite, mf: mflags, sk_c: c_stat_sk, pk_l: l_stat_pk, psk: bitstring) =
+    let pk_c = c_stat_pk_of(sk_c) in
+    let cid = key_id_c(s, pk_c) in
+    let lid = key_id_l(s, pk_l) in
+
+    new nc: nonce;
+    new x: scalar;
+    new esk: eph_kem_sk;
+    new ss_stat_l: kem_ss_t;
+    let ex = dh(g, x) in
+    let eek = eph_kem_ek_of(esk) in
+    let ctl = stat_l_enc(pk_l, ss_stat_l) in
+    let m1_core = (cid, lid, nc, ex, eek, ctl) in
+    out(io, (mf, m1_core));
+
+    in(io, ((=lid, nl: nonce, ey: point, ctpq: bitstring, ctc: bitstring), m2_confirm: bitstring));
+    let m2_core = (lid, nl, ey, ctpq, ctc) in
+    let t2 = hash_t2(s, mf, m1_core, m2_core) in
+    if m2_confirm = confirm_l_mac(s, ss_stat_l, t2) then
+    event CallerVerifiedM2(s, mf, cid, lid, t2);
+
+    let ss_pq_eph = eph_kem_dec(esk, ctpq) in
+    let ss_stat_c = stat_c_dec(sk_c, ctc) in
+    let z_dh = dh(ey, x) in
+    let m3_confirm = confirm_c_mac(s, ss_stat_l, z_dh, ss_pq_eph, ss_stat_c, psk, t2) in
+    let k_kek_c = k_subkey_of(s, ss_stat_l, z_dh, ss_pq_eph, ss_stat_c, psk, t2, lbl_kek_c) in
+    let k_acp1_c = k_subkey_of(s, ss_stat_l, z_dh, ss_pq_eph, ss_stat_c, psk, t2, lbl_acp1_c) in
+    let k_acp1_l = k_subkey_of(s, ss_stat_l, z_dh, ss_pq_eph, ss_stat_c, psk, t2, lbl_acp1_c) in
+    let k_exporter = k_subkey_of(s, ss_stat_l, z_dh, ss_pq_eph, ss_stat_c, psk, t2, lbl_exporter) in
+
+    event CallerSentM3(s, mf, cid, lid, t2);
+    out(io, m3_confirm);
+
+    new sek_c: key;
+    let km_c = aes_wrap(k_kek_c, sek_c) in
+    out(io, (km_c, acp1_v2_mac(k_acp1_c, ctr_km0, ctype_kmreq_v2, km_c)));
+    (
+        in(io, (km_l: bitstring, km_l_mac: bitstring, kmrsp_c_mac: bitstring));
+        if km_l_mac = acp1_v2_mac(k_acp1_l, ctr_km0, ctype_kmreq_v2, km_l)
+           && kmrsp_c_mac = acp1_v2_mac(k_acp1_l, ctr_km0, ctype_kmrsp_v2, km_c) then
+        new iv1: bitstring;
+        out(io, (iv1, aead_enc(sek_c, iv1, (s, mf, cid, lid), secret_v2_c2l)));
+        new iv2: bitstring;
+        out(io, (iv2, aead_enc(k_exporter, iv2, (s, mf, cid, lid), secret_v2_exporter_payload)))
+    ) | (
+        event CallerSentV2Ctrl(s, mf, cid, lid, t2, ctype_dropreq);
+        out(io, (ctype_dropreq, acp1_v2_mac(k_acp1_c, ctr_ctrl, ctype_dropreq, empty_ctx)))
+    ) | (
+        in(io, (l_ctrl: bitstring, l_ctrl_mac: bitstring));
+        if l_ctrl_mac = acp1_v2_mac(k_acp1_l, ctr_ctrl, l_ctrl, empty_ctx) then
+        event CallerAcceptedV2Ctrl(s, mf, cid, lid, t2, l_ctrl)
+    ).
+
+let V2Listener(s: suite, sk_l: l_stat_sk, pk_c: c_stat_pk, psk: bitstring) =
+    let pk_l = l_stat_pk_of(sk_l) in
+    let lid = key_id_l(s, pk_l) in
+    let cid = key_id_c(s, pk_c) in
+
+    new nl: nonce;
+    new y: scalar;
+    new ss_pq_eph: kem_ss_t;
+    new ss_stat_c: kem_ss_t;
+
+    in(io, (mf: mflags, (=cid, =lid, nc: nonce, ex: point, eek: eph_kem_ek, ctl: bitstring)));
+    if mf = mf_full_duplex || mf = mf_caller_tx then
+    let m1_core = (cid, lid, nc, ex, eek, ctl) in
+    let ss_stat_l = stat_l_dec(sk_l, ctl) in
+    let ey = dh(g, y) in
+    let ctpq = eph_kem_enc(eek, ss_pq_eph) in
+    let ctc = stat_c_enc(pk_c, ss_stat_c) in
+    let m2_core = (lid, nl, ey, ctpq, ctc) in
+    let t2 = hash_t2(s, mf, m1_core, m2_core) in
+    let m2_confirm = confirm_l_mac(s, ss_stat_l, t2) in
+    event ListenerSentM2(s, mf, cid, lid, t2);
+    out(io, (m2_core, m2_confirm));
+
+    let z_dh = dh(ex, y) in
+    in(io, m3_confirm: bitstring);
+    if m3_confirm = confirm_c_mac(s, ss_stat_l, z_dh, ss_pq_eph, ss_stat_c, psk, t2) then
+    event ListenerVerifiedM3(s, mf, cid, lid, t2);
+
+    let k_kek_l = k_subkey_of(s, ss_stat_l, z_dh, ss_pq_eph, ss_stat_c, psk, t2, lbl_kek_l) in
+    let k_acp1_c = k_subkey_of(s, ss_stat_l, z_dh, ss_pq_eph, ss_stat_c, psk, t2, lbl_acp1_c) in
+    let k_acp1_l = k_subkey_of(s, ss_stat_l, z_dh, ss_pq_eph, ss_stat_c, psk, t2, lbl_acp1_c) in
+
+    in(io, (km_c: bitstring, km_c_mac: bitstring));
+    if km_c_mac = acp1_v2_mac(k_acp1_c, ctr_km0, ctype_kmreq_v2, km_c) then
+    new sek_l: key;
+    let km_l = aes_wrap(k_kek_l, sek_l) in
+    out(io, (km_l,
+             acp1_v2_mac(k_acp1_l, ctr_km0, ctype_kmreq_v2, km_l),
+             acp1_v2_mac(k_acp1_l, ctr_km0, ctype_kmrsp_v2, km_c)));
+    (
+        new iv: bitstring;
+        out(io, (iv, aead_enc(sek_l, iv, (s, mf, cid, lid), secret_v2_l2c)))
+    ) | (
+        in(io, (c_ctrl: bitstring, c_ctrl_mac: bitstring));
+        if c_ctrl_mac = acp1_v2_mac(k_acp1_c, ctr_ctrl, c_ctrl, empty_ctx) then
+        event ListenerAcceptedV2Ctrl(s, mf, cid, lid, t2, c_ctrl)
+    ) | (
+        event ListenerSentV2Ctrl(s, mf, cid, lid, t2, ctype_keepalive);
+        out(io, (ctype_keepalive, acp1_v2_mac(k_acp1_l, ctr_ctrl, ctype_keepalive, empty_ctx)))
+    ).
+
+process
+    new sk_c: c_stat_sk;
+    new sk_l: l_stat_sk;
+    new shared_psk: bitstring;
+    let pk_c = c_stat_pk_of(sk_c) in
+    let pk_l = l_stat_pk_of(sk_l) in
+    out(io, (pk_c, pk_l));
+    (
+        (!V2Caller(suite_x25519_mlkem768, mf_full_duplex, sk_c, pk_l, shared_psk))
+      | (!V2Caller(suite_x25519_mlkem768, mf_caller_tx, sk_c, pk_l, shared_psk))
+      | (!V2Listener(suite_x25519_mlkem768, sk_l, pk_c, shared_psk))
+    )

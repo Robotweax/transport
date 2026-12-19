@@ -1,0 +1,223 @@
+(* SPDX-License-Identifier: MIT *)
+(* Hybrid Post-Quantum Perfect Forward Secrecy (PFS) proof for PEERAUTH v2.   *)
+(* Phase 0 establishes bidirectional AES-256-GCM sessions under two regimes:  *)
+(*  - Regime A (CRQC / classical-DH break): both ephemeral classical DH       *)
+(*    scalars are exposed to the adversary and phase 1 leaks ALL long-term    *)
+(*    static keys and the optional PSK; only ephemeral ML-KEM holds.          *)
+(*  - Regime B (PQ-KEM break): ephemeral ML-KEM secrets are exposed to the    *)
+(*    adversary and phase 1 leaks ALL long-term static keys and the optional  *)
+(*    PSK; only ephemeral classical DH holds.                                 *)
+(* ProVerif proves phase-0 media in both directions stays confidential        *)
+(* (not attacker_p1(...)) under BOTH regimes.                                 *)
+
+set preciseActions = true.
+free io: channel.
+
+type scalar.
+type point.
+type l_stat_sk.
+type l_stat_pk.
+type c_stat_sk.
+type c_stat_pk.
+type eph_kem_sk.
+type eph_kem_ek.
+type kem_ss_t.
+type suite.
+type mflags.
+type keyid.
+type key.
+type nonce.
+type label.
+
+const g: point [data].
+fun dh(point, scalar): point.
+equation forall a: scalar, b: scalar; dh(dh(g, a), b) = dh(dh(g, b), a).
+
+fun l_stat_pk_of(l_stat_sk): l_stat_pk.
+fun stat_l_enc(l_stat_pk, kem_ss_t): bitstring.
+reduc forall sk: l_stat_sk, ss: kem_ss_t;
+    stat_l_dec(sk, stat_l_enc(l_stat_pk_of(sk), ss)) = ss.
+
+fun c_stat_pk_of(c_stat_sk): c_stat_pk.
+fun stat_c_enc(c_stat_pk, kem_ss_t): bitstring.
+reduc forall sk: c_stat_sk, ss: kem_ss_t;
+    stat_c_dec(sk, stat_c_enc(c_stat_pk_of(sk), ss)) = ss.
+
+fun eph_kem_ek_of(eph_kem_sk): eph_kem_ek.
+fun eph_kem_enc(eph_kem_ek, kem_ss_t): bitstring.
+reduc forall sk: eph_kem_sk, ss: kem_ss_t;
+    eph_kem_dec(sk, eph_kem_enc(eph_kem_ek_of(sk), ss)) = ss.
+
+const suite_x25519_mlkem768: suite [data].
+const mf_full_duplex: mflags [data].
+const lbl_kek_c: label [data].
+const lbl_kek_l: label [data].
+const lbl_acp1_c: label [data].
+const lbl_acp1_l: label [data].
+const ctype_kmreq_v2: bitstring [data].
+const ctype_kmrsp_v2: bitstring [data].
+const ctr_km0: bitstring [data].
+
+fun key_id_c(suite, c_stat_pk): keyid.
+fun key_id_l(suite, l_stat_pk): keyid.
+fun hash_t2(suite, mflags, bitstring, bitstring): bitstring.
+fun k_confirm_l_of(suite, kem_ss_t, bitstring): key.
+fun k_confirm_c_of(suite, kem_ss_t, point, kem_ss_t, kem_ss_t, bitstring, bitstring): key.
+fun k_subkey_of(suite, kem_ss_t, point, kem_ss_t, kem_ss_t, bitstring, bitstring, label): key.
+fun hmac384(key, bitstring): bitstring.
+fun acp1_v2_mac(key, bitstring, bitstring, bitstring): bitstring.
+
+fun aes_wrap(key, key): bitstring.
+reduc forall wk: key, sek: key; aes_unwrap(wk, aes_wrap(wk, sek)) = sek.
+
+fun aead_enc(key, bitstring, bitstring, bitstring): bitstring.
+reduc forall k: key, iv: bitstring, aad: bitstring, m: bitstring;
+    aead_dec(k, iv, aad, aead_enc(k, iv, aad, m)) = m.
+
+free pfs_pq_only_c2l: bitstring [private].
+free pfs_pq_only_l2c: bitstring [private].
+free pfs_classical_only_c2l: bitstring [private].
+free pfs_classical_only_l2c: bitstring [private].
+
+query attacker(pfs_pq_only_c2l).
+query attacker(pfs_pq_only_l2c).
+query attacker(pfs_classical_only_c2l).
+query attacker(pfs_classical_only_l2c).
+
+(* Regime A: classical ephemeral DH scalar exposed; ephemeral ML-KEM holds *)
+let CallerPfsPQ(sk_c: c_stat_sk, pk_l: l_stat_pk, psk: bitstring) =
+    let cid = key_id_c(suite_x25519_mlkem768, c_stat_pk_of(sk_c)) in
+    let lid = key_id_l(suite_x25519_mlkem768, pk_l) in
+    new nc: nonce;
+    new x: scalar;
+    new esk: eph_kem_sk;
+    new ss_stat_l: kem_ss_t;
+    let ex = dh(g, x) in
+    let eek = eph_kem_ek_of(esk) in
+    let ctl = stat_l_enc(pk_l, ss_stat_l) in
+    let m1 = (cid, lid, nc, ex, eek, ctl) in
+    out(io, (m1, x));
+
+    in(io, ((=lid, nl: nonce, ey: point, ctpq: bitstring, ctc: bitstring), m2c: bitstring));
+    let t2 = hash_t2(suite_x25519_mlkem768, mf_full_duplex, m1, (lid, nl, ey, ctpq, ctc)) in
+    if m2c = hmac384(k_confirm_l_of(suite_x25519_mlkem768, ss_stat_l, t2), t2) then
+    let sspq = eph_kem_dec(esk, ctpq) in
+    let ssc = stat_c_dec(sk_c, ctc) in
+    let z = dh(ey, x) in
+    out(io, hmac384(k_confirm_c_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2), t2));
+
+    new sek: key;
+    let km_c = aes_wrap(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_kek_c), sek) in
+    out(io, (km_c, acp1_v2_mac(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_acp1_c), ctr_km0, ctype_kmreq_v2, km_c)));
+    in(io, (km_l: bitstring, km_l_mac: bitstring, kmrsp_c_mac: bitstring));
+    if km_l_mac = acp1_v2_mac(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_acp1_l), ctr_km0, ctype_kmreq_v2, km_l)
+       && kmrsp_c_mac = acp1_v2_mac(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_acp1_l), ctr_km0, ctype_kmrsp_v2, km_c) then
+    new iv: bitstring;
+    out(io, (iv, aead_enc(sek, iv, (cid, lid), pfs_pq_only_c2l))).
+
+let ListenerPfsPQ(sk_l: l_stat_sk, pk_c: c_stat_pk, psk: bitstring) =
+    let lid = key_id_l(suite_x25519_mlkem768, l_stat_pk_of(sk_l)) in
+    let cid = key_id_c(suite_x25519_mlkem768, pk_c) in
+    new nl: nonce;
+    new y: scalar;
+    new sspq: kem_ss_t;
+    new ssc: kem_ss_t;
+    in(io, (=cid, =lid, nc: nonce, ex: point, eek: eph_kem_ek, ctl: bitstring));
+    let ss_stat_l = stat_l_dec(sk_l, ctl) in
+    let ey = dh(g, y) in
+    let ctpq = eph_kem_enc(eek, sspq) in
+    let ctc = stat_c_enc(pk_c, ssc) in
+    let t2 = hash_t2(suite_x25519_mlkem768, mf_full_duplex,
+                     (cid, lid, nc, ex, eek, ctl), (lid, nl, ey, ctpq, ctc)) in
+    out(io, (((lid, nl, ey, ctpq, ctc), hmac384(k_confirm_l_of(suite_x25519_mlkem768, ss_stat_l, t2), t2)), y));
+
+    let z = dh(ex, y) in
+    in(io, m3c: bitstring);
+    if m3c = hmac384(k_confirm_c_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2), t2) then
+    in(io, (km_c: bitstring, km_c_mac: bitstring));
+    if km_c_mac = acp1_v2_mac(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_acp1_c), ctr_km0, ctype_kmreq_v2, km_c) then
+    new sek: key;
+    let km_l = aes_wrap(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_kek_l), sek) in
+    out(io, (km_l,
+             acp1_v2_mac(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_acp1_l), ctr_km0, ctype_kmreq_v2, km_l),
+             acp1_v2_mac(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_acp1_l), ctr_km0, ctype_kmrsp_v2, km_c)));
+    new iv: bitstring;
+    out(io, (iv, aead_enc(sek, iv, (cid, lid), pfs_pq_only_l2c))).
+
+(* Regime B: ephemeral ML-KEM secret exposed; classical ephemeral DH holds *)
+let CallerPfsClassical(sk_c: c_stat_sk, pk_l: l_stat_pk, psk: bitstring) =
+    let cid = key_id_c(suite_x25519_mlkem768, c_stat_pk_of(sk_c)) in
+    let lid = key_id_l(suite_x25519_mlkem768, pk_l) in
+    new nc: nonce;
+    new x: scalar;
+    new esk: eph_kem_sk;
+    new ss_stat_l: kem_ss_t;
+    let ex = dh(g, x) in
+    let eek = eph_kem_ek_of(esk) in
+    let ctl = stat_l_enc(pk_l, ss_stat_l) in
+    let m1 = (cid, lid, nc, ex, eek, ctl) in
+    out(io, (m1, esk));
+
+    in(io, ((=lid, nl: nonce, ey: point, ctpq: bitstring, ctc: bitstring), m2c: bitstring));
+    let t2 = hash_t2(suite_x25519_mlkem768, mf_full_duplex, m1, (lid, nl, ey, ctpq, ctc)) in
+    if m2c = hmac384(k_confirm_l_of(suite_x25519_mlkem768, ss_stat_l, t2), t2) then
+    let sspq = eph_kem_dec(esk, ctpq) in
+    let ssc = stat_c_dec(sk_c, ctc) in
+    let z = dh(ey, x) in
+    out(io, hmac384(k_confirm_c_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2), t2));
+
+    new sek: key;
+    let km_c = aes_wrap(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_kek_c), sek) in
+    out(io, (km_c, acp1_v2_mac(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_acp1_c), ctr_km0, ctype_kmreq_v2, km_c)));
+    in(io, (km_l: bitstring, km_l_mac: bitstring, kmrsp_c_mac: bitstring));
+    if km_l_mac = acp1_v2_mac(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_acp1_l), ctr_km0, ctype_kmreq_v2, km_l)
+       && kmrsp_c_mac = acp1_v2_mac(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_acp1_l), ctr_km0, ctype_kmrsp_v2, km_c) then
+    new iv: bitstring;
+    out(io, (iv, aead_enc(sek, iv, (cid, lid), pfs_classical_only_c2l))).
+
+let ListenerPfsClassical(sk_l: l_stat_sk, pk_c: c_stat_pk, psk: bitstring) =
+    let lid = key_id_l(suite_x25519_mlkem768, l_stat_pk_of(sk_l)) in
+    let cid = key_id_c(suite_x25519_mlkem768, pk_c) in
+    new nl: nonce;
+    new y: scalar;
+    new sspq: kem_ss_t;
+    new ssc: kem_ss_t;
+    in(io, (=cid, =lid, nc: nonce, ex: point, eek: eph_kem_ek, ctl: bitstring));
+    let ss_stat_l = stat_l_dec(sk_l, ctl) in
+    let ey = dh(g, y) in
+    let ctpq = eph_kem_enc(eek, sspq) in
+    let ctc = stat_c_enc(pk_c, ssc) in
+    let t2 = hash_t2(suite_x25519_mlkem768, mf_full_duplex,
+                     (cid, lid, nc, ex, eek, ctl), (lid, nl, ey, ctpq, ctc)) in
+    out(io, (((lid, nl, ey, ctpq, ctc), hmac384(k_confirm_l_of(suite_x25519_mlkem768, ss_stat_l, t2), t2)), sspq));
+
+    let z = dh(ex, y) in
+    in(io, m3c: bitstring);
+    if m3c = hmac384(k_confirm_c_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2), t2) then
+    in(io, (km_c: bitstring, km_c_mac: bitstring));
+    if km_c_mac = acp1_v2_mac(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_acp1_c), ctr_km0, ctype_kmreq_v2, km_c) then
+    new sek: key;
+    let km_l = aes_wrap(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_kek_l), sek) in
+    out(io, (km_l,
+             acp1_v2_mac(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_acp1_l), ctr_km0, ctype_kmreq_v2, km_l),
+             acp1_v2_mac(k_subkey_of(suite_x25519_mlkem768, ss_stat_l, z, sspq, ssc, psk, t2, lbl_acp1_l), ctr_km0, ctype_kmrsp_v2, km_c)));
+    new iv: bitstring;
+    out(io, (iv, aead_enc(sek, iv, (cid, lid), pfs_classical_only_l2c))).
+
+process
+    new sk_c_a: c_stat_sk;
+    new sk_l_a: l_stat_sk;
+    new psk_a: bitstring;
+    new sk_c_b: c_stat_sk;
+    new sk_l_b: l_stat_sk;
+    new psk_b: bitstring;
+    out(io, (c_stat_pk_of(sk_c_a), l_stat_pk_of(sk_l_a),
+             c_stat_pk_of(sk_c_b), l_stat_pk_of(sk_l_b)));
+    (
+        (!CallerPfsPQ(sk_c_a, l_stat_pk_of(sk_l_a), psk_a))
+      | (!ListenerPfsPQ(sk_l_a, c_stat_pk_of(sk_c_a), psk_a))
+      | (!CallerPfsClassical(sk_c_b, l_stat_pk_of(sk_l_b), psk_b))
+      | (!ListenerPfsClassical(sk_l_b, c_stat_pk_of(sk_c_b), psk_b))
+      (* Phase 1: total compromise of all long-term static keys and PSKs *)
+      | (phase 1; out(io, (sk_c_a, sk_l_a, psk_a, sk_c_b, sk_l_b, psk_b)))
+    )

@@ -280,8 +280,25 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--failure-binary", type=Path)
+    parser.add_argument("--enable-v2", action="store_true")
+    parser.add_argument("--v2-only", action="store_true")
+    parser.add_argument(
+        "--vectors", type=Path,
+        default=Path(__file__).resolve().parents[1] / "tests/vectors/peerauth_v2_test_vectors.json",
+    )
     args = parser.parse_args()
     binary = args.binary.resolve()
+
+    if args.v2_only:
+        run_v2_tests(
+            binary,
+            args.failure_binary.resolve() if args.failure_binary else None,
+            args.vectors.resolve(),
+        )
+        print(
+            "PASS peer_auth_keygen v2: X25519+ML-KEM-768, P-384+ML-KEM-1024, Draft-11 KATs, permissions, rollback & negative rejections"
+        )
+        return
 
     # 1. --help succeeds and lists subcommands.
     help_res = run_cli(binary, ["--help"])
@@ -1048,9 +1065,258 @@ def main() -> None:
         check(not dup_b.exists(), "duplicate option wrote dup_b")
         assert_no_temp_files(root)
 
+    if args.enable_v2:
+        run_v2_tests(
+            binary,
+            args.failure_binary.resolve() if args.failure_binary else None,
+            args.vectors.resolve(),
+        )
+    else:
+        # Without PEERAUTH v2 compiled in, v2 suites fail closed with empty stdout.
+        res_v2_off = run_cli(
+            binary, ["generate", "--suite", "x25519-mlkem768"], expect_ok=False
+        )
+        check(res_v2_off.stdout == "", f"v2-off must not emit stdout: {res_v2_off.stdout!r}")
+
     print(
         "PASS peer_auth_keygen: generate, derive, key-id, RFC 5903 KATs, permissions, negative rejections"
+        + (" + v2 KEM suites" if args.enable_v2 else "")
     )
+
+
+def run_v2_tests(
+    binary: Path, failure_binary: Path | None, vectors_path: Path
+) -> None:
+    """Exercise PEERAUTH v2-KEM suites (0x0002 / 0x0003) and Draft-11 KATs."""
+    suites = (
+        ("x25519-mlkem768", "0x0002", 96, 32, 1184),
+        ("p384-mlkem1024", "0x0003", 112, 97, 1568),
+    )
+    check(vectors_path.is_file(), f"missing Draft-11 vectors: {vectors_path}")
+    vectors = json.loads(vectors_path.read_text(encoding="utf-8"))
+    entries = vectors.get("positive_kat_suites")
+    check(isinstance(entries, list), "missing positive_kat_suites in Draft-11 vectors")
+    suite_map = {int(suite_hex, 16): name for name, suite_hex, *_ in suites}
+    missing = suite_map.keys() - {entry["suite_id"] for entry in entries}
+    check(not missing, f"missing Draft-11 KAT suite IDs: {sorted(missing)}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for suite_name, suite_hex, priv_len, pk_t_len, ek_pq_len in suites:
+            pub_len = pk_t_len + ek_pq_len
+            # 1. Generate to stdout (JSON and text)
+            gen_j = json.loads(
+                run_cli(
+                    binary, ["generate", "--suite", suite_name, "--json"]
+                ).stdout
+            )
+            check(gen_j["suite"] == suite_name, f"suite mismatch: {gen_j}")
+            check(gen_j["suite_id"] == suite_hex, f"suite_id mismatch: {gen_j}")
+            check(len(gen_j["private_key"]) == priv_len * 2, "v2 priv hex len")
+            check(len(gen_j["public_key"]) == pub_len * 2, "v2 pub hex len")
+            check(
+                len(gen_j["classical_public_key"]) == pk_t_len * 2,
+                "v2 pk_t hex len",
+            )
+            check(
+                len(gen_j["pq_public_key"]) == ek_pq_len * 2,
+                "v2 ek_pq hex len",
+            )
+            check(
+                gen_j["public_key"]
+                == gen_j["classical_public_key"] + gen_j["pq_public_key"],
+                "v2 public_key concatenation",
+            )
+            check(len(gen_j["key_id"]) == 64, "v2 key_id hex len")
+
+            # Verify Draft-11 §2 SHA-384 key_id independently in Python.
+            pk_t_bytes = bytes.fromhex(gen_j["classical_public_key"])
+            ek_pq_bytes = bytes.fromhex(gen_j["pq_public_key"])
+            preimage = (
+                b"RWSRT-PEERAUTH-V2-KEYID\x00"
+                + int(suite_hex, 16).to_bytes(2, "big")
+                + len(pk_t_bytes).to_bytes(2, "big")
+                + pk_t_bytes
+                + len(ek_pq_bytes).to_bytes(2, "big")
+                + ek_pq_bytes
+            )
+            expected_id = hashlib.sha384(preimage).digest()[:32].hex()
+            check(
+                gen_j["key_id"] == expected_id,
+                f"v2 key_id mismatch: {gen_j['key_id']} != {expected_id}",
+            )
+
+            # 2. Generate to raw files with 0600 / owner-only DACL and derive/key-id roundtrip.
+            key_file = root / f"{suite_name}.key"
+            pub_file = root / f"{suite_name}.pub"
+            out_file = json.loads(
+                run_cli(
+                    binary,
+                    [
+                        "generate",
+                        "--suite",
+                        suite_hex,
+                        "--key-out",
+                        str(key_file),
+                        "--pub-out",
+                        str(pub_file),
+                        "--json",
+                    ],
+                ).stdout
+            )
+            check(
+                "private_key" not in out_file,
+                "private_key leaked to stdout with --key-out",
+            )
+            check(len(key_file.read_bytes()) == priv_len, "raw v2 priv size")
+            check(len(pub_file.read_bytes()) == pub_len, "raw v2 pub size")
+            if os.name == "posix":
+                mode = stat.S_IMODE(key_file.stat().st_mode)
+                check(mode == 0o600, f"expected 0600 for {key_file}, got {oct(mode)}")
+            else:
+                assert_windows_owner_only_dacl(key_file)
+
+            derived = json.loads(
+                run_cli(
+                    binary,
+                    [
+                        "derive",
+                        "--suite",
+                        suite_name,
+                        "--key-file",
+                        str(key_file),
+                        "--json",
+                    ],
+                ).stdout
+            )
+            check(derived["public_key"] == out_file["public_key"], "derive pub mismatch")
+            check(derived["key_id"] == out_file["key_id"], "derive key_id mismatch")
+
+            kid_res = json.loads(
+                run_cli(
+                    binary,
+                    [
+                        "key-id",
+                        "--suite",
+                        suite_name,
+                        "--pub-file",
+                        str(pub_file),
+                        "--json",
+                    ],
+                ).stdout
+            )
+            check(kid_res["key_id"] == out_file["key_id"], "key-id mismatch")
+
+            # 3. Derive via --key-env and hex --pub-out + key-id --pub-hex.
+            hex_pub = root / f"{suite_name}.pub.hex"
+            env = os.environ.copy()
+            env["ROBOTWEAX_TEST_V2_KEY"] = key_file.read_bytes().hex()
+            derived_env = json.loads(
+                run_cli(
+                    binary,
+                    [
+                        "derive",
+                        "--suite",
+                        suite_name,
+                        "--key-env",
+                        "ROBOTWEAX_TEST_V2_KEY",
+                        "--pub-out",
+                        str(hex_pub),
+                        "--format",
+                        "hex",
+                        "--json",
+                    ],
+                    env=env,
+                ).stdout
+            )
+            check(derived_env["key_id"] == out_file["key_id"], "env derive mismatch")
+            kid_hex = json.loads(
+                run_cli(
+                    binary,
+                    [
+                        "key-id",
+                        "--suite",
+                        suite_name,
+                        "--pub-hex",
+                        hex_pub.read_text(encoding="utf-8").strip(),
+                        "--json",
+                    ],
+                ).stdout
+            )
+            check(kid_hex["key_id"] == out_file["key_id"], "pub-hex key-id mismatch")
+
+            # 4. Atomic rollback on injected private publish failure.
+            if failure_binary is not None:
+                rb_key = root / f"{suite_name}_rb.key"
+                rb_pub = root / f"{suite_name}_rb.pub"
+                run_cli(
+                    failure_binary,
+                    [
+                        "generate",
+                        "--suite",
+                        suite_name,
+                        "--key-out",
+                        str(rb_key),
+                        "--pub-out",
+                        str(rb_pub),
+                    ],
+                    expect_ok=False,
+                )
+                check(not rb_key.exists(), "rollback leaked private key")
+                check(not rb_pub.exists(), "rollback leaked public key")
+
+        # 5. Check both roles against the sealed Draft-11 vectors for each suite.
+        for entry in entries:
+            sname = suite_map.get(entry["suite_id"])
+            if sname is None:
+                continue
+            for role in ("C", "L"):
+                priv_hex = (
+                    entry[f"static_sk_t_{role}_hex"]
+                    + entry[f"static_seed_pq_{role}_hex"]
+                )
+                expected_pub = (
+                    entry[f"static_pk_t_{role}_hex"]
+                    + entry[f"static_ek_pq_{role}_hex"]
+                )
+                expected_kid = entry[f"key_id_{role}_hex"]
+                env = os.environ.copy()
+                env["ROBOTWEAX_KAT_V2_KEY"] = priv_hex
+                kat_out = json.loads(
+                    run_cli(
+                        binary,
+                        [
+                            "derive",
+                            "--suite",
+                            sname,
+                            "--key-env",
+                            "ROBOTWEAX_KAT_V2_KEY",
+                            "--json",
+                        ],
+                        env=env,
+                    ).stdout
+                )
+                check(
+                    kat_out["public_key"] == expected_pub,
+                    f"Draft-11 KAT pub mismatch for {sname} {role}",
+                )
+                check(
+                    kat_out["key_id"] == expected_kid,
+                    f"Draft-11 KAT key_id mismatch for {sname} {role}",
+                )
+
+        # 6. Negative rejections: invalid suite, duplicate --suite, truncated key, low-order X25519.
+        for bad_args in (
+            ["generate", "--suite", "unknown"],
+            ["generate", "--suite", ""],
+            ["generate", "--suite", "x25519-mlkem768", "--suite", "p256"],
+            ["key-id", "--suite", "x25519-mlkem768", "--pub-hex", "00" * 1216],
+            ["key-id", "--suite", "p384-mlkem1024", "--pub-hex", "00" * 1665],
+        ):
+            res_bad = run_cli(binary, bad_args, expect_ok=False)
+            check(res_bad.stdout == "", f"bad v2 args emitted stdout: {bad_args}")
+
+        assert_no_temp_files(root)
 
 
 if __name__ == "__main__":

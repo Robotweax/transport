@@ -14,6 +14,8 @@
 
 *.pcap binary
 *.pcapng binary
+fuzz/corpus/peerauth_v2/** binary
+fuzz/corpus/flight_assembler/** binary
 
 # Review records and logs of past qualification rounds. They stay in the
 # repository but are left out of source archives.

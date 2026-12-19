@@ -54,13 +54,23 @@ namespace {
 
 using robotweax::srt::CryptoProvider;
 using robotweax::srt::Error;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 using robotweax::srt::P256Key;
+#endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+using robotweax::srt::MlKemKey;
+using robotweax::srt::MlKemParameterSet;
+using robotweax::srt::P384Key;
+using robotweax::srt::X25519Key;
+#endif
 using robotweax::srt::keygen_codec::decode_exact_hex;
 using robotweax::srt::keygen_codec::decode_raw_or_hex_bytes;
 using robotweax::srt::keygen_codec::encode_hex_into;
 using robotweax::srt::keygen_codec::erase_bytes;
 using robotweax::srt::keygen_codec::scalar_in_range;
 using robotweax::srt::keygen_codec::to_hex;
+
+enum class KeySuite { p256, x25519_mlkem768, p384_mlkem1024 };
 
 struct ScopedBytesErase {
     explicit ScopedBytesErase(std::span<std::byte> target) noexcept
@@ -1056,6 +1066,7 @@ enum class FileFormat { raw, hex };
         secret, allow_overwrite, provider);
 }
 
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 void print_output(bool json_output,
     std::optional<std::span<const std::byte, 32>> private_key,
     std::span<const std::byte, 64> public_key,
@@ -1103,31 +1114,310 @@ void print_output(bool json_output,
     }
     write_all_stdout(output);
 }
+#endif
+
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+struct V2SuiteSpec {
+    const char* name;
+    const char* hex_id;
+    std::uint16_t suite_id;
+    std::size_t classical_priv_size;
+    std::size_t classical_pub_size;
+    std::size_t pq_seed_size;
+    std::size_t pq_pub_size;
+    MlKemParameterSet mlkem_params;
+
+    [[nodiscard]] constexpr std::size_t total_priv_size() const noexcept
+    {
+        return classical_priv_size + pq_seed_size;
+    }
+    [[nodiscard]] constexpr std::size_t total_pub_size() const noexcept
+    {
+        return classical_pub_size + pq_pub_size;
+    }
+};
+
+[[nodiscard]] constexpr V2SuiteSpec v2_suite_spec(KeySuite suite) noexcept
+{
+    if (suite == KeySuite::p384_mlkem1024) {
+        return V2SuiteSpec {
+            "p384-mlkem1024",
+            "0x0003",
+            0x0003U,
+            48U,
+            97U,
+            64U,
+            1568U,
+            MlKemParameterSet::ml_kem_1024,
+        };
+    }
+    return V2SuiteSpec {
+        "x25519-mlkem768",
+        "0x0002",
+        0x0002U,
+        32U,
+        32U,
+        64U,
+        1184U,
+        MlKemParameterSet::ml_kem_768,
+    };
+}
+
+void compute_v2_key_id(CryptoProvider& provider, const V2SuiteSpec& spec,
+    std::span<const std::byte> pk_t, std::span<const std::byte> ek_pq,
+    std::span<std::byte, 32> key_id_out)
+{
+    if (pk_t.size() != spec.classical_pub_size
+        || ek_pq.size() != spec.pq_pub_size) {
+        throw std::runtime_error("unexpected PEERAUTH v2 public key length");
+    }
+    if (spec.suite_id == 0x0002U) {
+        std::array<std::byte, 32> x25519_pk {};
+        std::copy(pk_t.begin(), pk_t.end(), x25519_pk.begin());
+        const Error err = provider.validate_x25519_static_public_key(x25519_pk);
+        if (err == Error::unsupported) {
+            throw std::runtime_error(
+                "X25519 peer authentication is unsupported on the active "
+                "crypto backend");
+        }
+        if (err != Error::none) {
+            throw std::runtime_error(
+                "public key is not a valid canonical X25519 static key");
+        }
+    } else {
+        const Error err = provider.validate_p384_public_key(pk_t);
+        if (err == Error::unsupported) {
+            throw std::runtime_error(
+                "P-384 peer authentication is unsupported on the active "
+                "crypto backend");
+        }
+        if (err != Error::none) {
+            throw std::runtime_error(
+                "public key is not a valid uncompressed P-384 point");
+        }
+    }
+    const Error pq_err =
+        provider.validate_mlkem_encapsulation_key(spec.mlkem_params, ek_pq);
+    if (pq_err == Error::unsupported) {
+        throw std::runtime_error(
+            "ML-KEM peer authentication is unsupported on the active crypto "
+            "backend");
+    }
+    if (pq_err != Error::none) {
+        throw std::runtime_error(
+            "public key is not a valid ML-KEM encapsulation key");
+    }
+
+    static constexpr char label[] = "RWSRT-PEERAUTH-V2-KEYID";
+    std::vector<std::byte> preimage;
+    preimage.reserve(sizeof(label) + 6U + pk_t.size() + ek_pq.size());
+    for (std::size_t i = 0; i < sizeof(label); ++i) {
+        preimage.push_back(static_cast<std::byte>(label[i]));
+    }
+    const auto push_u16_be = [&](std::uint16_t v) {
+        preimage.push_back(static_cast<std::byte>((v >> 8U) & 0xffU));
+        preimage.push_back(static_cast<std::byte>(v & 0xffU));
+    };
+    push_u16_be(spec.suite_id);
+    push_u16_be(static_cast<std::uint16_t>(pk_t.size()));
+    preimage.insert(preimage.end(), pk_t.begin(), pk_t.end());
+    push_u16_be(static_cast<std::uint16_t>(ek_pq.size()));
+    preimage.insert(preimage.end(), ek_pq.begin(), ek_pq.end());
+
+    std::array<std::byte, 48> digest {};
+    ScopedBytesErase erase_digest {digest};
+    if (provider.sha384(preimage, digest) != Error::none) {
+        throw std::runtime_error("failed to compute SHA-384 key identifier");
+    }
+    std::copy_n(digest.begin(), key_id_out.size(), key_id_out.begin());
+}
+
+void derive_v2_public_from_private(CryptoProvider& provider,
+    const V2SuiteSpec& spec, std::span<const std::byte> priv_bytes,
+    std::vector<std::byte>& pub_out, std::span<std::byte, 32> key_id_out)
+{
+    if (priv_bytes.size() != spec.total_priv_size()) {
+        throw std::runtime_error("unexpected PEERAUTH v2 private key length");
+    }
+    pub_out.assign(spec.total_pub_size(), std::byte {0});
+    if (spec.suite_id == 0x0002U) {
+        std::array<std::byte, 32> x_priv {};
+        ScopedBytesErase erase_x {x_priv};
+        std::copy_n(priv_bytes.begin(), 32U, x_priv.begin());
+        std::unique_ptr<X25519Key> key;
+        const Error err = provider.import_x25519_key(x_priv, key);
+        if (err == Error::unsupported) {
+            throw std::runtime_error(
+                "X25519 peer authentication is unsupported on the active "
+                "crypto backend");
+        }
+        if (err != Error::none || key == nullptr) {
+            throw std::runtime_error("invalid X25519 private key");
+        }
+        std::array<std::byte, 32> pk {};
+        if (key->public_key(pk) != Error::none) {
+            throw std::runtime_error("failed to export X25519 public key");
+        }
+        std::copy(pk.begin(), pk.end(), pub_out.begin());
+    } else {
+        std::array<std::byte, 48> p_priv {};
+        ScopedBytesErase erase_p {p_priv};
+        std::copy_n(priv_bytes.begin(), 48U, p_priv.begin());
+        std::unique_ptr<P384Key> key;
+        const Error err = provider.import_p384_key(p_priv, key);
+        if (err == Error::unsupported) {
+            throw std::runtime_error(
+                "P-384 peer authentication is unsupported on the active "
+                "crypto backend");
+        }
+        if (err != Error::none || key == nullptr) {
+            throw std::runtime_error("invalid P-384 private key");
+        }
+        std::array<std::byte, 97> pk {};
+        if (key->public_key(pk) != Error::none) {
+            throw std::runtime_error("failed to export P-384 public key");
+        }
+        std::copy(pk.begin(), pk.end(), pub_out.begin());
+    }
+
+    std::array<std::byte, 64> mlkem_seed {};
+    ScopedBytesErase erase_seed {mlkem_seed};
+    std::copy_n(priv_bytes.begin()
+            + static_cast<std::ptrdiff_t>(spec.classical_priv_size),
+        64U, mlkem_seed.begin());
+    std::unique_ptr<MlKemKey> mlkem_key;
+    const Error mlkem_err =
+        provider.import_mlkem_seed(spec.mlkem_params, mlkem_seed, mlkem_key);
+    if (mlkem_err == Error::unsupported) {
+        throw std::runtime_error(
+            "ML-KEM peer authentication is unsupported on the active crypto "
+            "backend");
+    }
+    if (mlkem_err != Error::none || mlkem_key == nullptr) {
+        throw std::runtime_error("invalid ML-KEM seed");
+    }
+    std::size_t ek_written = 0U;
+    const auto ek_span =
+        std::span<std::byte> {pub_out}.subspan(spec.classical_pub_size);
+    if (mlkem_key->encapsulation_key(ek_span, ek_written) != Error::none
+        || ek_written != spec.pq_pub_size) {
+        throw std::runtime_error("failed to export ML-KEM encapsulation key");
+    }
+
+    const auto pk_span =
+        std::span<const std::byte> {pub_out}.first(spec.classical_pub_size);
+    const auto ek_const =
+        std::span<const std::byte> {pub_out}.subspan(spec.classical_pub_size);
+    compute_v2_key_id(provider, spec, pk_span, ek_const, key_id_out);
+}
+
+void print_v2_output(bool json_output, const V2SuiteSpec& spec,
+    std::optional<std::span<const std::byte>> private_key,
+    std::span<const std::byte> public_key,
+    std::span<const std::byte, 32> key_id)
+{
+    const auto pk_t = public_key.first(spec.classical_pub_size);
+    const auto ek_pq = public_key.subspan(spec.classical_pub_size);
+    const std::string pub_hex = to_hex(public_key);
+    const std::string pk_t_hex = to_hex(pk_t);
+    const std::string ek_pq_hex = to_hex(ek_pq);
+    const std::string id_hex = to_hex(key_id);
+    std::string priv_hex;
+    ScopedStringErase erase_priv {priv_hex};
+    if (private_key.has_value()) {
+        priv_hex.resize(private_key->size() * 2U, '\0');
+        encode_hex_into(*private_key, priv_hex, false);
+    }
+    std::string output;
+    ScopedStringErase erase_output {output};
+    output.reserve(pub_hex.size() * 2U + priv_hex.size() + 512U);
+    if (json_output) {
+        output.append("{\n  \"suite\": \"");
+        output.append(spec.name);
+        output.append("\",\n  \"suite_id\": \"");
+        output.append(spec.hex_id);
+        output.append("\",\n");
+        if (private_key.has_value()) {
+            output.append("  \"private_key\": \"");
+            output.append(priv_hex);
+            output.append("\",\n");
+        }
+        output.append("  \"public_key\": \"");
+        output.append(pub_hex);
+        output.append("\",\n  \"classical_public_key\": \"");
+        output.append(pk_t_hex);
+        output.append("\",\n  \"pq_public_key\": \"");
+        output.append(ek_pq_hex);
+        output.append("\",\n  \"key_id\": \"");
+        output.append(id_hex);
+        output.append("\"\n}\n");
+    } else {
+        output.append("suite=");
+        output.append(spec.name);
+        output.append("\nsuite_id=");
+        output.append(spec.hex_id);
+        output.push_back('\n');
+        if (private_key.has_value()) {
+            output.append("private_key=");
+            output.append(priv_hex);
+            output.push_back('\n');
+        }
+        output.append("public_key=");
+        output.append(pub_hex);
+        output.append("\nclassical_public_key=");
+        output.append(pk_t_hex);
+        output.append("\npq_public_key=");
+        output.append(ek_pq_hex);
+        output.append("\nkey_id=");
+        output.append(id_hex);
+        output.push_back('\n');
+    }
+    write_all_stdout(output);
+}
+#endif
 
 void usage()
 {
     constexpr std::string_view text =
         "Usage:\n"
-        "  robotweax_srt_peer_auth_keygen generate [--key-out PATH] "
-        "[--pub-out PATH]\n"
-        "                                          [--format raw|hex] "
-        "[--json] [--force]\n"
-        "  robotweax_srt_peer_auth_keygen derive (--key-file PATH | "
-        "--key-env VAR)\n"
+        "  robotweax_srt_peer_auth_keygen generate [--suite SUITE] [--key-out "
+        "PATH]\n"
+        "                                          [--pub-out PATH] [--format "
+        "raw|hex]\n"
+        "                                          [--json] [--force]\n"
+        "  robotweax_srt_peer_auth_keygen derive [--suite SUITE]\n"
+        "                                        (--key-file PATH | --key-env "
+        "VAR)\n"
         "                                        [--pub-out PATH] "
         "[--format raw|hex]\n"
         "                                        [--json] [--force]\n"
-        "  robotweax_srt_peer_auth_keygen key-id (--pub-file PATH | "
+        "  robotweax_srt_peer_auth_keygen key-id [--suite SUITE]\n"
+        "                                        (--pub-file PATH | "
         "--pub-hex HEX)\n"
         "                                        [--json]\n"
         "\n"
+        "Suites:\n"
+        "  p256            (default) PEERAUTH v1 P-256 (32 B priv, 64 B pub, "
+        "SHA-256 key_id)\n"
+        "  x25519-mlkem768 (0x0002)  PEERAUTH v2 X25519+ML-KEM-768 (96 B "
+        "priv, 1216 B pub, SHA-384[0..31] key_id)\n"
+        "  p384-mlkem1024  (0x0003)  PEERAUTH v2 P-384+ML-KEM-1024 (112 B "
+        "priv, 1665 B pub, SHA-384[0..31] key_id)\n"
+        "\n"
         "Formats:\n"
-        "  private_key : 32-byte big-endian P-256 scalar "
+        "  p256 private_key : 32-byte big-endian P-256 scalar "
         "(SRTO_ROBOTWEAX_PEERAUTH_KEY)\n"
-        "  public_key  : 64-byte big-endian X || Y point "
+        "  p256 public_key  : 64-byte big-endian X || Y point "
         "(SRTO_ROBOTWEAX_PEERAUTH_TRUSTED)\n"
-        "  key_id      : 32-byte SHA-256(public_key) "
+        "  p256 key_id      : 32-byte SHA-256(public_key) "
         "(SRTO_ROBOTWEAX_PEERAUTH_OFFERED)\n"
+        "  v2 private_key   : classical private key (32 B X25519 or 48 B "
+        "P-384) || 64-byte FIPS 203 ML-KEM seed\n"
+        "  v2 public_key    : static classical public key (32 B X25519 or "
+        "97 B SEC1 P-384) || ML-KEM encapsulation key\n"
+        "  v2 key_id        : first 32 bytes of "
+        "SHA-384(\"RWSRT-PEERAUTH-V2-KEYID\\0\" || suite || LP16(pk_T) || "
+        "LP16(ek_PQ))\n"
         "\n"
         "Notes:\n"
         "  - --key-out restricts private key files to the current user "
@@ -1140,6 +1430,33 @@ void usage()
         "  - Public and private keys require distinct files even with "
         "--force.\n";
     write_all_stdout(text);
+}
+
+[[nodiscard]] KeySuite parse_suite(std::string_view value)
+{
+    if (value == "p256") {
+        return KeySuite::p256;
+    }
+    if (value == "x25519-mlkem768" || value == "0x0002") {
+        return KeySuite::x25519_mlkem768;
+    }
+    if (value == "p384-mlkem1024" || value == "0x0003") {
+        return KeySuite::p384_mlkem1024;
+    }
+    throw std::runtime_error(
+        "--suite must be p256, x25519-mlkem768, or p384-mlkem1024");
+}
+
+void assign_suite_once(std::optional<KeySuite>& slot, const char* value)
+{
+    if (slot.has_value()) {
+        throw std::runtime_error("duplicate option: --suite");
+    }
+    const std::string_view text {value};
+    if (text.empty()) {
+        throw std::runtime_error("option requires a non-empty value: --suite");
+    }
+    slot = parse_suite(text);
 }
 
 [[nodiscard]] FileFormat parse_format(std::string_view value)
@@ -1189,6 +1506,7 @@ void assign_format_once(std::optional<FileFormat>& slot, const char* value)
 
 int cmd_generate(int argc, char** argv, CryptoProvider& provider)
 {
+    std::optional<KeySuite> suite_opt;
     std::optional<std::string> key_out_opt;
     std::optional<std::string> pub_out_opt;
     std::optional<FileFormat> format_opt;
@@ -1200,6 +1518,8 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
             set_flag_once(json_output, "--json");
         } else if (arg == "--force") {
             set_flag_once(force, "--force");
+        } else if (arg == "--suite" && i + 1 < argc) {
+            assign_suite_once(suite_opt, argv[++i]);
         } else if (arg == "--key-out" && i + 1 < argc) {
             assign_once(key_out_opt, "--key-out", argv[++i]);
         } else if (arg == "--pub-out" && i + 1 < argc) {
@@ -1211,14 +1531,12 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
                 "unknown or incomplete option: " + std::string {arg});
         }
     }
+    const KeySuite suite = suite_opt.value_or(KeySuite::p256);
     const FileFormat format = format_opt.value_or(FileFormat::raw);
     const std::string key_out = key_out_opt.value_or(std::string {});
     const std::string pub_out = pub_out_opt.value_or(std::string {});
-
-    std::array<std::byte, 32> scalar {};
-    ScopedBytesErase erase_scalar {scalar};
-    std::unique_ptr<P256Key> key;
     require_distinct_paths(key_out, pub_out);
+
     // Track pre-existing targets before staging so we never overwrite a file
     // created by our own first publish (including case aliases on
     // case-insensitive volumes) and can roll back a newly created public file
@@ -1229,44 +1547,9 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
         pub_out_opt.has_value() && path_exists_no_follow(pub_out);
     const bool replace_key = force && key_existed;
     const bool replace_public = force && pub_existed;
-    bool generated = false;
-    for (int attempt = 0; attempt < 64; ++attempt) {
-        const Error rng_error = provider.random_bytes(scalar);
-        if (rng_error != Error::none) {
-            throw std::runtime_error("cryptographic RNG failure");
-        }
-        if (!scalar_in_range(scalar)) {
-            continue;
-        }
-        const Error import_error = provider.import_p256_key(scalar, key);
-        if (import_error == Error::unsupported) {
-            throw std::runtime_error(
-                "P-256 peer authentication is unsupported on the active "
-                "crypto backend");
-        }
-        if (import_error == Error::none && key != nullptr) {
-            generated = true;
-            break;
-        }
-    }
-    if (!generated) {
-        throw std::runtime_error("failed to generate valid P-256 scalar");
-    }
 
-    std::array<std::byte, 64> public_key {};
-    if (key->public_key(public_key) != Error::none) {
-        throw std::runtime_error("failed to export P-256 public key");
-    }
-    std::array<std::byte, 32> key_id {};
-    if (provider.sha256(public_key, key_id) != Error::none) {
-        throw std::runtime_error("failed to compute SHA-256 key identifier");
-    }
-
-    // Stage both outputs before publishing either so a failure on --pub-out
-    // never leaves a private key written or overwrites an existing key.
-    // Block termination signals on POSIX from first stage through publish and
-    // rollback cleanup so an interrupt cannot strand private temporary files.
-    {
+    const auto publish_pair = [&](std::span<const std::byte> priv_bytes,
+                                  std::span<const std::byte> pub_bytes) {
 #if !defined(_WIN32)
         ScopedSignalBlock signal_guard;
 #endif
@@ -1274,11 +1557,11 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
         std::optional<StagedOutputFile> staged_pub;
         if (key_out_opt.has_value()) {
             staged_key = stage_key_material(
-                key_out, scalar, format, true, replace_key, provider);
+                key_out, priv_bytes, format, true, replace_key, provider);
         }
         if (pub_out_opt.has_value()) {
             staged_pub = stage_key_material(
-                pub_out, public_key, format, false, replace_public, provider);
+                pub_out, pub_bytes, format, false, replace_public, provider);
         }
         std::optional<StagedOutputFile> previous_pub;
         if (staged_key && staged_pub && replace_public) {
@@ -1325,7 +1608,91 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
             }
             throw;
         }
+    };
+
+    if (suite != KeySuite::p256) {
+#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        throw std::runtime_error(
+            "PEERAUTH v2 suites require a build with "
+            "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON");
+#else
+        const V2SuiteSpec spec = v2_suite_spec(suite);
+        std::vector<std::byte> priv_bytes(spec.total_priv_size());
+        ScopedBytesErase erase_priv {priv_bytes};
+        std::vector<std::byte> pub_bytes;
+        std::array<std::byte, 32> key_id {};
+        bool generated = false;
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            if (provider.random_bytes(priv_bytes) != Error::none) {
+                throw std::runtime_error("cryptographic RNG failure");
+            }
+            try {
+                derive_v2_public_from_private(
+                    provider, spec, priv_bytes, pub_bytes, key_id);
+                generated = true;
+                break;
+            } catch (const std::runtime_error& err) {
+                if (std::string_view {err.what()}.find("unsupported")
+                    != std::string_view::npos) {
+                    throw;
+                }
+            }
+        }
+        if (!generated) {
+            throw std::runtime_error(
+                "failed to generate valid PEERAUTH v2 key pair");
+        }
+        publish_pair(priv_bytes, pub_bytes);
+        const std::optional<std::span<const std::byte>> stdout_private =
+            key_out_opt.has_value()
+            ? std::nullopt
+            : std::optional<std::span<const std::byte>> {priv_bytes};
+        print_v2_output(json_output, spec, stdout_private, pub_bytes, key_id);
+        return 0;
+#endif
     }
+
+#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    throw std::runtime_error("P-256 suite requires a build with "
+                             "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON");
+#else
+    std::array<std::byte, 32> scalar {};
+    ScopedBytesErase erase_scalar {scalar};
+    std::unique_ptr<P256Key> key;
+    bool generated = false;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        const Error rng_error = provider.random_bytes(scalar);
+        if (rng_error != Error::none) {
+            throw std::runtime_error("cryptographic RNG failure");
+        }
+        if (!scalar_in_range(scalar)) {
+            continue;
+        }
+        const Error import_error = provider.import_p256_key(scalar, key);
+        if (import_error == Error::unsupported) {
+            throw std::runtime_error(
+                "P-256 peer authentication is unsupported on the active "
+                "crypto backend");
+        }
+        if (import_error == Error::none && key != nullptr) {
+            generated = true;
+            break;
+        }
+    }
+    if (!generated) {
+        throw std::runtime_error("failed to generate valid P-256 scalar");
+    }
+
+    std::array<std::byte, 64> public_key {};
+    if (key->public_key(public_key) != Error::none) {
+        throw std::runtime_error("failed to export P-256 public key");
+    }
+    std::array<std::byte, 32> key_id {};
+    if (provider.sha256(public_key, key_id) != Error::none) {
+        throw std::runtime_error("failed to compute SHA-256 key identifier");
+    }
+
+    publish_pair(scalar, public_key);
 
     const std::optional<std::span<const std::byte, 32>> stdout_private =
         key_out_opt.has_value()
@@ -1333,10 +1700,12 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
         : std::optional<std::span<const std::byte, 32>> {scalar};
     print_output(json_output, stdout_private, public_key, key_id);
     return 0;
+#endif
 }
 
 int cmd_derive(int argc, char** argv, CryptoProvider& provider)
 {
+    std::optional<KeySuite> suite_opt;
     std::optional<std::string> key_file_opt;
     std::optional<std::string> key_env_opt;
     std::optional<std::string> pub_out_opt;
@@ -1349,6 +1718,8 @@ int cmd_derive(int argc, char** argv, CryptoProvider& provider)
             set_flag_once(json_output, "--json");
         } else if (arg == "--force") {
             set_flag_once(force, "--force");
+        } else if (arg == "--suite" && i + 1 < argc) {
+            assign_suite_once(suite_opt, argv[++i]);
         } else if (arg == "--key-file" && i + 1 < argc) {
             assign_once(key_file_opt, "--key-file", argv[++i]);
         } else if (arg == "--key-env" && i + 1 < argc) {
@@ -1366,12 +1737,64 @@ int cmd_derive(int argc, char** argv, CryptoProvider& provider)
         throw std::runtime_error(
             "derive requires exactly one of --key-file or --key-env");
     }
+    const KeySuite suite = suite_opt.value_or(KeySuite::p256);
     const FileFormat format = format_opt.value_or(FileFormat::raw);
     const std::string key_file = key_file_opt.value_or(std::string {});
     const std::string key_env = key_env_opt.value_or(std::string {});
     const std::string pub_out = pub_out_opt.value_or(std::string {});
     require_distinct_paths(key_file, pub_out);
 
+    if (suite != KeySuite::p256) {
+#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        throw std::runtime_error(
+            "PEERAUTH v2 suites require a build with "
+            "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON");
+#else
+        const V2SuiteSpec spec = v2_suite_spec(suite);
+        std::vector<std::byte> priv_bytes(spec.total_priv_size());
+        ScopedBytesErase erase_priv {priv_bytes};
+        if (key_file_opt.has_value()) {
+            std::array<std::byte, 513> raw_storage {};
+            ScopedBytesErase erase_raw {raw_storage};
+            const std::size_t raw_size =
+                read_bounded_file(key_file, raw_storage, 512U, "private key");
+            decode_raw_or_hex_bytes(
+                std::span<const std::byte> {raw_storage.data(), raw_size},
+                priv_bytes, "private key");
+        } else {
+            std::string env_value;
+            ScopedStringErase erase_env {env_value};
+            if (!read_env_into(key_env, env_value)) {
+                throw std::runtime_error(
+                    "private key environment variable is not set: " + key_env);
+            }
+            if (!decode_exact_hex(env_value, priv_bytes)) {
+                throw std::runtime_error(
+                    "invalid private key hex in environment variable: "
+                    + key_env);
+            }
+        }
+        std::vector<std::byte> pub_bytes;
+        std::array<std::byte, 32> key_id {};
+        derive_v2_public_from_private(
+            provider, spec, priv_bytes, pub_bytes, key_id);
+        if (pub_out_opt.has_value()) {
+#if !defined(_WIN32)
+            ScopedSignalBlock signal_guard;
+#endif
+            StagedOutputFile staged_pub = stage_key_material(
+                pub_out, pub_bytes, format, false, force, provider);
+            staged_pub.publish();
+        }
+        print_v2_output(json_output, spec, std::nullopt, pub_bytes, key_id);
+        return 0;
+#endif
+    }
+
+#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    throw std::runtime_error("P-256 suite requires a build with "
+                             "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON");
+#else
     std::array<std::byte, 32> scalar {};
     ScopedBytesErase erase_scalar {scalar};
     if (key_file_opt.has_value()) {
@@ -1428,10 +1851,12 @@ int cmd_derive(int argc, char** argv, CryptoProvider& provider)
     }
     print_output(json_output, std::nullopt, public_key, key_id);
     return 0;
+#endif
 }
 
 int cmd_key_id(int argc, char** argv, CryptoProvider& provider)
 {
+    std::optional<KeySuite> suite_opt;
     std::optional<std::string> pub_file_opt;
     std::optional<std::string> pub_hex_opt;
     bool json_output = false;
@@ -1439,6 +1864,8 @@ int cmd_key_id(int argc, char** argv, CryptoProvider& provider)
         const std::string_view arg {argv[i]};
         if (arg == "--json") {
             set_flag_once(json_output, "--json");
+        } else if (arg == "--suite" && i + 1 < argc) {
+            assign_suite_once(suite_opt, argv[++i]);
         } else if (arg == "--pub-file" && i + 1 < argc) {
             assign_once(pub_file_opt, "--pub-file", argv[++i]);
         } else if (arg == "--pub-hex" && i + 1 < argc) {
@@ -1452,7 +1879,43 @@ int cmd_key_id(int argc, char** argv, CryptoProvider& provider)
         throw std::runtime_error(
             "key-id requires exactly one of --pub-file or --pub-hex");
     }
+    const KeySuite suite = suite_opt.value_or(KeySuite::p256);
 
+    if (suite != KeySuite::p256) {
+#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        throw std::runtime_error(
+            "PEERAUTH v2 suites require a build with "
+            "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON");
+#else
+        const V2SuiteSpec spec = v2_suite_spec(suite);
+        std::vector<std::byte> pub_bytes(spec.total_pub_size());
+        if (pub_file_opt.has_value()) {
+            std::vector<std::byte> raw_storage(4097U);
+            const std::size_t raw_size = read_bounded_file(
+                *pub_file_opt, raw_storage, 4096U, "public key");
+            decode_raw_or_hex_bytes(
+                std::span<const std::byte> {raw_storage.data(), raw_size},
+                pub_bytes, "public key");
+        } else if (!decode_exact_hex(*pub_hex_opt, pub_bytes)) {
+            throw std::runtime_error("invalid public key hex (expected "
+                + std::to_string(spec.total_pub_size() * 2U)
+                + " hex characters)");
+        }
+        std::array<std::byte, 32> key_id {};
+        const auto pk_t = std::span<const std::byte> {pub_bytes}.first(
+            spec.classical_pub_size);
+        const auto ek_pq = std::span<const std::byte> {pub_bytes}.subspan(
+            spec.classical_pub_size);
+        compute_v2_key_id(provider, spec, pk_t, ek_pq, key_id);
+        print_v2_output(json_output, spec, std::nullopt, pub_bytes, key_id);
+        return 0;
+#endif
+    }
+
+#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+    throw std::runtime_error("P-256 suite requires a build with "
+                             "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON");
+#else
     std::array<std::byte, 64> public_key {};
     if (pub_file_opt.has_value()) {
         std::array<std::byte, 513> raw_storage {};
@@ -1481,6 +1944,7 @@ int cmd_key_id(int argc, char** argv, CryptoProvider& provider)
     }
     print_output(json_output, std::nullopt, public_key, key_id);
     return 0;
+#endif
 }
 
 int run_main(int argc, char** argv)

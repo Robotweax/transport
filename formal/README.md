@@ -122,6 +122,33 @@ profiles, together with negative regression mutants that check non-vacuity.
      long-term ECDSA signing keys and the shared passphrase.
    - Proves `not attacker_p1(...)` for both caller-to-listener and
      listener-to-caller `AES-GCM` group media in both modes.
+14. **`peer_authentication_v2_kem.pv`** (`7` secrecy, agreement, and control-authenticity queries):
+   - Models experimental `PEERAUTH v2-KEM` (`0x7f1a`) hybrid 3-flight KEM
+     authentication (role-separated static hybrid KEMs + ephemeral classical DH
+     + ephemeral ML-KEM), `KMREQ_V2`/`KMRSP_V2` (`0x7f18`/`0x7f19`), directional
+     `ACP1 v2` (`0x7f05` v2) runtime controls, and `SRTO_ROBOTWEAX_EXPORTER`
+     under concurrent `mode_flags` profiles (`mf_full_duplex`, `mf_caller_tx`).
+   - Proves confidentiality of both `AES-256-GCM` media directions and exported
+     session material, injective `M2` and `M3` agreement on `(suite, mode_flags,
+     key_ids, transcript)`, and bidirectional `0x7f05` control authenticity with
+     directional key separation (`k_acp1_C` vs `k_acp1_L`).
+15. **`peer_authentication_v2_pfs.pv`** (`4` two-phase hybrid post-quantum PFS queries):
+   - Models `PEERAUTH v2-KEM` sessions established in `phase 0` under two
+     independent break regimes followed by `phase 1` compromise of all long-term
+     static keys and PSKs: Regime A exposes ephemeral classical DH scalars
+     (testing PQ-only PFS from ephemeral ML-KEM) and Regime B exposes ephemeral
+     ML-KEM secrets (testing classical-only PFS from ephemeral DH).
+   - Proves `not attacker_p1(...)` for both caller-to-listener and
+     listener-to-caller `AES-256-GCM` media under both regimes.
+16. **`peer_authentication_v2_group_bound.pv`** (`5` secrecy, continuity, commit-ACK, and control queries):
+   - Models `PEERAUTH v2-KEM` `GROUP_PROFILE` (`group_ctx_hash` bound into the
+     transcript, deferred member admission via `k_acp1_L`-authenticated commit
+     Full ACK and `k_acp1_C`-authenticated ACKACK, and same-principal `key_id_c`
+     continuity on `JOIN` with two pinned principals `Alice` and `Bob`).
+   - Proves confidentiality of `GROUP_PROFILE` `AES-256-GCM` media, same-principal
+     `JOIN` continuity, injective agreement on `(key_ids, group_ctx_hash,
+     transcript, floor)` across commit-ACK and ACKACK, and Listener → Caller
+     `0x7f05` group control authenticity.
 
 ## Non-Vacuity Regression Mutants
 
@@ -173,6 +200,21 @@ unmutated query to remain `true` (with zero `cannot be proved` verdicts).
 10. **`mutants/m2_premature_ackack_mutant.pv`** checks the reverse direction.
     The caller sends an authenticated ACKACK before applying the floor. The
     listener can then confirm commit before the caller commits.
+11. **`mutants/v2_kem_unauthenticated_mode_flags_mutant.pv`**:
+    - Omits `mode_flags` from `hash_t2` in `peer_authentication_v2_kem.pv`,
+      allowing an on-path MITM to flip `mode_flags` between `mf_full_duplex`
+      and `mf_caller_tx` (`RESULT ... is false.` on both handshake agreement
+      and both `mode_flags`-bound control queries).
+12. **`mutants/v2_kem_shared_acp1_key_mutant.pv`**:
+    - Reuses `lbl_acp1_c` instead of `lbl_acp1_l` for `k_acp1_l` in
+      `peer_authentication_v2_kem.pv`, collapsing directional `ACP1 v2` key
+      separation and allowing control reflection (`RESULT ... is false.` on
+      both `0x7f05` control authenticity queries).
+13. **`mutants/v2_group_join_missing_key_id_mutant.pv`**:
+    - Omits the `peer_cid = owner_cid` check on `committed_v2_groups` during
+      `GROUP_PROFILE` `JOIN` in `peer_authentication_v2_group_bound.pv`,
+      allowing `Bob` to join `Alice`'s committed group (`RESULT ... is false.`
+      on the `JOIN` continuity query).
 
 ## Scope and Assurance Boundary
 
@@ -243,6 +285,9 @@ python3 tools/run_proverif.py \
   --model formal/peer_authentication_m2_group_bound.pv \
   --model formal/peer_authentication_m2_group_passwordless.pv \
   --model formal/peer_authentication_m2_group_pfs.pv \
+  --model formal/peer_authentication_v2_kem.pv \
+  --model formal/peer_authentication_v2_pfs.pv \
+  --model formal/peer_authentication_v2_group_bound.pv \
   --mutant formal/mutants/acp1_unauthenticated_transcript_mutant.pv \
   --mutant formal/mutants/acp1_rendezvous_unauthenticated_transcript_mutant.pv \
   --mutant formal/mutants/ag1_join_missing_key_id_mutant.pv \
@@ -253,5 +298,8 @@ python3 tools/run_proverif.py \
   --mutant formal/mutants/m2_group_flag_04_admission_mutant.pv \
   --mutant formal/mutants/m2_unauthenticated_commit_ack_mutant.pv \
   --mutant formal/mutants/m2_premature_ackack_mutant.pv \
+  --mutant formal/mutants/v2_kem_unauthenticated_mode_flags_mutant.pv \
+  --mutant formal/mutants/v2_kem_shared_acp1_key_mutant.pv \
+  --mutant formal/mutants/v2_group_join_missing_key_id_mutant.pv \
   --output build-proverif/results.json
 ```

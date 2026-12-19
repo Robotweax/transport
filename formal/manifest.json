@@ -36,6 +36,15 @@
     "formal/peer_authentication_pfs.pv": {
       "expected_queries": 4
     },
+    "formal/peer_authentication_v2_group_bound.pv": {
+      "expected_queries": 5
+    },
+    "formal/peer_authentication_v2_kem.pv": {
+      "expected_queries": 7
+    },
+    "formal/peer_authentication_v2_pfs.pv": {
+      "expected_queries": 4
+    },
     "formal/peer_authentication_weaksecret.pv": {
       "expected_queries": 1
     }
@@ -114,6 +123,31 @@
       "expected_false": [
         "^inj-event\\(CallerCommittedMember\\(([^()]*)\\)\\)\\s*==>\\s*inj-event\\(ListenerCommittedMember\\(\\1\\)\\)$",
         "^inj-event\\(ListenerConfirmedCommit\\(([^()]*)\\)\\)\\s*==>\\s*inj-event\\(CallerCommittedMember\\(\\1\\)\\)$"
+      ]
+    },
+    "formal/mutants/v2_group_join_missing_key_id_mutant.pv": {
+      "base_model": "formal/peer_authentication_v2_group_bound.pv",
+      "expected_queries": 5,
+      "expected_false": [
+        "^event\\(ListenerCommittedV2Join\\(([^()]*)\\)\\)\\s*==>\\s*event\\(ListenerCommittedV2Create\\(\\1\\)\\)$"
+      ]
+    },
+    "formal/mutants/v2_kem_shared_acp1_key_mutant.pv": {
+      "base_model": "formal/peer_authentication_v2_kem.pv",
+      "expected_queries": 7,
+      "expected_false": [
+        "^event\\(ListenerAcceptedV2Ctrl\\(([^()]*)\\)\\)\\s*==>\\s*event\\(CallerSentV2Ctrl\\(\\1\\)\\)$",
+        "^event\\(CallerAcceptedV2Ctrl\\(([^()]*)\\)\\)\\s*==>\\s*event\\(ListenerSentV2Ctrl\\(\\1\\)\\)$"
+      ]
+    },
+    "formal/mutants/v2_kem_unauthenticated_mode_flags_mutant.pv": {
+      "base_model": "formal/peer_authentication_v2_kem.pv",
+      "expected_queries": 7,
+      "expected_false": [
+        "^inj-event\\(CallerVerifiedM2\\(([^()]*)\\)\\)\\s*==>\\s*inj-event\\(ListenerSentM2\\(\\1\\)\\)$",
+        "^inj-event\\(ListenerVerifiedM3\\(([^()]*)\\)\\)\\s*==>\\s*inj-event\\(CallerSentM3\\(\\1\\)\\)$",
+        "^event\\(ListenerAcceptedV2Ctrl\\(([^()]*)\\)\\)\\s*==>\\s*event\\(CallerSentV2Ctrl\\(\\1\\)\\)$",
+        "^event\\(CallerAcceptedV2Ctrl\\(([^()]*)\\)\\)\\s*==>\\s*event\\(ListenerSentV2Ctrl\\(\\1\\)\\)$"
       ]
     }
   }
