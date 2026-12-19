@@ -1282,9 +1282,8 @@ Contract guarantees:
 - **X.509 certificate chains.** Not chosen. The handshake is one datagram of at
   most 1,452 bytes shared with up to 1,032 bytes of Stream ID and filter
   configuration, and has no fragmentation. A leaf certificate with one
-  intermediate does not fit reliably. The Mbed TLS backend links no X.509
-  library, and chain validation would add trust stores, wall-clock time and
-  revocation to a transport library.
+  intermediate does not fit reliably. Chain validation would also add trust
+  stores, wall-clock time and revocation to a transport library.
 - **SRP** ([RFC 2945](https://www.rfc-editor.org/rfc/rfc2945),
   [RFC 5054](https://www.rfc-editor.org/rfc/rfc5054)). Not chosen. Its message
   order needs a fourth handshake message for mutual confirmation, which the

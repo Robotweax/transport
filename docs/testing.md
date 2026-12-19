@@ -267,7 +267,8 @@ workflows, and two manual release/diagnostic workflows):
 2. **Tier 2 (subsystem path-scoped gates)**: `formal_verification` (both ACP1
    and PeerAuth/AG1 ProVerif models when `formal/**` or `tools/*proverif*.py`
    changes), `experimental_qualification` (targeted ACP1, `-L hybrid` + soak,
-   PeerAuth/AG1, legacy wire SHA-256, and legacy peer harnesses
+   PeerAuth/AG1, legacy wire SHA-256, ACP1 session peers (including Group
+   Rendezvous), and legacy peer harnesses
    when experimental subsystems change, adding Windows timer-off + hybrid checks
    when timer/scheduler files change), `udp_batching` (targeted UDP, multicast,
    and transport partitions on socket/UDP/multicast/epoll changes),
