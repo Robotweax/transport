@@ -1878,6 +1878,9 @@ int listen_socket(std::shared_ptr<SocketRecord> socket, int backlog,
     // the mutex, and again before the commit, since a post option or the state
     // may have changed meanwhile.
     const auto validate_locked = [&]() -> int {
+        if (socket->peer_auth_v2_requested()) {
+            return fail(SRT_EINVOP);
+        }
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
         if (socket->live_ag1_caller
             || (socket->live_ag1_listener_watch && !socket->listen_callback))
@@ -5786,6 +5789,9 @@ int connect_socket(
                 ? SRT_ECONNSOCK
                 : SRT_EINVOP);
         }
+        if (socket->peer_auth_v2_requested()) {
+            return fail(SRT_EINVOP);
+        }
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket->native_options.peer_authentication_required()) {
             const bool is_live_ag1 =
@@ -5935,6 +5941,9 @@ int connect_socket(
                 socket->protocol_socket_id, socket->local_endpoint, peer);
             if (!rendezvous_cookie) {
                 return fail(SRT_ESYSOBJ);
+            }
+            if (socket->peer_auth_v2_requested()) {
+                return fail(SRT_EINVOP);
             }
             if (reserve_caller_channel(*socket) == SRT_ERROR) {
                 return SRT_ERROR;
@@ -6112,6 +6121,9 @@ int connect_socket(
             return fail(socket->state == SRTS_CLOSED
                     ? SRT_ESCLOSED
                     : SRT_EINVOP);
+        }
+        if (socket->peer_auth_v2_requested()) {
+            return fail(SRT_EINVOP);
         }
         if (reserve_caller_channel(*socket) == SRT_ERROR) {
             return SRT_ERROR;

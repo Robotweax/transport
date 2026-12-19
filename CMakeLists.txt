@@ -503,7 +503,8 @@ if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
         src/peer_authentication_v2.cpp
         src/peer_authentication_v2_codec.cpp
         src/peer_authentication_v2_flight.cpp
-        src/peer_authentication_v2_handshake.cpp)
+        src/peer_authentication_v2_handshake.cpp
+        src/peer_authentication_v2_runtime.cpp)
     target_compile_definitions(robotweax_srt PUBLIC ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
 endif()
 if(ROBOTWEAX_SRT_ENABLE_AG1_LOCK_DIAGNOSTICS)
@@ -1121,7 +1122,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         set_tests_properties(robotweax_srt_peer_auth_v2_kat_tests PROPERTIES
             TIMEOUT 60 LABELS "encryption;experimental;peerauth;peerauth-v2;kat")
 
-        foreach(suite IN ITEMS handshake allocation)
+        foreach(suite IN ITEMS handshake allocation runtime)
             set(peerauth_v2_target robotweax_srt_peer_auth_v2_${suite}_tests)
             add_executable(${peerauth_v2_target}
                 tests/test_main.cpp

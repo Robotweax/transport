@@ -149,6 +149,15 @@ template <typename Value>
         || option == SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY
 #endif
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        // Without the build option these report SRT_EINVOP in every state.
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_IPV6_PREFIX_BITS
+        || option == SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY
+#endif
         || option == SRTO_ROBOTWEAX_ACP1_REQUIRED
         || option == SRTO_ROBOTWEAX_MCAST_GROUP
         || option == SRTO_ROBOTWEAX_MCAST_IFACE
@@ -828,7 +837,107 @@ int get_socket_option(
     case SRTO_ROBOTWEAX_PEERAUTH_SIGNER:
     case SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS:
     case SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY:
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS:
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED:
         return unsupported_option();
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE:
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        return write_value(
+            value, value_size, socket.peer_auth_v2_options.suite_id);
+#else
+        return unsupported_option();
+#endif
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION:
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        return write_value(
+            value, value_size, socket.peer_auth_v2_options.direction_mask);
+#else
+        return unsupported_option();
+#endif
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_IPV6_PREFIX_BITS:
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        return write_value(
+            value, value_size, socket.peer_auth_v2_options.ipv6_prefix_bits);
+#else
+        return unsupported_option();
+#endif
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY:
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        return write_value(
+            value, value_size, socket.peer_auth_v2_options.allow_self_key);
+#else
+        return unsupported_option();
+#endif
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID: {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (socket.state != SRTS_CONNECTED
+            || socket.peer_auth_v2_session == nullptr
+            || !socket.peer_auth_v2_session->publication_gate().connected()) {
+            return unsupported_option();
+        }
+        const auto& kid = socket.peer_auth_v2_session->peer_key_id();
+        if (*value_size < static_cast<int>(kid.size())) {
+            return invalid_parameter();
+        }
+        std::memcpy(value, kid.data(), kid.size());
+        *value_size = static_cast<int>(kid.size());
+        return 0;
+#else
+        return unsupported_option();
+#endif
+    }
+    case SRTO_ROBOTWEAX_EXPORTER: {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (*value_size < static_cast<int>(sizeof(ROBOTWEAX_SRT_EXPORTER_V1))) {
+            return invalid_parameter();
+        }
+        ROBOTWEAX_SRT_EXPORTER_V1 req {};
+        std::memcpy(&req, value, sizeof(req));
+        if (req.abi_version != ROBOTWEAX_SRT_EXPORTER_VERSION
+            || req.struct_size != sizeof(req) || req.flags != 0U
+            || req.label == nullptr || req.label_len == 0U
+            || req.label_len > 245U
+            || (req.has_context != 0U && req.has_context != 1U)
+            || req.out_len == 0U || req.out_len > sizeof(req.out)
+            || (req.has_context == 0U
+                && (req.context != nullptr || req.context_len != 0U))
+            || (req.has_context == 1U && req.context_len > 0U
+                && req.context == nullptr)) {
+            return invalid_parameter();
+        }
+        if (socket.state != SRTS_CONNECTED
+            || socket.peer_auth_v2_session == nullptr
+            || !socket.peer_auth_v2_session->publication_gate()
+                .exporter_allowed()) {
+            return unsupported_option();
+        }
+        std::array<std::byte, 64> derived {};
+        const std::span<const std::byte> ctx =
+            (req.has_context == 1U && req.context_len > 0U)
+            ? std::span<const std::byte>(
+                  reinterpret_cast<const std::byte*>(req.context),
+                  req.context_len)
+            : std::span<const std::byte> {};
+        const Error err = socket.peer_auth_v2_session->export_keying_material(
+            std::string_view(req.label, req.label_len), req.has_context == 1U,
+            ctx, std::span<std::byte>(derived.data(), req.out_len));
+        if (err != Error::none) {
+            default_crypto_provider().secure_erase(derived);
+            return err == Error::invalid_state ? unsupported_option()
+                                               : invalid_parameter();
+        }
+        std::memset(req.out, 0, sizeof(req.out));
+        std::memcpy(req.out, derived.data(), req.out_len);
+        default_crypto_provider().secure_erase(derived);
+        std::memcpy(value, &req, sizeof(req));
+        default_crypto_provider().secure_erase(
+            std::as_writable_bytes(std::span {req.out}));
+        *value_size = static_cast<int>(sizeof(req));
+        return 0;
+#else
+        return unsupported_option();
+#endif
+    }
     case SRTO_ROBOTWEAX_ACP1_REQUIRED:
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
         return write_value(
@@ -872,6 +981,11 @@ static int set_socket_option_value(
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     ,
     std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced_signer
+#endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    ,
+    std::shared_ptr<const peer_authentication_v2::PeerCredentialsV2>*
+        displaced_v2_credentials
 #endif
     ) noexcept
 {
@@ -1007,6 +1121,14 @@ static int set_socket_option_value(
         if (!read_value(value, value_size, parsed) || parsed < 32) {
             return invalid_parameter();
         }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (socket.peer_auth_v2_options.suite_id
+                != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
+            && static_cast<std::uint32_t>(parsed)
+                >= peer_authentication_v2::maximum_flow_window_exclusive) {
+            return invalid_parameter();
+        }
+#endif
         if (set_native(
                 socket.native_options, SocketOption::flow_window_packets, parsed)
             == SRT_ERROR) {
@@ -1657,6 +1779,13 @@ static int set_socket_option_value(
             && !(socket.group_id != SRT_INVALID_SOCK
                 && socket.native_options.experimental_acp1()))
             return invalid_parameter();
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (parsed
+            && socket.peer_auth_v2_options.suite_id
+                != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF) {
+            return unsupported_option();
+        }
+#endif
         if (set_native(socket.native_options,
                 SocketOption::rendezvous, parsed ? 1 : 0)
             == SRT_ERROR) {
@@ -1691,6 +1820,13 @@ static int set_socket_option_value(
             return invalid_parameter();
         }
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (parsed
+            && socket.peer_auth_v2_options.suite_id
+                != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF) {
+            return unsupported_option();
+        }
+#endif
         options.group_connect = parsed;
         return 0;
     }
@@ -1720,6 +1856,17 @@ static int set_socket_option_value(
             || parsed < 0) {
             return invalid_parameter();
         }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (option == SRTO_KMREFRESHRATE
+            && socket.peer_auth_v2_options.suite_id
+                != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
+            && (static_cast<std::uint64_t>(parsed)
+                    < peer_authentication_v2::minimum_refresh_rate
+                || static_cast<std::uint64_t>(parsed)
+                    > peer_authentication_v2::maximum_refresh_rate)) {
+            return invalid_parameter();
+        }
+#endif
         return set_native(socket.native_options,
             option == SRTO_KMREFRESHRATE
                 ? SocketOption::key_refresh_rate_packets
@@ -1758,6 +1905,10 @@ static int set_socket_option_value(
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                     || socket.native_options.peer_authentication_required()
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+                    || socket.peer_auth_v2_options.suite_id
+                        != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
+#endif
                     || socket.native_options.experimental_acp1())))
             return invalid_parameter();
         options.multicast_coordinated = parsed;
@@ -1773,6 +1924,10 @@ static int set_socket_option_value(
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                     || socket.native_options.peer_authentication_required()
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+                    || socket.peer_auth_v2_options.suite_id
+                        != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
+#endif
                     || options.transmission_type != SRTT_LIVE
                     || (socket.group_id != SRT_INVALID_SOCK
                         && socket.group_type
@@ -1787,6 +1942,10 @@ static int set_socket_option_value(
             || options.rendezvous || socket.native_options.experimental_acp1()
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             || socket.native_options.peer_authentication_required()
+#endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+            || socket.peer_auth_v2_options.suite_id
+                != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
 #endif
             || decode_ip_endpoint(static_cast<const sockaddr*>(value),
                    value_size, endpoint, true)
@@ -1808,7 +1967,11 @@ static int set_socket_option_value(
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                 || socket.native_options.peer_authentication_required()
 #endif
-                    ))
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+                || socket.peer_auth_v2_options.suite_id
+                    != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
+#endif
+                ))
             return invalid_parameter();
         IpEndpoint endpoint;
         // The independent-source profile freezes its network options at
@@ -2001,6 +2164,13 @@ static int set_socket_option_value(
             if (!read_value(value, value_size, parsed)
                 || (parsed != 0 && multicast_conflict))
                 return invalid_parameter();
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+            if (parsed != 0
+                && socket.peer_auth_v2_options.suite_id
+                    != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF) {
+                return unsupported_option();
+            }
+#endif
             if (set_native(socket.native_options,
                     SocketOption::peer_authentication_policy, parsed)
                 == SRT_ERROR)
@@ -2207,6 +2377,13 @@ static int set_socket_option_value(
         if (!read_boolean(value, value_size, parsed)) {
             return invalid_parameter();
         }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (option == SRTO_ROBOTWEAX_SESSIONAUTH && parsed
+            && socket.peer_auth_v2_options.suite_id
+                != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF) {
+            return unsupported_option();
+        }
+#endif
         return set_native(socket.native_options,
             option == SRTO_ROBOTWEAX_SESSIONAUTH
                 ? SocketOption::session_authentication
@@ -2248,6 +2425,307 @@ static int set_socket_option_value(
         return set_native(socket.native_options,
             SocketOption::maximum_bandwidth_include_ip_udp, parsed ? 1 : 0);
     }
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE: {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (socket.state == SRTS_BROKEN || socket.state == SRTS_CLOSING
+            || socket.state == SRTS_CLOSED) {
+            return unsupported_option();
+        }
+        std::int32_t parsed = 0;
+        if (!read_value(value, value_size, parsed)
+            || (parsed != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
+                && parsed
+                    != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_X25519_MLKEM768_SHA384
+                && parsed
+                    != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_P384_MLKEM1024_SHA384)) {
+            return invalid_parameter();
+        }
+        if (parsed != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF) {
+            if (socket.listen_callback_active || options.rendezvous
+                || options.group_connect || socket.group_id != SRT_INVALID_SOCK
+                || options.multicast_group_set || options.multicast_independent
+                || options.multicast_source_set || options.multicast_coordinated
+                || socket.native_options.session_authentication()
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+                || socket.native_options.peer_authentication_required()
+#endif
+            ) {
+                return unsupported_option();
+            }
+            if (options.flow_window_packets <= 0
+                || static_cast<std::uint32_t>(options.flow_window_packets)
+                    >= peer_authentication_v2::maximum_flow_window_exclusive) {
+                return invalid_parameter();
+            }
+            const auto refresh_opt = socket.native_options.get(
+                SocketOption::key_refresh_rate_packets);
+            if (refresh_opt.error == Error::none && refresh_opt.value > 0
+                && (static_cast<std::uint64_t>(refresh_opt.value)
+                        < peer_authentication_v2::minimum_refresh_rate
+                    || static_cast<std::uint64_t>(refresh_opt.value)
+                        > peer_authentication_v2::maximum_refresh_rate)) {
+                return invalid_parameter();
+            }
+        }
+        socket.peer_auth_v2_options.suite_id = parsed;
+        return 0;
+#else
+        return unsupported_option();
+#endif
+    }
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS: {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (socket.state == SRTS_BROKEN || socket.state == SRTS_CLOSING
+            || socket.state == SRTS_CLOSED) {
+            return unsupported_option();
+        }
+        if (value_size == 0) {
+            if (displaced_v2_credentials != nullptr) {
+                *displaced_v2_credentials =
+                    std::move(socket.peer_auth_v2_options.credentials);
+            } else {
+                socket.peer_auth_v2_options.credentials.reset();
+            }
+            return 0;
+        }
+        if (value == nullptr
+            || value_size
+                != static_cast<int>(
+                    sizeof(ROBOTWEAX_SRT_PEERAUTH_V2_CREDENTIALS_V1))) {
+            return invalid_parameter();
+        }
+        ROBOTWEAX_SRT_PEERAUTH_V2_CREDENTIALS_V1 parsed {};
+        std::memcpy(&parsed, value, sizeof(parsed));
+        if (parsed.abi_version != ROBOTWEAX_SRT_PEERAUTH_V2_CRED_VERSION
+            || parsed.struct_size != sizeof(parsed) || parsed.flags != 0U
+            || parsed.reserved0 != 0U
+            || !peer_authentication_v2::is_supported_suite(parsed.suite_id)) {
+            return invalid_parameter();
+        }
+        const auto suite =
+            static_cast<peer_authentication_v2::SuiteId>(parsed.suite_id);
+        std::shared_ptr<const peer_authentication_v2::PeerCredentialsV2> creds;
+        Error err = Error::invalid_key_material;
+        if (parsed.kind == ROBOTWEAX_SRT_PEERAUTH_V2_CRED_KIND_SEEDS) {
+            if (parsed.classical_private_key == nullptr
+                || parsed.mlkem_seed == nullptr || parsed.mlkem_seed_len != 64U
+                || parsed.decapsulate_combine != nullptr
+                || parsed.release != nullptr) {
+                return invalid_parameter();
+            }
+            err = peer_authentication_v2::MemoryPeerCredentialsV2::
+                import_from_seeds(default_crypto_provider(), suite,
+                    std::span<const std::byte>(
+                        reinterpret_cast<const std::byte*>(
+                            parsed.classical_private_key),
+                        parsed.classical_private_key_len),
+                    std::span<const std::byte, 64>(
+                        reinterpret_cast<const std::byte*>(parsed.mlkem_seed),
+                        64U),
+                    creds);
+        } else if (parsed.kind
+            == ROBOTWEAX_SRT_PEERAUTH_V2_CRED_KIND_CALLBACK) {
+            if (parsed.static_pk_t == nullptr || parsed.static_ek_pq == nullptr
+                || parsed.decapsulate_combine == nullptr
+                || parsed.classical_private_key != nullptr
+                || parsed.classical_private_key_len != 0U
+                || parsed.mlkem_seed != nullptr
+                || parsed.mlkem_seed_len != 0U) {
+                return invalid_parameter();
+            }
+            err = peer_authentication_v2::CallbackPeerCredentialsV2::create(
+                default_crypto_provider(), suite,
+                std::span<const std::byte>(
+                    reinterpret_cast<const std::byte*>(parsed.static_pk_t),
+                    parsed.static_pk_t_len),
+                std::span<const std::byte>(
+                    reinterpret_cast<const std::byte*>(parsed.static_ek_pq),
+                    parsed.static_ek_pq_len),
+                parsed.decapsulate_combine, parsed.user_data, creds,
+                parsed.release);
+        } else {
+            return invalid_parameter();
+        }
+        if (err != Error::none || creds == nullptr) {
+            return err == Error::unsupported ? unsupported_option()
+                                             : invalid_parameter();
+        }
+        if (displaced_v2_credentials != nullptr) {
+            *displaced_v2_credentials =
+                std::move(socket.peer_auth_v2_options.credentials);
+        }
+        socket.peer_auth_v2_options.credentials = std::move(creds);
+        return 0;
+#else
+        return unsupported_option();
+#endif
+    }
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED: {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (socket.state == SRTS_BROKEN || socket.state == SRTS_CLOSING
+            || socket.state == SRTS_CLOSED) {
+            return unsupported_option();
+        }
+        if (value_size == 0) {
+            socket.peer_auth_v2_options.trusted_pins.clear();
+            socket.peer_auth_v2_options.active_binding_set.reset();
+            socket.peer_auth_v2_options.forbidden_classical_equiv_ids.clear();
+            socket.peer_auth_v2_options.forbidden_pq_comp_ids.clear();
+            return 0;
+        }
+        if (value == nullptr) {
+            return invalid_parameter();
+        }
+        // Accept either a single ROBOTWEAX_SRT_PEERAUTH_V2_PIN_V1 struct or a
+        // canonical sim-binding-set-2 binary pin-set bundle.
+        if (value_size
+            == static_cast<int>(sizeof(ROBOTWEAX_SRT_PEERAUTH_V2_PIN_V1))) {
+            ROBOTWEAX_SRT_PEERAUTH_V2_PIN_V1 parsed {};
+            std::memcpy(&parsed, value, sizeof(parsed));
+            if (parsed.abi_version == ROBOTWEAX_SRT_PEERAUTH_V2_PIN_VERSION
+                && parsed.struct_size == sizeof(parsed)) {
+                if (parsed.flags != 0U || parsed.static_pk_t == nullptr
+                    || parsed.static_ek_pq == nullptr
+                    || !peer_authentication_v2::is_supported_suite(
+                        parsed.suite_id)) {
+                    return invalid_parameter();
+                }
+                peer_authentication_v2::TrustedPinV2 pin {};
+                const Error err = peer_authentication_v2::TrustedPinV2::create(
+                    default_crypto_provider(),
+                    static_cast<peer_authentication_v2::SuiteId>(
+                        parsed.suite_id),
+                    std::span<const std::byte>(
+                        reinterpret_cast<const std::byte*>(parsed.static_pk_t),
+                        parsed.static_pk_t_len),
+                    std::span<const std::byte>(
+                        reinterpret_cast<const std::byte*>(parsed.static_ek_pq),
+                        parsed.static_ek_pq_len),
+                    pin);
+                if (err != Error::none) {
+                    return invalid_parameter();
+                }
+                try {
+                    std::vector<peer_authentication_v2::TrustedPinV2>
+                        replacement;
+                    replacement.push_back(std::move(pin));
+                    socket.peer_auth_v2_options.trusted_pins.swap(replacement);
+                    socket.peer_auth_v2_options.active_binding_set.reset();
+                    socket.peer_auth_v2_options.forbidden_classical_equiv_ids
+                        .clear();
+                    socket.peer_auth_v2_options.forbidden_pq_comp_ids.clear();
+                } catch (...) {
+                    return invalid_parameter();
+                }
+                return 0;
+            }
+        }
+        const auto blob =
+            std::span<const std::byte>(static_cast<const std::byte*>(value),
+                static_cast<std::size_t>(value_size));
+        peer_authentication_v2::SimBindingSet2 parsed_set {};
+        Error err =
+            peer_authentication_v2::parse_and_validate_sim_binding_set_2(
+                default_crypto_provider(), blob, parsed_set);
+        if (err != Error::none) {
+            return invalid_parameter();
+        }
+        auto& v2_opts = socket.peer_auth_v2_options;
+        // Prepare the complete transition before publishing any part of it.
+        // Previously verified pins already carry both component identifiers.
+        try {
+            auto forbid_eq = v2_opts.forbidden_classical_equiv_ids;
+            auto forbid_pq = v2_opts.forbidden_pq_comp_ids;
+            if (v2_opts.active_binding_set.has_value()) {
+                for (const auto& pin : v2_opts.trusted_pins) {
+                    const bool retained = std::any_of(parsed_set.keys.begin(),
+                        parsed_set.keys.end(), [&](const auto& entry) {
+                            return peer_authentication_v2::constant_time_equal(
+                                pin.key_id, entry.key_id);
+                        });
+                    if (!retained) {
+                        forbid_eq.push_back(pin.classical_equiv_id);
+                        forbid_pq.push_back(pin.pq_comp_id);
+                    }
+                }
+                err = peer_authentication_v2::
+                    validate_sim_binding_set_2_transition(
+                        default_crypto_provider(), *v2_opts.active_binding_set,
+                        parsed_set, forbid_eq, forbid_pq);
+                if (err != Error::none) {
+                    return invalid_parameter();
+                }
+            }
+            std::vector<peer_authentication_v2::TrustedPinV2> pins;
+            pins.reserve(parsed_set.keys.size());
+            for (const auto& entry : parsed_set.keys) {
+                peer_authentication_v2::TrustedPinV2 pin {};
+                err = peer_authentication_v2::TrustedPinV2::create(
+                    default_crypto_provider(), entry.suite_id,
+                    entry.static_pk_t, entry.static_ek_pq, pin);
+                if (err != Error::none) {
+                    return invalid_parameter();
+                }
+                pins.push_back(std::move(pin));
+            }
+            static_assert(
+                std::is_nothrow_move_constructible_v<decltype(parsed_set)>);
+            v2_opts.active_binding_set.emplace(std::move(parsed_set));
+            v2_opts.trusted_pins.swap(pins);
+            v2_opts.forbidden_classical_equiv_ids.swap(forbid_eq);
+            v2_opts.forbidden_pq_comp_ids.swap(forbid_pq);
+        } catch (...) {
+            return invalid_parameter();
+        }
+        return 0;
+#else
+        return unsupported_option();
+#endif
+    }
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION: {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        std::int32_t parsed = 0;
+        if (!read_value(value, value_size, parsed)
+            || (parsed & ~ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX) != 0
+            || (parsed & ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX) == 0) {
+            return invalid_parameter();
+        }
+        socket.peer_auth_v2_options.direction_mask = parsed;
+        return 0;
+#else
+        return unsupported_option();
+#endif
+    }
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_IPV6_PREFIX_BITS: {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        std::int32_t parsed = 0;
+        if (!read_value(value, value_size, parsed)
+            || parsed < static_cast<std::int32_t>(
+                   peer_authentication_v2::min_ipv6_prefix_bits)
+            || parsed > static_cast<std::int32_t>(
+                   peer_authentication_v2::max_ipv6_prefix_bits)) {
+            return invalid_parameter();
+        }
+        socket.peer_auth_v2_options.ipv6_prefix_bits = parsed;
+        return 0;
+#else
+        return unsupported_option();
+#endif
+    }
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY: {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        bool parsed = false;
+        if (!read_boolean(value, value_size, parsed)) {
+            return invalid_parameter();
+        }
+        socket.peer_auth_v2_options.allow_self_key = parsed;
+        return 0;
+#else
+        return unsupported_option();
+#endif
+    }
+    case SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID:
+    case SRTO_ROBOTWEAX_EXPORTER:
     case SRTO_ROBOTWEAX_ACP1_ACTIVE:
     case SRTO_ISN:
     case SRTO_STATE:
@@ -2281,31 +2759,48 @@ int set_socket_option(SocketRecord& socket, SRT_SOCKOPT option,
     // socket.mutex so user release callbacks never run under internal locks.
     std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_signer;
 #endif
-    std::lock_guard option_lock(socket.option_mutex);
-    const int result = set_socket_option_value(socket, option, value, value_size
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-        ,
-        &displaced_signer
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    std::shared_ptr<const peer_authentication_v2::PeerCredentialsV2>
+        displaced_v2_credentials;
 #endif
-    );
-    if (result != 0) {
-        return result;
-    }
-    std::shared_ptr<ConnectionRuntime> runtime;
-    SocketOptions options;
     {
-        std::lock_guard lock(socket.mutex);
-        runtime = socket.runtime;
-        if (socket.coordinated_member)
-            runtime
-                .reset(); // Only application I/O flags are mutable; no rebind.
-        options = socket.native_options;
+        std::lock_guard option_lock(socket.option_mutex);
+        const int result =
+            set_socket_option_value(socket, option, value, value_size
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
+                ,
+                &displaced_signer
+#endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+                ,
+                &displaced_v2_credentials
+#endif
+            );
+        if (result != 0) {
+            return result;
+        }
+        std::shared_ptr<ConnectionRuntime> runtime;
+        SocketOptions options;
+        {
+            std::lock_guard lock(socket.mutex);
+            runtime = socket.runtime;
+            if (socket.coordinated_member)
+                runtime.reset(); // Only application I/O flags are mutable; no
+            // rebind.
+            options = socket.native_options;
+        }
+        // Retain option_lock through publication so an older snapshot cannot
+        // overwrite a newer setter, including updates made through a group.
+        if (runtime != nullptr) {
+            runtime->apply_options(options);
+        }
     }
-    // Retain option_lock through publication so an older snapshot cannot
-    // overwrite a newer setter, including updates made through a group.
-    if (runtime != nullptr) {
-        runtime->apply_options(options);
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    if (displaced_v2_credentials != nullptr) {
+        RuntimeCallbackScope callback_scope;
+        displaced_v2_credentials.reset();
     }
+#endif
     return 0;
 }
 

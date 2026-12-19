@@ -7,6 +7,9 @@
 #include "compat/ag1_key_lifetime.hpp"
 #include "peer_authentication.hpp"
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#include "peer_authentication_v2_handshake.hpp"
+#endif
 #include "compat/closed_handle_history.hpp"
 #include "compat/peer_setup_observation.hpp"
 #include "compat/public_socket_options.hpp"
@@ -186,6 +189,51 @@ struct SocketRecord {
         group_admission_selection;
     std::shared_ptr<PreparedGroupMember> group_prepared_member;
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    struct PeerAuthV2SocketOptions {
+        std::int32_t suite_id = ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF;
+        std::int32_t direction_mask = ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX;
+        std::int32_t ipv6_prefix_bits = 64;
+        bool allow_self_key = false;
+        std::shared_ptr<const peer_authentication_v2::PeerCredentialsV2>
+            credentials;
+        std::vector<peer_authentication_v2::TrustedPinV2> trusted_pins;
+        std::optional<peer_authentication_v2::SimBindingSet2>
+            active_binding_set;
+        std::vector<peer_authentication_v2::KeyId>
+            forbidden_classical_equiv_ids;
+        std::vector<peer_authentication_v2::KeyId> forbidden_pq_comp_ids;
+    };
+    PeerAuthV2SocketOptions peer_auth_v2_options {};
+    std::shared_ptr<peer_authentication_v2::PeerAuthenticationV2Session>
+        peer_auth_v2_session;
+
+    // Extracts credentials for destruction strictly outside SocketRecord::mutex.
+    [[nodiscard]] std::shared_ptr<
+        const peer_authentication_v2::PeerCredentialsV2>
+    clear_peer_auth_v2() noexcept
+    {
+        auto displaced = std::move(peer_auth_v2_options.credentials);
+        peer_auth_v2_options.trusted_pins.clear();
+        peer_auth_v2_options.active_binding_set.reset();
+        peer_auth_v2_options.forbidden_classical_equiv_ids.clear();
+        peer_auth_v2_options.forbidden_pq_comp_ids.clear();
+        peer_auth_v2_session.reset();
+        return displaced;
+    }
+#endif
+    // The public transport does not yet drive the v2 handshake. Check under
+    // mutex both before binding and when committing a caller or listener.
+    [[nodiscard]] bool peer_auth_v2_requested() const noexcept
+    {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        return peer_auth_v2_options.suite_id
+            != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF;
+#else
+        return false;
+#endif
+    }
+
     // Raw HSREQ admission observation; never inherited from listener options.
     ROBOTWEAX_SRT_PEER_HANDSHAKE_V1 incoming_peer_handshake {};
     ImplementationIdentity incoming_peer_identity {};
