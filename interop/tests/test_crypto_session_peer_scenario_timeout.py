@@ -9,14 +9,14 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import run_mbedtls_peers as peers
+import run_crypto_session_peers as peers
 
 
 def peer(script):
     return [sys.executable, '-u', '-c', script]
 
 
-class MbedTlsScenarioTimeoutTests(unittest.TestCase):
+class CryptoSessionPeerScenarioTimeoutTests(unittest.TestCase):
     def failure(self, listener, caller, expected_processes, timeout=1):
         children = []
         popen = subprocess.Popen

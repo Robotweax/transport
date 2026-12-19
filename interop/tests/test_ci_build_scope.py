@@ -66,16 +66,32 @@ class CiBuildScopeTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, expected)
 
-    def test_mbedtls_backend_builds_and_runs_the_fork_probe(self) -> None:
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        body = workflow.split("  mbedtls_backend:\n", 1)[1]
-        step = body.split("- name: Static backend and provider contracts without OpenSSL discovery", 1)[1]
-        step = step.split("      - name:", 1)[0]
-        self.assertIn("--target robotweax_srt_tests", step)
-        self.assertIn("robotweax_srt_fork_tests\n", step)
-        selection = re.search(r'-R "([^"]+)"', step)
-        self.assertIsNotNone(selection)
-        self.assertTrue(re.fullmatch(selection.group(1), "robotweax_srt_fork_tests"))
+    @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
+    def test_removed_mbedtls_backend_fails_configure_with_migration_message(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="srt-removed-mbedtls-") as directory:
+            result = subprocess.run(
+                [
+                    "cmake",
+                    "-S",
+                    str(ROOT),
+                    "-B",
+                    str(Path(directory) / "build"),
+                    "-DROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls",
+                    "-DROBOTWEAX_SRT_BUILD_TESTS=OFF",
+                    "-DROBOTWEAX_SRT_BUILD_TOOLS=OFF",
+                    "-DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF",
+                    "-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            combined = result.stdout + result.stderr
+            self.assertIn(
+                "ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls was removed ahead of the March 2027",
+                combined,
+            )
 
     def test_portable_release_compiles_win32_and_arm64_on_cpp_changes(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -90,17 +106,15 @@ class CiBuildScopeTests(unittest.TestCase):
 
     def test_experimental_provider_sources_compile_with_their_own_backend(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        for job, provider in (("mbedtls_backend", "mbedtls"), ("windows_bcrypt", "bcrypt")):
-            with self.subTest(provider=provider):
-                body = workflow.split(f"  {job}:\n", 1)[1]
-                body = re.split(r"\n  [a-z_]+:\n", body, maxsplit=1)[0]
-                step = body.split(f"- name: Compile experimental peer authentication with {provider}\n", 1)[1]
-                step = step.split("      - name:", 1)[0]
-                self.assertIn("needs.changes.outputs.experimental == 'true'", step)
-                self.assertIn(f"-DROBOTWEAX_SRT_CRYPTO_BACKEND={provider}", step)
-                self.assertIn("-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON", step)
-                self.assertIn(f"cmake --build {provider}-peerauth", step)
-                self.assertIn("--target robotweax_srt", step)
+        body = workflow.split("  windows_bcrypt:\n", 1)[1]
+        body = re.split(r"\n  [a-z_]+:\n", body, maxsplit=1)[0]
+        step = body.split("- name: Compile experimental peer authentication with bcrypt\n", 1)[1]
+        step = step.split("      - name:", 1)[0]
+        self.assertIn("needs.changes.outputs.experimental == 'true'", step)
+        self.assertIn("-DROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt", step)
+        self.assertIn("-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON", step)
+        self.assertIn("cmake --build bcrypt-peerauth", step)
+        self.assertIn("--target robotweax_srt", step)
 
     def test_provider_execution_contracts_run_in_thread_sanitizer_job(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -201,20 +215,6 @@ class CiBuildScopeTests(unittest.TestCase):
         self.assertIn(
             "./build/robotweax_srt_tests --include ag1_key_lifetime_\n", body
         )
-
-    def test_experimental_job_runs_acp1_on_mbedtls_and_group_rendezvous(self) -> None:
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        body = workflow.split("  experimental_qualification:\n", 1)[1]
-        body = re.split(r"\n  [a-z_]+:\n", body, maxsplit=1)[0]
-        mbedtls = body.split("cmake -S . -B build-acp1-mbedtls", 1)[1]
-        configure = mbedtls.split("cmake --build", 1)[0]
-        self.assertIn("-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON", configure)
-        self.assertIn("-DROBOTWEAX_SRT_BUILD_TESTS=ON", configure)
-        self.assertRegex(
-            mbedtls,
-            r"ctest --test-dir build-acp1-mbedtls[^\n]*\\\n[^\n]*-R acp1\n",
-        )
-        self.assertIn('--acp1 --rendezvous --group "$group"', body)
 
     def test_shared_library_is_checked_by_default_and_with_peer_authentication(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()

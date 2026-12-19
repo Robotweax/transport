@@ -232,8 +232,8 @@ application threads retain their existing synchronous/asynchronous contracts.
 
 ## POSIX fork policy
 
-Forking before the Robotweax runtime or default Mbed TLS provider is initialized
-is supported. The child may initialize its own runtime and provider normally.
+Forking before the Robotweax runtime is initialized is supported. The child may
+initialize its own runtime normally.
 
 After runtime initialization, inherited sockets, epoll IDs, registries, and
 worker state are not usable in the child. Stateful API calls fail immediately
@@ -244,11 +244,6 @@ Stateless helpers such as `srt_getversion`, `srt_time_now`, error-string
 conversion, message-control initialization, and last-error inspection remain
 available. An affected child must call `exec` or `_exit`; Robotweax does not
 attempt to repair thread and mutex state copied from a multithreaded parent.
-
-If the parent initialized the default Mbed TLS provider, a nonempty
-`random_bytes` request through that inherited provider fails in the child and
-clears the destination before it can touch the copied RNG or its mutex. This
-also applies to direct C++ provider calls made before C API runtime startup.
 
 Static compatibility state records its constructing process. If inherited
 destructors run in a child, Robotweax leaves that state intact until the OS
@@ -269,12 +264,11 @@ later `srt_cleanup` from an application destructor still returns success.
 Calling `srt_cleanup` before exit remains the supported way to shut down.
 
 The default crypto provider follows the same rule and stays valid while
-`exit` runs (on Mbed TLS its entropy and DRBG contexts are retired at teardown,
-so late `random_bytes` calls fail cleanly without reseeding). The crypto
-backend's own state does not: OpenSSL, for example, frees its random generator
-in its own `atexit` cleanup. A call that reaches the backend after that cleanup
-is unsupported and can crash. Before `exit`, stop and join application threads
-that can enter SRT, then release all startup references with `srt_cleanup`.
+`exit` runs. The crypto backend's own state does not: OpenSSL, for example,
+frees its random generator in its own `atexit` cleanup. A call that reaches the
+backend after that cleanup is unsupported and can crash. Before `exit`, stop
+and join application threads that can enter SRT, then release all startup
+references with `srt_cleanup`.
 
 ## Addressing and UDP ownership
 

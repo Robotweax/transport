@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Public C API, bidirectional encrypted rotation between isolated backend builds."""
+"""Public C API, bidirectional encrypted rotation between separately built peers."""
 import argparse
 import json
 import os
@@ -97,8 +97,9 @@ def run_scenario(caller, listener, environment, timeout=SCENARIO_TIMEOUT_SECONDS
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('--mbedtls-peer', type=Path, required=True)
-    parser.add_argument('--openssl-peer', type=Path, required=True)
+    parser.add_argument('--peer', type=Path, required=True, help='crypto_session_peer binary')
+    parser.add_argument('--other-peer', type=Path,
+                        help='Second build to pair with --peer in both directions (default: --peer with itself)')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--acp1', action='store_true', help='Require experimental ACP1 on both peers')
     parser.add_argument('--rendezvous', action='store_true', help='Qualify ACP1 simultaneous-open peers')
@@ -108,13 +109,16 @@ def main():
         parser.error('--rendezvous requires --acp1')
     if args.group and not args.acp1:
         parser.error('--group requires --acp1')
+    pairs=[(args.peer,args.peer)]
+    if args.other_peer and args.other_peer.resolve()!=args.peer.resolve():
+        pairs=[(args.peer,args.other_peer),(args.other_peer,args.peer)]
     environment=os.environ.copy()
     environment['SRT_INTEROP_PASSPHRASE']=secrets.token_hex(16)
     results=[]
     for mode in (['gcm'] if args.acp1 else ['ctr','gcm']):
         for auth in ([True] if args.acp1 else [False,True]):
             for key in [16,24,32]:
-                for caller,listener in [(args.mbedtls_peer,args.openssl_peer),(args.openssl_peer,args.mbedtls_peer)]:
+                for caller,listener in pairs:
                     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
                         probe.bind(('127.0.0.1',0))
                         port=probe.getsockname()[1]
@@ -151,7 +155,8 @@ def main():
                     if args.group:
                         assert client_result['group']==server_result['group']==args.group
                     assert client_result['integrity'] and server_result['integrity']
-                    assert {client_result['backend'],server_result['backend']}=={1,3}
+                    # 1 is OpenSSL and 2 is BCrypt (ROBOTWEAX_SRT_CRYPTO_BACKEND_*).
+                    assert {client_result['backend'],server_result['backend']}<={1,2}
                     results.append(dict(mode=mode,session_auth=auth,acp1=args.acp1,rendezvous=args.rendezvous,group=args.group,key_bytes=key,
                         caller_backend=client_result['backend'],listener_backend=server_result['backend'],
                         messages_each_direction=512,rotation_packets=32,integrity=True))

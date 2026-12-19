@@ -9,10 +9,10 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import run_mbedtls_peers as peers
+import run_crypto_session_peers as peers
 
 
-class MbedTlsRendezvousPortsTests(unittest.TestCase):
+class CryptoSessionPeerRendezvousPortsTests(unittest.TestCase):
     def test_group_paths_remain_distinct_when_released_ports_are_reused(self):
         active = set()
         server_commands = []
@@ -41,7 +41,7 @@ class MbedTlsRendezvousPortsTests(unittest.TestCase):
                 self.close()
 
         def result(command):
-            backend = 1 if 'openssl-peer' in command[0] else 3
+            backend = 1 if 'openssl-peer' in command[0] else 2
             return dict(backend=backend, acp1=True, rendezvous=True,
                         group='backup', integrity=True)
 
@@ -57,9 +57,9 @@ class MbedTlsRendezvousPortsTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            argv = ['run_mbedtls_peers.py', '--acp1', '--rendezvous', '--group', 'backup',
-                    '--openssl-peer', str(root/'openssl-peer/peer'),
-                    '--mbedtls-peer', str(root/'mbedtls-peer/peer'),
+            argv = ['run_crypto_session_peers.py', '--acp1', '--rendezvous', '--group', 'backup',
+                    '--peer', str(root/'openssl-peer/peer'),
+                    '--other-peer', str(root/'bcrypt-peer/peer'),
                     '--output', str(root/'result.json')]
             with patch.object(sys, 'argv', argv), \
                     patch.object(peers.socket, 'socket', EphemeralSocket), \

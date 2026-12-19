@@ -47,8 +47,8 @@ developers and transport integrators using the installed public API.
   installation, package discovery, and platform notes.
 - [Experimental mobile builds](mobile-building.md) — Android and iOS cross-build
   instructions, local verification evidence, and qualification boundaries.
-- [Cryptographic backends](crypto-backends.md) — OpenSSL, Mbed TLS 3.6,
-  configuration, package integration and qualification evidence.
+- [Cryptographic backends](crypto-backends.md) — OpenSSL, Windows x64 BCrypt,
+  profile support, and the retirement of Mbed TLS 3.6.
 - [Windows BCrypt backend](windows-bcrypt.md) — supported x64 opt-in, qualification and architecture limits.
 - [Integration guide](integration.md) — public headers, endpoint roles, I/O,
   readiness, encryption, errors, and shutdown.

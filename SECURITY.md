@@ -210,13 +210,12 @@ process-wide quota; applications must still bound the number of groups.
 ### Crypto backend lifecycle
 
 OpenSSL 3 is the default provider. Windows x64 BCrypt is a supported opt-in backend
-that uses the operating system's crypto provider. Mbed TLS 3.6.7+ (`mbedcrypto`)
-is a deprecated optional symmetric-only backend planned for removal in `0.6.0`,
-ahead of upstream Mbed TLS 3.6 LTS end-of-life in March 2027 (TF-PSA-Crypto 1.x
-/ Mbed TLS 4.x does not preserve the allocation-free prepared-key packet path).
-Keep OpenSSL, Mbed TLS, and Windows security updates current within their
-supported lifecycles. Backend selection does not expand the protocol's
-authentication scope. See
+that uses the operating system's crypto provider. The formerly deprecated
+Mbed TLS 3.6 (`mbedcrypto`) backend has been removed ahead of upstream Mbed TLS
+3.6 LTS end-of-life in March 2027 (TF-PSA-Crypto 1.x / Mbed TLS 4.x does not
+preserve the allocation-free prepared-key packet path). Keep OpenSSL and Windows
+security updates current within their supported lifecycles. Backend selection
+does not expand the protocol's authentication scope. See
 [Cryptographic backends](docs/crypto-backends.md) and
 [Windows BCrypt](docs/windows-bcrypt.md).
 

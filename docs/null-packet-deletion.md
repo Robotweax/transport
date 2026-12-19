@@ -322,9 +322,9 @@ callers without an offer.
 
 A local macOS/MbedTLS 3.6.7 build also passed the focused NPD suite and all
 20 black-box cases against the same pinned public-API peers. The encrypted
-recovery matrix passed with both providers. Reproduce the MbedTLS configuration
-by adding `-DROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` and
-`-DMbedTLS_ROOT=/path/to/mbedtls-3.6.7-install` to the CMake command above.
+recovery matrix passed with both providers. The Mbed TLS backend has since been
+removed (see [crypto backends](crypto-backends.md)), so that configuration can no
+longer be reproduced on current sources.
 The separate-process runner records each candidate binary hash in `report.json`;
 its current wire comparisons use clear DATA, while native tests exercise both
 cipher modes. These results cover local macOS builds, not other platforms.
