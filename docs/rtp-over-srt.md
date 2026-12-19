@@ -26,18 +26,33 @@ dual-path merge pattern.
   + DF checks (`1,328 B` and `1,140 B`, `passwordless`, `hybrid-psk`, 16-bit
   sequence rollover, and untrusted-key rejection).
 
-All single-leg and dual-path Gate A/B tests used unencrypted, non-FEC,
-constant-bitrate H.264/AAC MPEG-TS (`20 Mbit/s` CBR, `90 kHz` RTP clock,
-`PT=33`) over single-host loopback (macOS) and single-host `1,500`-byte MTU
-Docker routed bridges (Linux `aarch64`).
+- **`v0.5.2` gateway integration (19 December 2026):** Added the public-API
+  `robotweax_srt_rtp_gateway` example (`examples/srt_rtp_gateway.cpp`,
+  `examples/rtp_merge_engine.hpp`) with a default `90 kHz` RTP-timestamp
+  playout/dejitter clock (`--playout-mode rtp-ts`), P-256 Peer Authentication
+  (AES-GCM + ACP1), dual-stack IPv4/IPv6, per-leg option overrides, and
+  `v0.5.2` wire-budget / transport telemetry (`SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP`,
+  `SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY`). Verified with deterministic merge/clock
+  unit tests (`16/16`), loopback + IPv6 + PeerAuth/ACP1 + single-bad-leg
+  resilience CTests on both default (`AEAD+PeerAuth+ACP1 ON`) and minimal
+  (`AEAD=OFF`) `v0.5.2` builds, plus standalone compilation and bidirectional
+  cleartext/AES-CTR loopback interop against unmodified Haivision SRT `v1.5.7`.
+
+All single-leg and dual-path Gate A/B Docker tests to date used unencrypted,
+non-FEC, constant-bitrate H.264/AAC MPEG-TS (`20 Mbit/s` CBR, `90 kHz` RTP
+clock, `PT=33`) over single-host loopback (macOS) and single-host `1,500`-byte
+MTU Docker routed bridges (Linux `aarch64`). Encrypted full-matrix Docker Gate
+B and multi-host WAN qualification are tracked separately and are not claimed
+below until executed.
 
 This document does **not** claim:
 
 - SMPTE ST 2022-7 compliance or third-party vendor gateway interoperability;
 - physical WAN path diversity from single-host container tests;
 - coverage for RTCP, SRTP, RTP header extensions/padding/CSRC, dynamic session
-  signalling, FEC, jumbo `SRTO_MSS > 1500`, or encrypted full-matrix Gate A/B
-  runs (encryption and P-256 Peer Authentication coverage is loopback bridge
+  signalling, FEC, jumbo `SRTO_MSS > 1500`, dynamic congestion-controlled load
+  sharing, or encrypted full-matrix Docker Gate B / multi-host WAN runs
+  (encryption and P-256 Peer Authentication coverage is currently loopback
   verification); or
 - an independent third-party cryptographic audit of `v0.5.0` Peer
   Authentication or AES-GCM (the `v0.5.0` security review was performed by the
@@ -218,7 +233,139 @@ adapter** outside the SRT core:
   to the fast leg once the gap is filled. For simultaneous dual-leg outages,
   merge bounds queue age and reports the exact unrecoverable sequence range.
 
-## 5. Related documents
+## 5. Dual-path gateway (`robotweax_srt_rtp_gateway`)
+
+This repository ships a portable, public-API (`<srt/srt.h>`-only) dual-path
+RTP-over-SRT gateway in `examples/srt_rtp_gateway.cpp` and
+`examples/rtp_merge_engine.hpp` (tested by `examples/test_rtp_merge_engine.cpp`
+and `examples/test_rtp_gateway.py`):
+
+```sh
+cmake -S . -B build-examples \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON
+cmake --build build-examples \
+  --target robotweax_srt_rtp_gateway robotweax_srt_rtp_merge_engine_tests --parallel
+```
+
+The same source file also builds unmodified against stock Haivision SRT
+`v1.5.7` (with Robotweax-specific options failing closed cleanly at CLI
+validation):
+
+```sh
+c++ -std=c++20 -O2 -isystem /path/to/haivision-srt-1.5.7/include \
+  examples/srt_rtp_gateway.cpp -L/path/to/haivision-srt-1.5.7/lib -lsrt \
+  -o robotweax_srt_rtp_gateway_hv157
+```
+
+### Playout timing and why SRT `TSBPDMODE` remains enabled per leg
+
+The receiver keeps `SRTO_TSBPDMODE=true` and `SRTO_TLPKTDROP=true` enabled on
+each SRT leg rather than turning TSBPD off. Disabling `SRTO_TSBPDMODE` in SRT
+also disables both sender and receiver `TLPKTDROP` while retaining per-leg
+in-order delivery, so an unrecovered loss would head-of-line-block a leg
+indefinitely rather than handing off cleanly to the other leg.
+
+Instead, each leg's SRT latency (`--latency-a-ms`, `--latency-b-ms`) bounds
+that leg's independent ARQ recovery window, while the receiver's unified
+**`90 kHz` RTP-timestamp playout clock** (`--playout-mode rtp-ts`, the default)
+anchors to the lower envelope of arrivals across both legs and schedules
+merged output at `t_base + (rtp_ts - rtp_ts_base) / 90000 + playout_delay_ms`.
+Sizing `--playout-delay-ms` to cover `max(latency_a, latency_b) + skew_margin`
+runs both legs' ARQ windows in parallel inside a single end-to-end playout
+budget without double-buffering and prevents burst emission when a faster leg
+recovers ahead of a slower leg. A two-window 1st-percentile lower-envelope
+tracker bounds long-term clock-drift correction (windows of `1,000` packets,
+at most `±5 ms` per correction and `±1,000 ppm` slew) without drifting during
+single-leg outages.
+`--playout-mode immediate` remains available as an explicit opt-in for `v0.5.0`
+Gate B regression comparisons.
+
+`--max-window-pkts` (default `2,048`) must cover the packet rate multiplied by
+`--playout-delay-ms`; `2,048` packets at `300 ms` is about `6,800` packets/s.
+A faster stream keeps a steady output, but the receiver releases the oldest
+packet early for each one that overflows the window, which shortens the
+effective playout delay. `playout_window_evictions` in the stats and
+`rtp_srt_gw_rx_playout_window_evictions_total` count those early releases.
+
+### Stream restarts and timestamp discontinuities
+
+The receiver fails closed by default (`--reanchor reject`): packets from a new
+SSRC, and packets whose RTP timestamp is more than `--max-ts-jump-ms` (default
+`10,000`) away from the playout clock, are rejected until the gateway is
+restarted. With `--reanchor confirm`, `--reanchor-confirm-pkts` (default `8`)
+consecutive sequence numbers on the new SSRC, or on a new timestamp base of
+the same SSRC, start a new generation: buffered packets are flushed, the
+playout clock is re-anchored, and an `ssrc_reanchor` event is logged (with
+equal `old_ssrc` and `new_ssrc` for a timestamp re-base). The run may be
+assembled from both legs, so a loss on one leg during confirmation does not
+delay it. A single packet with a wild timestamp is rejected under either
+policy.
+
+### Exit status
+
+The gateway exits `0` on a signal, or when every leg has finished with
+`--reconnect off`; `1` on invalid options; `2` when a UDP socket or a listener
+leg cannot be set up (for example a bind failure); and `3` on an
+authentication rejection with `--fail-on-auth-reject`.
+
+### Security, dual-stack, and operational controls
+
+- **Encryption and P-256 Peer Authentication:** Supports cleartext, AES-CTR
+  (`--crypto ctr --passphrase-env VAR`), AES-GCM (`--crypto gcm`), and P-256
+  Peer Authentication (`--peer-auth hybrid-psk|passwordless` with
+  `--peer-auth-key-file` or `--peer-auth-key-env`, plus
+  `--peer-auth-trusted-file` or per-leg `--peer-auth-trusted-a/b`). On
+  connect, the gateway reads back `SRTO_CRYPTOMODE`,
+  `SRTO_ROBOTWEAX_ACP1_ACTIVE`, and a non-secret 8-byte hex fingerprint of
+  `SRTO_ROBOTWEAX_PEERAUTH_PEER` into JSON telemetry and Prometheus metrics
+  (`--prom-file`).
+- **Auth-rejection resilience:** If one leg receives a hard authentication or
+  policy rejection (`SRT_REJ_BADSECRET`, `SRT_REJ_UNSECURE`, `SRT_REJ_CRYPTO`,
+  `SRT_REJ_FILTER`, `SRT_REJ_PEER`, or signer rejection), the gateway keeps
+  running so the healthy leg continues delivering media, emits a structured
+  `alarm_auth_rejected` JSON line on `stderr`, and retries the rejected leg
+  with exponential backoff (`1..30 s`). Pass `--fail-on-auth-reject` in CI or
+  provisioning checks to exit immediately with code `3` instead.
+- **Dual-stack IPv4/IPv6, multicast, and per-leg tuning:** Both UDP edges and
+  SRT legs accept IPv4 and bracketed IPv6 (`[addr]:port`), UDP multicast
+  (`--udp-iface`, `--udp-ttl`), and independent per-leg overrides
+  (`--latency-a/b-ms`, `--peer-latency-a/b-ms`, `--maxbw-a/b`,
+  `--maxrexmitbw-a/b`, `--bind-a/b`, `--bind-device-a/b`, `--stream-id-a/b`,
+  `--passphrase-env-a/b`, `--peer-auth-trusted-a/b`).
+- **`v0.5.2` wire pacing, DF, and telemetry:** `--maxbw-include-ipudp` enables
+  `SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP`; `--dont-fragment` enables
+  `SRTO_ROBOTWEAX_DONTFRAG` and monitors `SRTO_ROBOTWEAX_PMTU_STATS` with a
+  rate-limited `alarm_pmtu_oversize_drop` event; periodic stats and Prometheus
+  output export `SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY` (`wire_bytes_sent`,
+  `maxrexmitbw_throttled_packets`, `maxrexmitbw_deferred_bytes`,
+  `pacer_late_wake_resets`).
+
+Example dual-path P-256 passwordless run (AES-GCM-256 + ACP1 + `rtp-ts` playout):
+
+```sh
+./build-examples/robotweax_srt_rtp_gateway rx \
+  --udp-out 127.0.0.1:5004 \
+  --leg-a listener:0.0.0.0:19001 \
+  --leg-b listener:0.0.0.0:19002 \
+  --payload-size 1328 --latency-a-ms 120 --latency-b-ms 180 \
+  --playout-mode rtp-ts --playout-delay-ms 300 --hold-ms 350 \
+  --peer-auth passwordless \
+  --peer-auth-key-file rx.key --peer-auth-trusted-file tx.pub \
+  --dont-fragment --prom-file /tmp/rx_gateway.prom
+
+./build-examples/robotweax_srt_rtp_gateway tx \
+  --udp-in 127.0.0.1:5000 \
+  --leg-a caller:198.51.100.10:19001 \
+  --leg-b caller:203.0.113.10:19002 \
+  --payload-size 1328 --latency-a-ms 120 --latency-b-ms 180 \
+  --maxbw 3500000 --maxbw-include-ipudp \
+  --peer-auth passwordless \
+  --peer-auth-key-file tx.key --peer-auth-trusted-file rx.pub \
+  --dont-fragment --prom-file /tmp/tx_gateway.prom
+```
+
+## 6. Related documents
 
 - [Socket options](socket-options.md)
 - [Known limitations](limitations.md)

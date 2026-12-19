@@ -26,9 +26,22 @@ supports IPv4 unicast, Caller/Listener and Rendezvous in either media direction,
 configurable latency, optional AES-CTR, UDP multicast input/output, live SRT
 statistics and opt-in reconnect. It does not transcode or promise lossless restart.
 
+## Dual-path RTP-over-SRT gateway
+
+The [RTP over SRT guide](../docs/rtp-over-srt.md) describes
+`robotweax_srt_rtp_gateway tx` and `robotweax_srt_rtp_gateway rx` for
+redundant RFC 2250 §2 RTP/MPEG-TS carriage over two independent SRT Live
+sessions. It duplicates incoming RTP datagrams across two legs on the sender,
+merges by `(generation, extended_rtp_seq)` on the receiver with a default
+`90 kHz` RTP-timestamp playout clock (`--playout-mode rtp-ts`), supports
+dual-stack IPv4/IPv6, AES-CTR/GCM, P-256 Peer Authentication with ACP1,
+per-leg latency/bandwidth/binding overrides, `SRTO_ROBOTWEAX_DONTFRAG`,
+`v0.5.2` wire-budget pacing and telemetry, and builds against both Robotweax
+Transport and unmodified Haivision SRT `v1.5.7`.
+
 ## Build the networked examples
 
-The four basic networked examples and four application samples are opt-in and
+The five basic networked examples and four application samples are opt-in and
 are not installed with the library. The standalone consumer source below is installed as
 part of the public documentation package.
 
@@ -40,11 +53,12 @@ cmake -S . -B build-examples \
   -DROBOTWEAX_SRT_BUILD_TOOLS=OFF
 cmake --build build-examples \
   --target robotweax_srt_message_demo robotweax_srt_file_demo \
-    robotweax_srt_group_demo robotweax_srt_udp_bridge --parallel
+    robotweax_srt_group_demo robotweax_srt_udp_bridge \
+    robotweax_srt_rtp_gateway --parallel
 ```
 
 Multi-config generators place the executable in a configuration directory and
-require `--config Release` when building. All four executables depend only on
+require `--config Release` when building. All five executables depend only on
 the installed public SRT interface.
 
 ## Installed package consumer
