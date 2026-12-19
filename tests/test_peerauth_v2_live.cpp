@@ -2,6 +2,7 @@
 #include "test.hpp"
 
 #include "peer_authentication_v2_handshake.hpp"
+#include "robotweax/srt/udp.hpp"
 #include "srt/srt.h"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -220,7 +222,24 @@ void live_release_cb(void* userdata)
     return entry;
 }
 
+template <typename T>
+void set_live_option(SRTSOCKET socket, SRT_SOCKOPT option, T value)
+{
+    REQUIRE_EQ(srt_setsockflag(
+                   socket, option, &value, static_cast<int>(sizeof(value))),
+        0);
+}
+
+int live_int_option(SRTSOCKET socket, SRT_SOCKOPT option)
+{
+    int value = 0;
+    int size = static_cast<int>(sizeof(value));
+    REQUIRE_EQ(srt_getsockflag(socket, option, &value, &size), 0);
+    return value;
+}
+
 struct ListenHookState {
+    std::atomic<bool> throw_on_callback {false};
     std::atomic<int> calls {0};
     std::atomic<bool> reject {false};
     std::atomic<bool> saw_expected_peer_kid {false};
@@ -249,7 +268,14 @@ int live_listen_callback(void* opaque, SRTSOCKET ns, int hs_version,
         && std::memcmp(kid.data(), state->expected_peer_kid.data(), 32U) == 0) {
         state->saw_expected_peer_kid.store(true);
     }
-    return state->reject.load() ? -1 : 0;
+    if (state->throw_on_callback.load()) {
+        throw std::runtime_error("listen callback failed");
+    }
+    if (state->reject.load()) {
+        (void)srt_setrejectreason(ns, SRT_REJC_PREDEFINED + 42);
+        return -1;
+    }
+    return 0;
 }
 
 struct ConnectCbState {
@@ -285,6 +311,10 @@ TEST(peerauth_v2_live_x25519_mlkem768_full_duplex_and_exporter)
     configure_seed_endpoint(listener, listener_id, *caller_id.creds);
     configure_seed_endpoint(caller, caller_id, *listener_id.creds);
 
+    set_live_option(listener, SRTO_RCVLATENCY, 220);
+    set_live_option(caller, SRTO_PEERLATENCY, 250);
+    set_live_option(caller, SRTO_RCVLATENCY, 160);
+    set_live_option(listener, SRTO_PEERLATENCY, 130);
     const std::int32_t timeout_ms = 2000;
     REQUIRE_EQ(srt_setsockflag(caller, SRTO_RCVTIMEO, &timeout_ms,
                    static_cast<int>(sizeof(timeout_ms))),
@@ -320,6 +350,13 @@ TEST(peerauth_v2_live_x25519_mlkem768_full_duplex_and_exporter)
     REQUIRE_EQ(srt_getsockstate(accepted), SRTS_CONNECTED);
     REQUIRE(srt_connection_time(caller) > 0);
     REQUIRE(srt_connection_time(accepted) > 0);
+
+    REQUIRE_EQ(live_int_option(accepted, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE),
+        static_cast<int>(listener_id.suite));
+    REQUIRE_EQ(live_int_option(accepted, SRTO_RCVLATENCY), 250);
+    REQUIRE_EQ(live_int_option(caller, SRTO_PEERLATENCY), 250);
+    REQUIRE_EQ(live_int_option(accepted, SRTO_PEERLATENCY), 160);
+    REQUIRE_EQ(live_int_option(caller, SRTO_RCVLATENCY), 160);
 
     // Peer key IDs must match remote credentials byte-for-byte on both sides.
     std::array<std::uint8_t, 32> caller_saw_kid {};
@@ -397,6 +434,8 @@ TEST(peerauth_v2_live_x25519_mlkem768_full_duplex_and_exporter)
     for (int i = 0; i < 8; ++i) {
         const std::string c_msg = "caller-to-listener-" + std::to_string(i);
         SRT_MSGCTRL send_ctrl = srt_msgctrl_default;
+        send_ctrl.srctime = srt_time_now() + 50000;
+        const auto expected = send_ctrl.srctime + 250000;
         REQUIRE_EQ(srt_sendmsg2(caller, c_msg.data(),
                        static_cast<int>(c_msg.size()), &send_ctrl),
             static_cast<int>(c_msg.size()));
@@ -407,6 +446,9 @@ TEST(peerauth_v2_live_x25519_mlkem768_full_duplex_and_exporter)
         const int n = srt_recvmsg2(
             accepted, rx.data(), static_cast<int>(rx.size()), &recv_ctrl);
         REQUIRE_EQ(n, static_cast<int>(c_msg.size()));
+        REQUIRE(srt_time_now() >= expected - 30000);
+        REQUIRE(recv_ctrl.srctime >= expected - 30000);
+        REQUIRE(recv_ctrl.srctime <= expected + 30000);
         REQUIRE_EQ(std::string(rx.data(), static_cast<std::size_t>(n)), c_msg);
         REQUIRE_EQ(recv_ctrl.msgno, send_ctrl.msgno);
 
@@ -732,6 +774,158 @@ TEST(peerauth_v2_live_mode1_file_stream_and_ttl_refusal)
     }
 }
 
+TEST(peerauth_v2_live_file_window_and_partial_writes)
+{
+    SrtSessionGuard guard;
+    auto& provider = default_crypto_provider();
+    const auto l =
+        make_seed_identity(provider, SuiteId::x25519_mlkem768_sha384);
+    const auto c =
+        make_seed_identity(provider, SuiteId::x25519_mlkem768_sha384);
+    for (const bool messages : {false, true}) {
+        const auto listener = guard.make_socket();
+        const auto caller = guard.make_socket();
+        for (const auto socket : {listener, caller}) {
+            set_live_option(socket, SRTO_TRANSTYPE, SRTT_FILE);
+            set_live_option(socket, SRTO_MESSAGEAPI, messages);
+            set_live_option(socket, SRTO_RCVTIMEO, 3000);
+            set_live_option(socket, SRTO_SNDTIMEO, 300);
+        }
+        set_live_option(listener, SRTO_RCVBUF, 32 * 1456);
+        configure_seed_endpoint(listener, l, *c.creds);
+        configure_seed_endpoint(caller, c, *l.creds);
+        const auto addr = bind_ipv4_loopback(listener);
+        REQUIRE_EQ(srt_listen(listener, 2), 0);
+        REQUIRE_EQ(srt_connect(caller, reinterpret_cast<const sockaddr*>(&addr),
+                       static_cast<int>(sizeof(addr))),
+            0);
+        const auto child = srt_accept(listener, nullptr, nullptr);
+        REQUIRE(child != SRT_INVALID_SOCK);
+        guard.track(child);
+
+        const int payload = live_int_option(caller, SRTO_PAYLOADSIZE);
+        REQUIRE(payload > 0);
+        const std::string input(static_cast<std::size_t>(payload) * 64U, 'x');
+        std::string output(input.size(), '?');
+        set_live_option(caller, SRTO_SNDSYN, false);
+        if (messages) {
+            // Leave one slot. A two-packet message cannot be partially queued.
+            const int first = 31 * payload;
+            REQUIRE_EQ(srt_sendmsg(caller, input.data(), first, -1, 1), first);
+            REQUIRE_EQ(srt_sendmsg(caller, input.data(), payload * 2, -1, 1),
+                SRT_ERROR);
+            REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EASYNCSND);
+            REQUIRE_EQ(srt_sendmsg(caller, "z", 1, -1, 1), 1);
+            REQUIRE_EQ(srt_recvmsg(child, output.data(), first), first);
+            REQUIRE_EQ(srt_recvmsg(child, output.data(), first), 1);
+            REQUIRE_EQ(output.front(), 'z');
+            continue;
+        }
+
+        // Both would-block and timeout must report the accepted prefix.
+        // Leave the reader idle until all those packets have been ACKed.
+        for (const bool blocking : {false, true}) {
+            set_live_option(caller, SRTO_SNDSYN, blocking);
+            const int sent =
+                srt_send(caller, input.data(), static_cast<int>(input.size()));
+            REQUIRE_EQ(sent, 32 * payload);
+            const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (live_int_option(caller, SRTO_SNDDATA) != 0
+                && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            REQUIRE_EQ(live_int_option(caller, SRTO_SNDDATA), 0);
+            REQUIRE_EQ(live_int_option(child, SRTO_RCVDATA), 32);
+            set_live_option(caller, SRTO_SNDSYN, false);
+            REQUIRE_EQ(srt_send(caller, "z", 1), SRT_ERROR);
+            REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EASYNCSND);
+            REQUIRE_EQ(srt_recv(child, output.data(), sent), sent);
+            REQUIRE_EQ(output.substr(0U, static_cast<std::size_t>(sent)),
+                input.substr(0U, static_cast<std::size_t>(sent)));
+        }
+    }
+}
+
+TEST(peerauth_v2_live_file_lost_tail_and_ack)
+{
+    SrtSessionGuard guard;
+    auto& provider = default_crypto_provider();
+    const auto l =
+        make_seed_identity(provider, SuiteId::x25519_mlkem768_sha384);
+    const auto c =
+        make_seed_identity(provider, SuiteId::x25519_mlkem768_sha384);
+    const auto listener = guard.make_socket();
+    const auto caller = guard.make_socket();
+    for (const auto socket : {listener, caller}) {
+        set_live_option(socket, SRTO_TRANSTYPE, SRTT_FILE);
+        set_live_option(socket, SRTO_RCVTIMEO, 3000);
+    }
+    configure_seed_endpoint(listener, l, *c.creds);
+    configure_seed_endpoint(caller, c, *l.creds);
+    auto addr = bind_ipv4_loopback(listener);
+    REQUIRE_EQ(srt_listen(listener, 2), 0);
+    const auto server = IpEndpoint::loopback(ntohs(addr.sin_port));
+    UdpSocket relay;
+    REQUIRE_EQ(relay.bind(IpEndpoint::loopback()), Error::none);
+    const auto bound = relay.local_endpoint();
+    REQUIRE(bound);
+    addr.sin_port = htons(bound.endpoint.port);
+    std::atomic_bool drop_data {true};
+    std::atomic_bool drop_reply {false};
+    std::jthread forward([&](std::stop_token stop) {
+        IpEndpoint client {};
+        std::array<std::byte, 65536> packet {};
+        while (!stop.stop_requested()) {
+            if (!relay.wait_readable(10).ready) {
+                continue;
+            }
+            const auto result = relay.receive_from(packet);
+            if (!result || result.bytes_transferred == 0U) {
+                continue;
+            }
+            const bool reverse = result.peer == server;
+            if (!reverse) {
+                client = result.peer;
+                if ((packet[0] & std::byte {0x80}) == std::byte {0}
+                    && drop_data.exchange(false)) {
+                    continue;
+                }
+            } else if (drop_reply.exchange(false)) {
+                continue;
+            }
+            (void)relay.send_to(std::span<const std::byte>(
+                                    packet.data(), result.bytes_transferred),
+                reverse ? client : server);
+        }
+    });
+    REQUIRE_EQ(srt_connect(caller, reinterpret_cast<const sockaddr*>(&addr),
+                   static_cast<int>(sizeof(addr))),
+        0);
+    const auto child = srt_accept(listener, nullptr, nullptr);
+    REQUIRE(child != SRT_INVALID_SOCK);
+    guard.track(child);
+    std::array<char, 32> rx {};
+    for (const std::string message : {"tail", "ack"}) {
+        drop_reply.store(message == "ack");
+        const int size = static_cast<int>(message.size());
+        REQUIRE_EQ(srt_send(caller, message.data(), size), size);
+        REQUIRE_EQ(
+            srt_recv(child, rx.data(), static_cast<int>(rx.size())), size);
+        REQUIRE_EQ(std::string(rx.data(), message.size()), message);
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (live_int_option(caller, SRTO_SNDDATA) != 0
+            && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        REQUIRE(!drop_data.load());
+        REQUIRE(!drop_reply.load());
+        REQUIRE_EQ(live_int_option(caller, SRTO_SNDDATA), 0);
+        REQUIRE_EQ(live_int_option(child, SRTO_RCVDATA), 0);
+    }
+}
+
 TEST(peerauth_v2_live_unidirectional_directions_and_listen_callback)
 {
     SrtSessionGuard guard;
@@ -757,8 +951,9 @@ TEST(peerauth_v2_live_unidirectional_directions_and_listen_callback)
     const sockaddr_in addr = bind_ipv4_loopback(listener);
     REQUIRE_EQ(srt_listen(listener, 4), 0);
 
-    // 1. Callback rejects first caller; accepted queue remains empty!
-    {
+    // An explicit rejection and an exception must both fail connect.
+    for (const bool throws : {false, true}) {
+        hook.throw_on_callback.store(throws);
         SRTSOCKET rejected_caller = guard.make_socket();
         configure_seed_endpoint(rejected_caller, c_id, *l_id.creds);
         REQUIRE_EQ(srt_setsockflag(rejected_caller,
@@ -769,25 +964,20 @@ TEST(peerauth_v2_live_unidirectional_directions_and_listen_callback)
                        hook.expected_stream_id.data(),
                        static_cast<int>(hook.expected_stream_id.size())),
             0);
-        // Handshake completes cryptographically then listener callback closes
-        // child via authenticated SHUTDOWN.
         REQUIRE_EQ(srt_connect(rejected_caller,
                        reinterpret_cast<const sockaddr*>(&addr),
                        static_cast<int>(sizeof(addr))),
-            0);
-        const auto wait_deadline =
-            std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        while (hook.calls.load() < 1
-            && std::chrono::steady_clock::now() < wait_deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-        REQUIRE_EQ(hook.calls.load(), 1);
+            SRT_ERROR);
+        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ECONNREJ);
+        REQUIRE_EQ(srt_getrejectreason(rejected_caller),
+            throws ? static_cast<int>(SRT_REJ_PEER) : SRT_REJC_PREDEFINED + 42);
+        REQUIRE_EQ(hook.calls.load(), throws ? 2 : 1);
         REQUIRE(hook.saw_expected_peer_kid.load());
         REQUIRE(hook.saw_expected_stream_id.load());
         guard.close_now(rejected_caller);
     }
 
-    // 2. Callback accepts second caller; verify StreamID and CALLER_TX only.
+    hook.throw_on_callback.store(false);
     hook.reject.store(false);
     SRTSOCKET caller = guard.make_socket();
     configure_seed_endpoint(caller, c_id, *l_id.creds);
@@ -822,6 +1012,9 @@ TEST(peerauth_v2_live_unidirectional_directions_and_listen_callback)
         hook.expected_stream_id);
 
     // Caller -> Listener data succeeds.
+    REQUIRE_EQ(hook.calls.load(), 3);
+    REQUIRE_EQ(
+        live_int_option(accepted, SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION), dir);
     const std::string forward_msg = "unidirectional-c2l";
     REQUIRE_EQ(srt_sendmsg2(caller, forward_msg.data(),
                    static_cast<int>(forward_msg.size()), nullptr),
@@ -914,14 +1107,17 @@ TEST(peerauth_v2_live_async_connect_epoll_and_listener_close_survivability)
     // Close the listener while the accepted child is still active; child MUST
     // continue exchanging encrypted messages cleanly!
     (void)srt_epoll_remove_usock(guard.epoll_id, listener);
+    REQUIRE_EQ(srt_epoll_remove_usock(guard.epoll_id, caller), 0);
     guard.close_now(listener);
     REQUIRE_EQ(srt_setsockflag(accepted, SRTO_RCVSYN, &non_blocking,
                    static_cast<int>(sizeof(non_blocking))),
         0);
     REQUIRE_EQ(
-        srt_epoll_add_usock(guard.epoll_id, accepted, &caller_events), 0);
+        srt_epoll_add_usock(guard.epoll_id, accepted, &listener_events), 0);
 
     const std::string ping = "survives-listener-close-ping";
+    const auto earliest_read = srt_time_now()
+        + live_int_option(accepted, SRTO_RCVLATENCY) * 1000 - 20000;
     REQUIRE_EQ(srt_sendmsg2(
                    caller, ping.data(), static_cast<int>(ping.size()), nullptr),
         static_cast<int>(ping.size()));
@@ -938,6 +1134,7 @@ TEST(peerauth_v2_live_async_connect_epoll_and_listener_close_survivability)
             if (evs[static_cast<std::size_t>(i)].fd == accepted
                 && (evs[static_cast<std::size_t>(i)].events & SRT_EPOLL_IN)
                     != 0) {
+                REQUIRE(srt_time_now() >= earliest_read);
                 std::array<char, 1500> rx {};
                 const int n = srt_recvmsg2(
                     accepted, rx.data(), static_cast<int>(rx.size()), nullptr);

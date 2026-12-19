@@ -29,6 +29,7 @@ constexpr std::size_t srt_header_size = 16U;
 constexpr std::size_t induction_packet_size = srt_header_size + handshake_size;
 constexpr std::uint16_t ctrl_type_handshake = 0x0000U;
 constexpr std::uint16_t ctrl_type_keepalive = 0x0001U;
+constexpr std::uint16_t ctrl_type_ack = 0x0002U;
 constexpr std::uint16_t ctrl_type_nak = 0x0003U;
 constexpr std::uint16_t ctrl_type_shutdown = 0x0005U;
 constexpr std::size_t max_nak_retransmits_per_packet = 64U;
@@ -217,6 +218,25 @@ void write_u32_be(
     return std::max<std::uint32_t>(64U, std::min(configured, from_mtu));
 }
 
+[[nodiscard]] NegotiatedLiveOptions negotiated_options(
+    const peer_authentication_v2::PeerAuthenticationV2Session& session) noexcept
+{
+    const auto& p = session.retirement_params();
+    const bool caller = session.is_caller();
+    NegotiatedLiveOptions result {};
+    result.receive_tsbpd = caller ? p.l2c_tsbpd : p.c2l_tsbpd;
+    result.send_tsbpd = caller ? p.c2l_tsbpd : p.l2c_tsbpd;
+    result.receive_delay_milliseconds =
+        caller ? p.l2c_eff_latency_ms : p.c2l_eff_latency_ms;
+    result.peer_receive_delay_milliseconds =
+        caller ? p.c2l_eff_latency_ms : p.l2c_eff_latency_ms;
+    result.too_late_packet_drop =
+        caller ? p.l2c_late_drop_active : p.c2l_late_drop_active;
+    result.sender_too_late_packet_drop =
+        caller ? p.c2l_late_drop_active : p.l2c_late_drop_active;
+    return result;
+}
+
 [[nodiscard]] int build_v2_handshake_config_locked(const SocketRecord& socket,
     bool is_caller, IpAddressFamily family,
     peer_authentication_v2::HandshakeV2Config& cfg_out) noexcept
@@ -322,8 +342,12 @@ void write_u32_be(
         }
     }
     cfg_out.mtu = compute_v2_handshake_mtu(pub, family);
-    cfg_out.flow_window_size =
-        static_cast<std::uint32_t>(pub.flow_window_packets);
+    // Both directions share a window. Even the initial flight (before
+    // receiving any ACKs) must fit the configured buffers.
+    cfg_out.flow_window_size = static_cast<std::uint32_t>(
+        std::min({static_cast<std::size_t>(pub.flow_window_packets),
+            socket.native_options.receive_buffer_packets(),
+            socket.native_options.send_buffer_packets()}));
     cfg_out.srt_version = default_srt_version;
     cfg_out.hs_flags = compute_v2_hs_flags(pub);
     cfg_out.recv_delay_ms = static_cast<std::uint16_t>(
@@ -435,8 +459,10 @@ PeerAuthV2ConnectionRuntime::create_listener_child(
         rt->last_nak_sent_ = rt->origin_;
         rt->last_keepalive_sent_ = rt->origin_;
         rt->last_acked_rx_next_seq_ = rt->runtime_->rx_delivery().rx_next_seq;
+        rt->peer_window_ = rt->session_->negotiated_flow_window();
+        rt->receive_delay_ = std::chrono::milliseconds(
+            negotiated_options(*rt->session_).receive_delay_milliseconds);
         rt->handshake_done_ = true;
-        rt->connected_ = true;
         rt->stats_ = RuntimeStatisticsState(
             static_cast<std::uint64_t>(
                 std::max<std::int64_t>(0, srt_time_now())),
@@ -488,7 +514,8 @@ void PeerAuthV2ConnectionRuntime::send_packets(
     }
 }
 
-bool PeerAuthV2ConnectionRuntime::tx_can_accept_locked() const noexcept
+bool PeerAuthV2ConnectionRuntime::tx_can_accept_locked(
+    std::size_t count) const noexcept
 {
     if (!connected_ || local_closed_ || peer_closed_ || broken_
         || runtime_ == nullptr || session_ == nullptr || runtime_->aborted()) {
@@ -498,7 +525,7 @@ bool PeerAuthV2ConnectionRuntime::tx_can_accept_locked() const noexcept
         return false;
     }
     const auto& tx = session_->tx_rotation();
-    if (tx.consumed_sequences_current_sek >= tx.ceiling_per_sek) {
+    if (tx.consumed_sequences_current_sek + count > tx.ceiling_per_sek) {
         return false;
     }
     const std::uint32_t in_flight =
@@ -507,7 +534,7 @@ bool PeerAuthV2ConnectionRuntime::tx_can_accept_locked() const noexcept
         std::min<std::uint32_t>(session_->negotiated_flow_window(),
             static_cast<std::uint32_t>(
                 peer_authentication_v2::maximum_sequences_per_sek - 1ULL));
-    return in_flight < win;
+    return in_flight + count <= std::min(win, peer_window_);
 }
 
 int PeerAuthV2ConnectionRuntime::start_caller(bool blocking) noexcept
@@ -748,20 +775,68 @@ void PeerAuthV2ConnectionRuntime::caller_thread_main() noexcept
             caller_config_.passphrase.clear();
         }
 
+        // The key exchange can finish before the listener has run its
+        // callback or reserved backlog space. Only an authenticated listener
+        // KEEPALIVE confirms admission. Continue servicing initial KM retries.
+        std::optional<Clock::time_point> peer_origin;
+        while (!stop_requested_.load(std::memory_order_acquire)
+            && Clock::now() < deadline) {
+            if (!channel_->socket.wait_readable(5).ready) {
+                continue;
+            }
+            const auto packet = channel_->socket.receive_from(rx_buf);
+            if (packet.error != Error::none || packet.peer != peer_endpoint_
+                || packet.bytes_transferred < srt_header_size) {
+                continue;
+            }
+            const auto arrival = Clock::now();
+            auto control =
+                rt->on_runtime_control(std::span<const std::byte>(rx_buf.data(),
+                                           packet.bytes_transferred),
+                    monotonic_ms(arrival));
+            send_packets(control.outgoing_controls);
+            if (control.aborted) {
+                failure_error = SRT_ESECFAIL;
+                failure_reason = SRT_REJ_ROGUE;
+                goto handshake_failed;
+            }
+            const auto& inner = control.authenticated_inner_control;
+            if (!control.accepted || inner.size() < srt_header_size) {
+                continue;
+            }
+            const auto type = (read_u32_be(inner, 0U) >> 16U) & 0x7fffU;
+            if (type == ctrl_type_shutdown) {
+                const auto reason = static_cast<int>(read_u32_be(inner, 4U));
+                failure_error = SRT_ECONNREJ;
+                failure_reason = reason > 0 ? reason : SRT_REJ_PEER;
+                goto handshake_failed;
+            }
+            if (type == ctrl_type_keepalive) {
+                peer_origin =
+                    arrival - std::chrono::microseconds(read_u32_be(inner, 8U));
+                break;
+            }
+        }
+        if (!peer_origin) {
+            failure_error = SRT_ENOSERVER;
+            failure_reason = SRT_REJ_TIMEOUT;
+            goto handshake_failed;
+        }
+
         const auto now = Clock::now();
         {
             std::lock_guard lock(mutex_);
             session_ = session;
             runtime_ = std::move(rt);
-            origin_ = now;
+            origin_ = *peer_origin;
             last_peer_activity_ = now;
             last_ack_sent_ = now;
             last_nak_sent_ = now;
             last_keepalive_sent_ = now;
             last_acked_rx_next_seq_ = runtime_->rx_delivery().rx_next_seq;
-            handshake_done_ = true;
-            connected_ = !local_closed_;
-            connect_error_ = SRT_SUCCESS;
+            peer_window_ = session->negotiated_flow_window();
+            receive_delay_ = std::chrono::milliseconds(
+                negotiated_options(*session).receive_delay_milliseconds);
         }
 
         // Publish connected state onto SocketRecord (never holding mutex_).
@@ -769,6 +844,7 @@ void PeerAuthV2ConnectionRuntime::caller_thread_main() noexcept
             std::lock_guard slock(rec->mutex);
             if (rec->state == SRTS_CONNECTING) {
                 rec->peer_auth_v2_session = session;
+                rec->negotiated_live_options = negotiated_options(*session);
                 rec->peer_protocol_socket_id = session->peer_socket_id();
                 rec->peer_flow_window_packets =
                     session->negotiated_flow_window();
@@ -785,11 +861,17 @@ void PeerAuthV2ConnectionRuntime::caller_thread_main() noexcept
                     std::lock_guard rlock(mutex_);
                     max_payload_size_ = static_cast<std::uint32_t>(
                         rec->public_options.maximum_payload_size);
+                    connected_ = !local_closed_;
+                    connect_error_ = SRT_SUCCESS;
                 }
                 rec->open_time_microseconds = srt_time_now();
                 rec->state = SRTS_CONNECTED;
                 rec->connect_error = SRT_SUCCESS;
             }
+        }
+        {
+            std::lock_guard lock(mutex_);
+            handshake_done_ = true;
         }
         cv_.notify_all();
         if (readiness_source_ != nullptr) {
@@ -825,7 +907,7 @@ void PeerAuthV2ConnectionRuntime::caller_thread_main() noexcept
         {
             std::lock_guard lock(mutex_);
             flush_timers_locked(Clock::now(), to_send);
-            if (broken_ || local_closed_) {
+            if (broken_ || local_closed_ || playout_due_locked(Clock::now())) {
                 notify_readiness = true;
             }
         }
@@ -854,7 +936,6 @@ handshake_failed:
     }
     {
         std::lock_guard lock(mutex_);
-        handshake_done_ = true;
         connected_ = false;
         broken_ = true;
         connect_error_ = failure_error;
@@ -876,6 +957,10 @@ handshake_failed:
             cb_handle = static_cast<SRTSOCKET>(rec->protocol_socket_id);
         }
     }
+    {
+        std::lock_guard lock(mutex_);
+        handshake_done_ = true;
+    }
     cv_.notify_all();
     if (readiness_source_ != nullptr) {
         ReadinessSignal::notify(*readiness_source_);
@@ -891,8 +976,12 @@ handshake_failed:
                 reinterpret_cast<sockaddr*>(&addr_storage), &addr_len)
             == 0) {
             RuntimeCallbackScope scope;
-            cb(cb_opaque, cb_handle, failure_error,
-                reinterpret_cast<const sockaddr*>(&addr_storage), cb_token);
+            try {
+                cb(cb_opaque, cb_handle, failure_error,
+                    reinterpret_cast<const sockaddr*>(&addr_storage), cb_token);
+            } catch (...) {
+                // User callbacks must not unwind through the I/O thread.
+            }
         }
     }
 }
@@ -930,7 +1019,8 @@ void PeerAuthV2ConnectionRuntime::poll_timers(Clock::time_point now) noexcept
         }
         const bool was_broken = broken_;
         flush_timers_locked(now, to_send);
-        notify = !to_send.empty() || (!was_broken && broken_);
+        notify = playout_due_locked(now) || !to_send.empty()
+            || (!was_broken && broken_);
     }
     send_packets(to_send);
     if (notify) {
@@ -968,6 +1058,7 @@ void PeerAuthV2ConnectionRuntime::handle_connected_datagram_locked(
         }
         last_peer_activity_ = now;
         if (out.ack_advanced) {
+            last_tx_progress_ = now;
             stats_.note_control_received(ControlType::acknowledgement);
             const std::uint32_t una = session_->tx_rotation().snd_una_seq;
             for (auto it = tx_ttl_deadlines_.begin();
@@ -1000,7 +1091,17 @@ void PeerAuthV2ConnectionRuntime::handle_connected_datagram_locked(
             const std::uint16_t itype =
                 static_cast<std::uint16_t>((iw0 >> 16U) & 0x7fffU);
             const auto cif = inner.subspan(srt_header_size);
-            if (itype == ctrl_type_nak) {
+            if (itype == ctrl_type_ack && cif.size() >= 16U
+                && read_u32_be(cif, 0U)
+                    == session_->tx_rotation().snd_una_seq) {
+                // A reordered window update at the same cumulative position
+                // can only return credit, never take it back.
+                const auto available = std::min(
+                    read_u32_be(cif, 12U), session_->negotiated_flow_window());
+                peer_window_ = out.ack_advanced
+                    ? available
+                    : std::max(peer_window_, available);
+            } else if (itype == ctrl_type_nak) {
                 stats_.note_control_received(
                     ControlType::negative_acknowledgement);
                 handle_nak_locked(cif, to_send);
@@ -1009,11 +1110,23 @@ void PeerAuthV2ConnectionRuntime::handle_connected_datagram_locked(
                 mark_broken_locked(true);
             } else if (itype == ctrl_type_keepalive) {
                 stats_.note_control_received(ControlType::keepalive);
+                // Refresh a lost cumulative ACK or window update on idle links.
+                if (runtime_->rx_delivery().rx_next_seq
+                    != session_->peer_initial_seq_31()) {
+                    ack_dirty_ = true;
+                }
             }
         }
         return;
     }
 
+    // Reserve room for every missing position before an out-of-order
+    // packet. The reorder buffer and unread application data share one bound.
+    const auto ahead = peer_authentication_v2::seq_dist_31(
+        runtime_->rx_delivery().rx_next_seq, word0);
+    if (ahead + unread_packets_ >= session_->negotiated_flow_window()) {
+        return;
+    }
     // Data packet (F=0).
     const std::size_t loss_before = runtime_->rx_delivery().loss_list.size();
     auto out = runtime_->on_wire_data_packet(datagram, now_ms);
@@ -1044,20 +1157,7 @@ void PeerAuthV2ConnectionRuntime::handle_connected_datagram_locked(
         ++rx_packets_since_ack_;
         if (rx_packets_since_ack_ >= 16U
             || now - last_ack_sent_ >= ack_flush_interval) {
-            std::vector<std::byte> ack_pkt;
-            if (runtime_->build_wrapped_ack(
-                    static_cast<std::uint32_t>(now_ms * 1000ULL), ack_pkt)
-                == Error::none) {
-                try {
-                    to_send.push_back(std::move(ack_pkt));
-                    stats_.note_control_sent(ControlType::acknowledgement);
-                    last_acked_rx_next_seq_ = cur_rx_next;
-                    rx_packets_since_ack_ = 0U;
-                    ack_dirty_ = false;
-                    last_ack_sent_ = now;
-                } catch (...) {
-                }
-            }
+            queue_ack_locked(now, to_send);
         }
     }
 
@@ -1155,64 +1255,114 @@ void PeerAuthV2ConnectionRuntime::handle_nak_locked(
     }
 }
 
+PeerAuthV2ConnectionRuntime::Clock::time_point
+PeerAuthV2ConnectionRuntime::delivery_time_locked(
+    std::uint32_t timestamp) const noexcept
+{
+    // Extend the peer's wrapping microsecond timestamp to the epoch nearest
+    // the local session clock. This also handles long idle gaps between packets.
+    const auto now = Clock::now();
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::microseconds>(now - origin_);
+    const auto delta = static_cast<std::int32_t>(
+        timestamp - static_cast<std::uint32_t>(elapsed.count()));
+    return now + std::chrono::microseconds(delta) + receive_delay_;
+}
+
+bool PeerAuthV2ConnectionRuntime::readable_locked(
+    Clock::time_point now) const noexcept
+{
+    return !rx_messages_.empty()
+        && (receive_delay_.count() == 0
+            || rx_messages_.front().delivery_time <= now);
+}
+
+bool PeerAuthV2ConnectionRuntime::playout_due_locked(
+    Clock::time_point now) noexcept
+{
+    if (!playout_pending_ || !readable_locked(now)) {
+        return false;
+    }
+    playout_pending_ = false;
+    return true;
+}
+
 void PeerAuthV2ConnectionRuntime::ingest_delivered_locked(
     peer_authentication_v2::RxDeliveryWindowV2::DeliveryBatch&
         delivered) noexcept
 {
     try {
-        if (!message_api_) {
-            for (auto& pkt : delivered) {
-                rx_stream_bytes_.insert(rx_stream_bytes_.end(),
-                    pkt.payload.begin(), pkt.payload.end());
-            }
-            return;
-        }
         for (auto& pkt : delivered) {
-            if (pkt.pp == 3U) {
-                // Single-packet message.
-                reassembling_msg_ = false;
+            if (unread_packets_ >= session_->negotiated_flow_window()) {
+                mark_broken_locked(false);
+                return;
+            }
+            if (!message_api_ || pkt.pp == 3U || pkt.pp == 2U) {
+                unread_packets_ -= reassembly_packets_;
+                reassembly_packets_ = 0U;
                 reassembly_buf_.clear();
-                ReceivedMessage msg {};
-                msg.payload = std::move(pkt.payload);
-                msg.first_seq = pkt.seq;
-                msg.msg_no = pkt.msg_no;
-                msg.timestamp = pkt.timestamp;
-                rx_messages_.push_back(std::move(msg));
-            } else if (pkt.pp == 2U) {
-                // First packet of multi-packet message.
-                reassembling_msg_ = true;
-                reassembly_msg_no_ = pkt.msg_no;
-                reassembly_first_seq_ = pkt.seq;
-                reassembly_timestamp_ = pkt.timestamp;
-                reassembly_buf_ = std::move(pkt.payload);
-            } else if (pkt.pp == 0U) {
-                // Middle packet.
-                if (reassembling_msg_ && pkt.msg_no == reassembly_msg_no_) {
-                    reassembly_buf_.insert(reassembly_buf_.end(),
-                        pkt.payload.begin(), pkt.payload.end());
-                } else {
-                    reassembling_msg_ = false;
-                    reassembly_buf_.clear();
+                if (message_api_ && pkt.pp == 2U) {
+                    reassembly_msg_no_ = pkt.msg_no;
+                    reassembly_first_seq_ = pkt.seq;
+                    reassembly_timestamp_ = pkt.timestamp;
+                    reassembly_buf_ = std::move(pkt.payload);
+                    ++reassembly_packets_;
+                    ++unread_packets_;
+                    continue;
                 }
-            } else if (pkt.pp == 1U) {
-                // Last packet.
-                if (reassembling_msg_ && pkt.msg_no == reassembly_msg_no_) {
-                    reassembly_buf_.insert(reassembly_buf_.end(),
-                        pkt.payload.begin(), pkt.payload.end());
-                    ReceivedMessage msg {};
-                    msg.payload = std::move(reassembly_buf_);
-                    msg.first_seq = reassembly_first_seq_;
-                    msg.msg_no = reassembly_msg_no_;
-                    msg.timestamp = reassembly_timestamp_;
-                    rx_messages_.push_back(std::move(msg));
+                rx_messages_.push_back({std::move(pkt.payload), pkt.seq,
+                    pkt.msg_no, delivery_time_locked(pkt.timestamp)});
+                ++unread_packets_;
+            } else if (reassembly_packets_ != 0U
+                && pkt.msg_no == reassembly_msg_no_) {
+                reassembly_buf_.insert(reassembly_buf_.end(),
+                    pkt.payload.begin(), pkt.payload.end());
+                ++reassembly_packets_;
+                ++unread_packets_;
+                if (pkt.pp == 1U) {
+                    rx_messages_.push_back({std::move(reassembly_buf_),
+                        reassembly_first_seq_, reassembly_msg_no_,
+                        delivery_time_locked(reassembly_timestamp_),
+                        reassembly_packets_});
+                    reassembly_packets_ = 0U;
                 }
-                reassembling_msg_ = false;
+            } else {
+                unread_packets_ -= reassembly_packets_;
+                reassembly_packets_ = 0U;
                 reassembly_buf_.clear();
             }
         }
+        playout_pending_ =
+            !rx_messages_.empty() && !readable_locked(Clock::now());
     } catch (...) {
-        reassembling_msg_ = false;
-        reassembly_buf_.clear();
+        // Never acknowledge delivery after failing to enqueue the payload.
+        mark_broken_locked(false);
+    }
+}
+
+void PeerAuthV2ConnectionRuntime::queue_ack_locked(Clock::time_point now,
+    std::vector<std::vector<std::byte>>& to_send) noexcept
+{
+    if (broken_) {
+        return;
+    }
+    std::vector<std::byte> packet;
+    const auto available = session_->negotiated_flow_window()
+        - static_cast<std::uint32_t>(unread_packets_);
+    if (runtime_->build_wrapped_ack(
+            static_cast<std::uint32_t>(monotonic_ms(now) * 1000ULL), packet,
+            available)
+        != Error::none) {
+        return;
+    }
+    try {
+        to_send.push_back(std::move(packet));
+        stats_.note_control_sent(ControlType::acknowledgement);
+        last_acked_rx_next_seq_ = runtime_->rx_delivery().rx_next_seq;
+        rx_packets_since_ack_ = 0U;
+        ack_dirty_ = false;
+        last_ack_sent_ = now;
+    } catch (...) {
     }
 }
 
@@ -1239,20 +1389,7 @@ void PeerAuthV2ConnectionRuntime::flush_timers_locked(Clock::time_point now,
     const std::uint32_t cur_rx_next = runtime_->rx_delivery().rx_next_seq;
     if ((ack_dirty_ || cur_rx_next != last_acked_rx_next_seq_)
         && now - last_ack_sent_ >= ack_flush_interval) {
-        std::vector<std::byte> ack_pkt;
-        if (runtime_->build_wrapped_ack(
-                static_cast<std::uint32_t>(now_ms * 1000ULL), ack_pkt)
-            == Error::none) {
-            try {
-                to_send.push_back(std::move(ack_pkt));
-                stats_.note_control_sent(ControlType::acknowledgement);
-                last_acked_rx_next_seq_ = cur_rx_next;
-                rx_packets_since_ack_ = 0U;
-                ack_dirty_ = false;
-                last_ack_sent_ = now;
-            } catch (...) {
-            }
-        }
+        queue_ack_locked(now, to_send);
     }
 
     // Periodic NAK retry if gaps remain unrecovered.
@@ -1323,8 +1460,22 @@ void PeerAuthV2ConnectionRuntime::flush_timers_locked(Clock::time_point now,
         }
     }
 
-    // Keepalive every 1 second to prevent peer idle timeout.
-    if (now - last_keepalive_sent_ >= keepalive_interval) {
+    // A missing final DATA packet produces no gap and thus no NAK.
+    // Probe only the oldest outstanding position, using the ARQ cache.
+    const auto retry =
+        std::max(std::chrono::milliseconds(200), session_->smoothed_rtt() * 4);
+    const bool stalled =
+        !tx_unacked_payload_sizes_.empty() && now - last_tx_progress_ >= retry;
+    if (stalled) {
+        std::array<std::byte, 4> request {};
+        write_u32_be(request, 0U, session_->tx_rotation().snd_una_seq);
+        handle_nak_locked(request, to_send);
+        last_tx_progress_ = now;
+    }
+
+    // Prompt an authenticated ACK refresh on a stalled flight as well
+    // as on idle links. A replayed DATA packet alone cannot do this.
+    if (stalled || now - last_keepalive_sent_ >= keepalive_interval) {
         try {
             const auto inner_ka = encode_inner_control(ctrl_type_keepalive, 0U,
                 static_cast<std::uint32_t>(now_ms * 1000ULL),
@@ -1374,138 +1525,167 @@ MessageIoResult PeerAuthV2ConnectionRuntime::send_message(
     SequenceNumber first_seq {};
     bool first_chunk = true;
 
+    const auto finish = [&](MessageIoStatus status) {
+        if (!message_api_ && offset != 0U) {
+            res.status = MessageIoStatus::success;
+            res.bytes = offset;
+        } else {
+            res.status = status;
+        }
+        return res;
+    };
+
+    std::vector<std::vector<std::byte>> to_send;
+    std::unique_lock lock(mutex_);
     while (offset < bytes.size()) {
-        std::vector<std::vector<std::byte>> to_send;
-        {
-            std::unique_lock lock(mutex_);
-            for (;;) {
-                if (local_closed_) {
-                    res.status = MessageIoStatus::local_closed;
-                    return res;
-                }
-                if (peer_closed_) {
-                    res.status = MessageIoStatus::peer_closed;
-                    return res;
-                }
-                if (broken_ || !connected_ || runtime_ == nullptr
-                    || session_ == nullptr || runtime_->aborted()) {
-                    res.status = MessageIoStatus::broken;
-                    return res;
-                }
-                if (!session_->publication_gate().tx_enabled()) {
-                    res.status = MessageIoStatus::invalid_state;
-                    return res;
-                }
-                if (!runtime_->can_queue_message(msg_ttl_milliseconds)) {
-                    res.status = MessageIoStatus::invalid_state;
-                    return res;
-                }
-                if (tx_can_accept_locked()) {
-                    break;
-                }
-                if (!blocking) {
-                    if (readiness_source_ != nullptr) {
-                        readiness_source_->note_not_ready(SRT_EPOLL_OUT);
-                    }
-                    if (offset > 0U) {
-                        break;
-                    }
-                    res.status = MessageIoStatus::would_block;
-                    return res;
-                }
-                if (deadline.has_value()) {
-                    if (cv_.wait_until(lock, *deadline)
-                        == std::cv_status::timeout) {
-                        res.status = MessageIoStatus::timeout;
-                        return res;
-                    }
-                } else {
-                    cv_.wait(lock);
-                }
+        for (;;) {
+            if (local_closed_) {
+                return finish(MessageIoStatus::local_closed);
             }
-
-            if (first_chunk) {
-                msg_no = next_msg_no_;
-                next_msg_no_ =
-                    (next_msg_no_ >= 0x03ffffffU) ? 1U : (next_msg_no_ + 1U);
+            if (peer_closed_) {
+                return finish(MessageIoStatus::peer_closed);
             }
-
-            const std::size_t chunk_len =
-                std::min<std::size_t>(bytes.size() - offset, max_payload_size_);
-            const bool is_last = (offset + chunk_len == bytes.size());
-            std::uint8_t pp = 0U;
-            if (first_chunk && is_last) {
-                pp = 3U;
-            } else if (first_chunk) {
-                pp = 2U;
-            } else if (is_last) {
-                pp = 1U;
+            if (broken_ || !connected_ || runtime_ == nullptr
+                || session_ == nullptr || runtime_->aborted()) {
+                return finish(MessageIoStatus::broken);
+            }
+            if (!session_->publication_gate().tx_enabled()) {
+                return finish(MessageIoStatus::invalid_state);
+            }
+            if (!runtime_->can_queue_message(msg_ttl_milliseconds)) {
+                return finish(MessageIoStatus::invalid_state);
+            }
+            // Reserve the whole message before sealing its first fragment.
+            // Keep the lock across fragments to prevent interleaved writes.
+            const auto needed = message_api_
+                ? 1U + (bytes.size() - offset - 1U) / max_payload_size_
+                : 1U;
+            if (needed > session_->negotiated_flow_window()
+                || needed > session_->tx_rotation().ceiling_per_sek) {
+                return finish(MessageIoStatus::buffer_too_small);
+            }
+            if (tx_can_accept_locked(needed)) {
+                break;
+            }
+            if (!blocking) {
+                if (readiness_source_ != nullptr) {
+                    readiness_source_->note_not_ready(SRT_EPOLL_OUT);
+                }
+                return finish(MessageIoStatus::would_block);
+            }
+            if (deadline.has_value()) {
+                if (cv_.wait_until(lock, *deadline)
+                    == std::cv_status::timeout) {
+                    return finish(MessageIoStatus::timeout);
+                }
             } else {
-                pp = 0U;
+                cv_.wait(lock);
             }
+        }
 
-            const auto now = Clock::now();
-            const std::uint64_t now_ms = monotonic_ms(now);
-            const std::uint32_t ts = source_time_microseconds > 0
-                ? static_cast<std::uint32_t>(source_time_microseconds)
-                : static_cast<std::uint32_t>(now_ms * 1000ULL);
-            auto sealed = runtime_->seal_data_packet(pp, in_order, msg_no, ts,
-                bytes.subspan(offset, chunk_len), now_ms);
-            for (auto& ctrl : sealed.outgoing_controls) {
-                try {
-                    to_send.push_back(std::move(ctrl));
-                } catch (...) {
-                }
-            }
-            if (sealed.error == Error::would_block) {
-                if (!to_send.empty()) {
-                    lock.unlock();
-                    send_packets(to_send);
-                    continue;
-                }
-                if (!blocking) {
-                    if (readiness_source_ != nullptr) {
-                        readiness_source_->note_not_ready(SRT_EPOLL_OUT);
-                    }
-                    res.status = MessageIoStatus::would_block;
-                    return res;
-                }
-                if (deadline.has_value()) {
-                    if (cv_.wait_until(lock, *deadline)
-                        == std::cv_status::timeout) {
-                        res.status = MessageIoStatus::timeout;
-                        return res;
-                    }
-                } else {
-                    cv_.wait(lock);
-                }
-                continue;
-            }
-            if (sealed.error != Error::none) {
-                mark_broken_locked(false);
-                res.status = MessageIoStatus::broken;
-                return res;
-            }
-            if (first_chunk) {
-                first_seq = SequenceNumber {sealed.seq_31};
-                first_chunk = false;
-            }
+        if (first_chunk) {
+            msg_no = next_msg_no_;
+            next_msg_no_ =
+                (next_msg_no_ >= 0x03ffffffU) ? 1U : (next_msg_no_ + 1U);
+        }
+
+        const std::size_t chunk_len =
+            std::min<std::size_t>(bytes.size() - offset, max_payload_size_);
+        const bool is_last = (offset + chunk_len == bytes.size());
+        std::uint8_t pp = 0U;
+        if (first_chunk && is_last) {
+            pp = 3U;
+        } else if (first_chunk) {
+            pp = 2U;
+        } else if (is_last) {
+            pp = 1U;
+        } else {
+            pp = 0U;
+        }
+
+        const auto now = Clock::now();
+        const std::uint64_t now_ms = monotonic_ms(now);
+        const auto origin_us =
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                origin_.time_since_epoch())
+                .count();
+        const auto source_us = source_time_microseconds > 0
+            ? source_time_microseconds
+            : std::chrono::duration_cast<std::chrono::microseconds>(
+                  now.time_since_epoch())
+                  .count();
+        const auto ts = static_cast<std::uint32_t>(
+            std::max<std::int64_t>(0, source_us - origin_us));
+        auto sealed = runtime_->seal_data_packet(
+            pp, in_order, msg_no, ts, bytes.subspan(offset, chunk_len), now_ms);
+        for (auto& ctrl : sealed.outgoing_controls) {
             try {
-                tx_unacked_payload_sizes_[sealed.seq_31] = chunk_len;
-                if (msg_ttl_milliseconds >= 0) {
-                    tx_ttl_deadlines_[sealed.seq_31] =
-                        now + std::chrono::milliseconds(msg_ttl_milliseconds);
-                }
-                to_send.push_back(std::move(sealed.wire_packet));
+                to_send.push_back(std::move(ctrl));
             } catch (...) {
                 mark_broken_locked(false);
-                res.status = MessageIoStatus::broken;
-                return res;
+                return finish(MessageIoStatus::broken);
             }
-            stats_.note_data_sent(chunk_len, false);
-            offset += chunk_len;
         }
-        send_packets(to_send);
+        if (sealed.error == Error::would_block) {
+            if (!to_send.empty()) {
+                lock.unlock();
+                send_packets(to_send);
+                to_send.clear();
+                lock.lock();
+                continue;
+            }
+            if (!blocking) {
+                if (readiness_source_ != nullptr) {
+                    readiness_source_->note_not_ready(SRT_EPOLL_OUT);
+                }
+                return finish(MessageIoStatus::would_block);
+            }
+            if (deadline.has_value()) {
+                if (cv_.wait_until(lock, *deadline)
+                    == std::cv_status::timeout) {
+                    return finish(MessageIoStatus::timeout);
+                }
+            } else {
+                cv_.wait(lock);
+            }
+            continue;
+        }
+        if (sealed.error != Error::none) {
+            mark_broken_locked(false);
+            return finish(MessageIoStatus::broken);
+        }
+        if (first_chunk) {
+            first_seq = SequenceNumber {sealed.seq_31};
+            first_chunk = false;
+        }
+        try {
+            if (tx_unacked_payload_sizes_.empty()) {
+                last_tx_progress_ = now;
+            }
+            tx_unacked_payload_sizes_[sealed.seq_31] = chunk_len;
+            if (msg_ttl_milliseconds >= 0) {
+                tx_ttl_deadlines_[sealed.seq_31] =
+                    now + std::chrono::milliseconds(msg_ttl_milliseconds);
+            }
+            to_send.push_back(std::move(sealed.wire_packet));
+        } catch (...) {
+            mark_broken_locked(false);
+            return finish(MessageIoStatus::broken);
+        }
+        stats_.note_data_sent(chunk_len, false);
+        offset += chunk_len;
+        if (!tx_can_accept_locked()) {
+            readiness_source_->note_not_ready(SRT_EPOLL_OUT);
+            ReadinessSignal::notify(*readiness_source_);
+        }
+        if (!message_api_ || is_last) {
+            lock.unlock();
+            send_packets(to_send);
+            to_send.clear();
+            if (!is_last) {
+                lock.lock();
+            }
+        }
     }
 
     res.status = MessageIoStatus::success;
@@ -1542,9 +1722,17 @@ MessageIoResult PeerAuthV2ConnectionRuntime::receive_message(
             res.status = MessageIoStatus::invalid_state;
             return res;
         }
-        if (!rx_messages_.empty()) {
+        if (readable_locked(Clock::now())) {
             auto msg = std::move(rx_messages_.front());
             rx_messages_.pop_front();
+            unread_packets_ -= msg.packets;
+            ack_dirty_ = true;
+            playout_pending_ =
+                !rx_messages_.empty() && !readable_locked(Clock::now());
+            if (rx_messages_.empty() || playout_pending_) {
+                readiness_source_->note_not_ready(SRT_EPOLL_IN);
+                ReadinessSignal::notify(*readiness_source_);
+            }
             const std::size_t copy_len =
                 std::min(buffer.size(), msg.payload.size());
             if (copy_len > 0U) {
@@ -1555,10 +1743,12 @@ MessageIoResult PeerAuthV2ConnectionRuntime::receive_message(
             res.first_sequence = SequenceNumber {msg.first_seq};
             res.message_number = msg.msg_no;
             res.source_time_microseconds =
-                static_cast<std::int64_t>(msg.timestamp);
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    msg.delivery_time.time_since_epoch())
+                    .count();
             return res;
         }
-        if (peer_closed_) {
+        if (peer_closed_ && rx_messages_.empty()) {
             res.status = MessageIoStatus::peer_closed;
             return res;
         }
@@ -1574,7 +1764,10 @@ MessageIoResult PeerAuthV2ConnectionRuntime::receive_message(
             res.status = MessageIoStatus::would_block;
             return res;
         }
-        if (deadline.has_value()) {
+        if (!rx_messages_.empty()
+            && (!deadline || rx_messages_.front().delivery_time < *deadline)) {
+            cv_.wait_until(lock, rx_messages_.front().delivery_time);
+        } else if (deadline.has_value()) {
             if (cv_.wait_until(lock, *deadline) == std::cv_status::timeout) {
                 res.status = MessageIoStatus::timeout;
                 return res;
@@ -1605,18 +1798,34 @@ MessageIoResult PeerAuthV2ConnectionRuntime::receive_stream(
             res.status = MessageIoStatus::invalid_state;
             return res;
         }
-        if (!rx_stream_bytes_.empty()) {
-            const std::size_t copy_len =
-                std::min(buffer.size(), rx_stream_bytes_.size());
-            for (std::size_t i = 0U; i < copy_len; ++i) {
-                buffer[i] = rx_stream_bytes_.front();
-                rx_stream_bytes_.pop_front();
+        if (readable_locked(Clock::now())) {
+            while (res.bytes < buffer.size() && readable_locked(Clock::now())) {
+                const auto& chunk = rx_messages_.front().payload;
+                const auto count = std::min(
+                    buffer.size() - res.bytes, chunk.size() - stream_offset_);
+                if (count != 0U) {
+                    std::memcpy(buffer.data() + res.bytes,
+                        chunk.data() + stream_offset_, count);
+                }
+                res.bytes += count;
+                stream_offset_ += count;
+                if (stream_offset_ == chunk.size()) {
+                    rx_messages_.pop_front();
+                    stream_offset_ = 0U;
+                    --unread_packets_;
+                    ack_dirty_ = true;
+                }
+            }
+            playout_pending_ =
+                !rx_messages_.empty() && !readable_locked(Clock::now());
+            if (rx_messages_.empty() || playout_pending_) {
+                readiness_source_->note_not_ready(SRT_EPOLL_IN);
+                ReadinessSignal::notify(*readiness_source_);
             }
             res.status = MessageIoStatus::success;
-            res.bytes = copy_len;
             return res;
         }
-        if (peer_closed_) {
+        if (peer_closed_ && rx_messages_.empty()) {
             res.status = MessageIoStatus::peer_closed;
             return res;
         }
@@ -1632,7 +1841,10 @@ MessageIoResult PeerAuthV2ConnectionRuntime::receive_stream(
             res.status = MessageIoStatus::would_block;
             return res;
         }
-        if (deadline.has_value()) {
+        if (!rx_messages_.empty()
+            && (!deadline || rx_messages_.front().delivery_time < *deadline)) {
+            cv_.wait_until(lock, rx_messages_.front().delivery_time);
+        } else if (deadline.has_value()) {
             if (cv_.wait_until(lock, *deadline) == std::cv_status::timeout) {
                 res.status = MessageIoStatus::timeout;
                 return res;
@@ -1650,11 +1862,10 @@ SocketReadinessSnapshot PeerAuthV2ConnectionRuntime::readiness(
     snap.exists = true;
     snap.source = readiness_source_;
     std::lock_guard lock(mutex_);
-    const bool has_rx =
-        message_api_ ? !rx_messages_.empty() : !rx_stream_bytes_.empty();
+    const bool has_rx = readable_locked(Clock::now());
     const bool is_term = socket_broken || broken_ || local_closed_
         || (runtime_ != nullptr && runtime_->aborted());
-    if (has_rx || peer_closed_) {
+    if (has_rx || (peer_closed_ && rx_messages_.empty())) {
         snap.events |= SRT_EPOLL_IN;
     }
     if (is_term) {
@@ -1691,9 +1902,8 @@ std::int32_t PeerAuthV2ConnectionRuntime::snd_data_packets() const noexcept
 std::int32_t PeerAuthV2ConnectionRuntime::rcv_data_packets() const noexcept
 {
     std::lock_guard lock(mutex_);
-    const std::size_t count = message_api_
-        ? rx_messages_.size()
-        : (rx_stream_bytes_.empty() ? 0U : 1U);
+    const std::size_t count = unread_packets_
+        + (runtime_ ? runtime_->rx_delivery().rx_buf.size() : 0U);
     return static_cast<std::int32_t>(std::min<std::size_t>(count,
         static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())));
 }
@@ -1725,9 +1935,8 @@ void PeerAuthV2ConnectionRuntime::populate_statistics(
         (void)seq;
         inst.sender_buffer_bytes += sz;
     }
-    inst.receiver_buffer_packets = message_api_
-        ? rx_messages_.size()
-        : (rx_stream_bytes_.empty() ? 0U : 1U);
+    inst.receiver_buffer_packets = unread_packets_
+        + (runtime_ ? runtime_->rx_delivery().rx_buf.size() : 0U);
     if (session_ != nullptr) {
         const auto& tx = session_->tx_rotation();
         inst.packets_in_flight =
@@ -1738,6 +1947,36 @@ void PeerAuthV2ConnectionRuntime::populate_statistics(
         static_cast<std::uint64_t>(std::max<std::int64_t>(0, srt_time_now()));
     const auto snap = stats_.snapshot(now_us, inst, clear);
     populate_trace_statistics(snap, output);
+}
+
+bool PeerAuthV2ConnectionRuntime::finish_admission(int reason) noexcept
+{
+    std::lock_guard lock(mutex_);
+    if (local_closed_ || session_ == nullptr) {
+        return false;
+    }
+    try {
+        const auto now = Clock::now();
+        auto inner =
+            encode_inner_control(reason == SRT_REJ_UNKNOWN ? ctrl_type_keepalive
+                                                           : ctrl_type_shutdown,
+                0U, static_cast<std::uint32_t>(monotonic_ms(now) * 1000ULL),
+                session_->peer_socket_id());
+        write_u32_be(inner, 4U, static_cast<std::uint32_t>(reason));
+        std::vector<std::byte> packet;
+        if (session_->seal_control(inner, packet) != Error::none) {
+            return false;
+        }
+        if (!channel_->send_datagram(packet, peer_endpoint_)) {
+            return false;
+        }
+        connected_ = reason == SRT_REJ_UNKNOWN;
+        rejection_reason_ = reason;
+        last_keepalive_sent_ = now;
+        return connected_;
+    } catch (...) {
+        return false;
+    }
 }
 
 void PeerAuthV2ConnectionRuntime::close() noexcept
@@ -1753,7 +1992,11 @@ void PeerAuthV2ConnectionRuntime::close() noexcept
         }
         local_closed_ = true;
         handshake_done_ = true;
-        if (connected_ && !broken_ && session_ != nullptr && runtime_ != nullptr
+        // Closing the provisional socket inside the callback also rejects
+        // admission. Avoid a second SHUTDOWN after an explicit rejection.
+        if ((connected_
+                || (!is_caller_ && rejection_reason_ == SRT_REJ_UNKNOWN))
+            && !broken_ && session_ != nullptr && runtime_ != nullptr
             && !runtime_->aborted()) {
             try {
                 const auto inner = encode_inner_control(ctrl_type_shutdown, 0U,
@@ -1790,7 +2033,7 @@ void PeerAuthV2ConnectionRuntime::close() noexcept
         runtime_.reset();
         session_.reset();
         rx_messages_.clear();
-        rx_stream_bytes_.clear();
+        unread_packets_ = 0U;
         tx_ttl_deadlines_.clear();
         tx_unacked_payload_sizes_.clear();
     }
@@ -1896,12 +2139,16 @@ SRTSOCKET PeerAuthV2ListenerRuntime::pop(
         handle = front.handle;
         peer = front.peer;
         remaining = accept_queue_.size();
-    }
-    if (const auto rec = listener_.lock()) {
-        rec->pending_accepts.store(remaining, std::memory_order_release);
-        if (remaining == 0U && rec->readiness_source != nullptr) {
-            rec->readiness_source->note_not_ready(SRT_EPOLL_IN);
+        if (const auto rec = listener_.lock()) {
+            rec->pending_accepts.store(remaining, std::memory_order_release);
+            source = rec->readiness_source;
+            if (remaining == 0U && source != nullptr) {
+                source->note_not_ready(SRT_EPOLL_IN);
+            }
         }
+    }
+    if (source != nullptr) {
+        ReadinessSignal::notify(*source);
     }
     return handle;
 }
@@ -2256,50 +2503,84 @@ void PeerAuthV2ListenerRuntime::publish_connected_child(
         child_rec->peer_srt_version = session->peer_srt_version();
         child_rec->open_time_microseconds = srt_time_now();
         child_rec->peer_auth_v2_session = session;
+        child_rec->negotiated_live_options = negotiated_options(*session);
+        auto& options = child_rec->peer_auth_v2_options;
+        options.suite_id = static_cast<std::int32_t>(session->suite_id());
+        options.direction_mask = static_cast<std::int32_t>(
+            session->mode_flags() & ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX);
+        options.ipv6_prefix_bits = pool_config_.ipv6_prefix_bits;
+        options.allow_self_key = pool_config_.listener_template.allow_self_key;
         child_rec->peer_auth_v2_runtime = child_rt;
-        child_rec->state = SRTS_CONNECTED;
+        child_rec->state = SRTS_CONNECTING;
+        child_rec->listen_callback_active = listen_cb != nullptr;
     }
 
+    int cb_rc = 0;
     if (listen_cb != nullptr) {
         sockaddr_storage addr_storage {};
         int addr_len = static_cast<int>(sizeof(addr_storage));
-        int cb_rc = -1;
+        cb_rc = -1;
         if (write_ip_endpoint(
                 peer, reinterpret_cast<sockaddr*>(&addr_storage), &addr_len)
             == 0) {
             const std::string& sid = session->peer_stream_id();
             RuntimeCallbackScope scope;
-            cb_rc = listen_cb(listen_cb_opaque, child_handle, 5,
-                reinterpret_cast<const sockaddr*>(&addr_storage),
-                sid.empty() ? nullptr : sid.c_str());
-        }
-        if (cb_rc != 0) {
-            SocketRegistry::instance().close(child_handle);
-            return;
+            try {
+                cb_rc = listen_cb(listen_cb_opaque, child_handle, 5,
+                    reinterpret_cast<const sockaddr*>(&addr_storage),
+                    sid.empty() ? nullptr : sid.c_str());
+            } catch (...) {
+                cb_rc = -1;
+            }
         }
     }
 
-    std::size_t queue_size = 0U;
+    int reason = SRT_REJ_UNKNOWN;
+    {
+        std::lock_guard lock(child_rec->mutex);
+        child_rec->listen_callback_active = false;
+        if (cb_rc != 0 || child_rec->state != SRTS_CONNECTING) {
+            reason = child_rec->rejection_reason != SRT_REJ_UNKNOWN
+                ? child_rec->rejection_reason
+                : SRT_REJ_PEER;
+        } else {
+            child_rec->state = SRTS_CONNECTED;
+        }
+    }
+
     bool accepted_into_queue = false;
     {
         std::lock_guard lock(mutex_);
-        if (accepting_ && accept_queue_.size() < accept_capacity_) {
+        if (reason == SRT_REJ_UNKNOWN
+            && (!accepting_ || accept_queue_.size() >= accept_capacity_)) {
+            reason = SRT_REJ_BACKLOG;
+        }
+        if (reason == SRT_REJ_UNKNOWN) {
             try {
                 children_[accepted_socket_id] = child_rt;
                 accept_queue_.push_back({child_handle, peer});
-                queue_size = accept_queue_.size();
-                accepted_into_queue = true;
+                accepted_into_queue =
+                    child_rt->finish_admission(SRT_REJ_UNKNOWN);
+                if (accepted_into_queue) {
+                    listener_rec->pending_accepts.store(
+                        accept_queue_.size(), std::memory_order_release);
+                } else {
+                    accept_queue_.pop_back();
+                    children_.erase(accepted_socket_id);
+                    reason = SRT_REJ_RESOURCE;
+                }
             } catch (...) {
+                reason = SRT_REJ_RESOURCE;
                 children_.erase(accepted_socket_id);
             }
         }
     }
     if (!accepted_into_queue) {
+        (void)child_rt->finish_admission(reason);
         SocketRegistry::instance().close(child_handle);
         return;
     }
 
-    listener_rec->pending_accepts.store(queue_size, std::memory_order_release);
     accept_cv_.notify_one();
     if (listener_rec->readiness_source != nullptr) {
         ReadinessSignal::notify(*listener_rec->readiness_source);

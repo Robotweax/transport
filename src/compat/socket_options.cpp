@@ -915,7 +915,7 @@ int get_socket_option(
 #endif
     case SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID: {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
-        if (socket.state != SRTS_CONNECTED
+        if ((socket.state != SRTS_CONNECTED && !socket.listen_callback_active)
             || socket.peer_auth_v2_session == nullptr
             || !socket.peer_auth_v2_session->publication_gate().connected()) {
             return unsupported_option();

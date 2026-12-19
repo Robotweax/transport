@@ -811,14 +811,25 @@ PeerAuthenticationV2Runtime::on_runtime_control(
     return out;
 }
 
-Error PeerAuthenticationV2Runtime::build_wrapped_ack(
-    std::uint32_t timestamp, std::vector<std::byte>& wrapped_out) noexcept
+Error PeerAuthenticationV2Runtime::build_wrapped_ack(std::uint32_t timestamp,
+    std::vector<std::byte>& wrapped_out,
+    std::optional<std::uint32_t> available_packets) noexcept
 {
     if (!initialized_ || aborted_ || session_ == nullptr) {
         return Error::invalid_state;
     }
-    std::array<std::byte, srt_header_size + 4U> inner {};
+    // A small SRT ACK adds RTT, RTT variance and available receive slots
+    // to the cumulative sequence number. Keep the lite ACK for other users.
+    std::array<std::byte, srt_header_size + 16U> inner {};
     std::span<std::byte> dst {inner};
+    if (available_packets) {
+        write_u32_be(dst, 20U,
+            static_cast<std::uint32_t>(
+                session_->smoothed_rtt().count() * 1000));
+        write_u32_be(dst, 28U, *available_packets);
+    } else {
+        dst = dst.first(srt_header_size + 4U);
+    }
     const std::uint32_t word0 =
         0x80000000U | (static_cast<std::uint32_t>(ctrl_type_ack) << 16U);
     write_u32_be(dst, 0U, word0);
@@ -826,7 +837,7 @@ Error PeerAuthenticationV2Runtime::build_wrapped_ack(
     write_u32_be(dst, 8U, timestamp);
     write_u32_be(dst, 12U, session_->peer_socket_id_);
     write_u32_be(dst, 16U, rx_delivery_.rx_next_seq & 0x7fffffffU);
-    return session_->seal_control(inner, wrapped_out);
+    return session_->seal_control(dst, wrapped_out);
 }
 
 Error PeerAuthenticationV2Runtime::tick(std::uint64_t now_ms,

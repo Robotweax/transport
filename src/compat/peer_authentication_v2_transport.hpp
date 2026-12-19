@@ -3,6 +3,7 @@
 
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
 
+#include "compat/monotonic_sync.hpp"
 #include "compat/public_socket_options.hpp"
 #include "compat/readiness.hpp"
 #include "compat/statistics.hpp"
@@ -13,7 +14,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -102,6 +102,7 @@ public:
         return session_;
     }
 
+    [[nodiscard]] bool finish_admission(int reason) noexcept;
     void close() noexcept;
 
     // Listener-child ingress and periodic timer hooks driven exclusively by
@@ -115,7 +116,8 @@ private:
         std::vector<std::byte> payload;
         std::uint32_t first_seq = 0U;
         std::uint32_t msg_no = 0U;
-        std::uint32_t timestamp = 0U;
+        Clock::time_point delivery_time {};
+        std::size_t packets = 1U;
     };
 
     PeerAuthV2ConnectionRuntime() = default;
@@ -134,7 +136,14 @@ private:
     void mark_broken_locked(bool peer_shutdown) noexcept;
     void send_packets(
         const std::vector<std::vector<std::byte>>& packets) noexcept;
-    [[nodiscard]] bool tx_can_accept_locked() const noexcept;
+    [[nodiscard]] bool tx_can_accept_locked(
+        std::size_t count = 1U) const noexcept;
+    [[nodiscard]] Clock::time_point delivery_time_locked(
+        std::uint32_t timestamp) const noexcept;
+    [[nodiscard]] bool readable_locked(Clock::time_point now) const noexcept;
+    [[nodiscard]] bool playout_due_locked(Clock::time_point now) noexcept;
+    void queue_ack_locked(Clock::time_point now,
+        std::vector<std::vector<std::byte>>& to_send) noexcept;
     [[nodiscard]] std::uint64_t monotonic_ms(
         Clock::time_point now) const noexcept;
 
@@ -153,12 +162,13 @@ private:
     std::uint32_t local_socket_id_ = 0U;
 
     mutable std::mutex mutex_;
-    std::condition_variable cv_;
+    MonotonicConditionVariable cv_;
     std::thread worker_;
     std::atomic_bool stop_requested_ {false};
 
     Clock::time_point origin_ {};
     Clock::time_point last_peer_activity_ {};
+    Clock::time_point last_tx_progress_ {};
     Clock::time_point last_ack_sent_ {};
     Clock::time_point last_nak_sent_ {};
     Clock::time_point last_keepalive_sent_ {};
@@ -180,16 +190,20 @@ private:
     std::uint32_t last_acked_rx_next_seq_ = 0U;
     std::uint32_t rx_packets_since_ack_ = 0U;
     bool ack_dirty_ = false;
+    bool playout_pending_ = false;
+    std::chrono::milliseconds receive_delay_ {};
+    std::uint32_t peer_window_ = 0U;
+    std::size_t unread_packets_ = 0U;
+    std::size_t reassembly_packets_ = 0U;
 
     // Multi-packet message reassembly buffer (message_api_ == true).
-    bool reassembling_msg_ = false;
     std::uint32_t reassembly_msg_no_ = 0U;
     std::uint32_t reassembly_first_seq_ = 0U;
     std::uint32_t reassembly_timestamp_ = 0U;
     std::vector<std::byte> reassembly_buf_;
 
     std::deque<ReceivedMessage> rx_messages_;
-    std::deque<std::byte> rx_stream_bytes_;
+    std::size_t stream_offset_ = 0U;
 
     // Mode-2 finite-TTL TX expiration deadlines indexed by 31-bit seq.
     std::map<std::uint32_t, Clock::time_point> tx_ttl_deadlines_;
@@ -253,7 +267,7 @@ private:
     peer_authentication_v2::SetupContextPoolV2 pool_;
 
     mutable std::mutex mutex_;
-    std::condition_variable accept_cv_;
+    MonotonicConditionVariable accept_cv_;
     std::size_t accept_capacity_ = 16U;
     std::deque<PendingAccept> accept_queue_;
     std::unordered_map<std::uint32_t,
