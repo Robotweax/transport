@@ -1759,7 +1759,9 @@ TEST(sensor_profile_crosses_a_real_udp_fault_relay_without_arq)
     SRT_TRACEBSTATS receiver_statistics {};
     const auto acknowledgement_deadline = std::chrono::steady_clock::now() + 1s;
     do {
-        REQUIRE_EQ(srt_bstats(caller, &sender_statistics, 0), 0);
+        // Check the current queue. The moving average can stay nonzero
+        // past the deadline even after the final ACK drained the buffer.
+        REQUIRE_EQ(srt_bistats(caller, &sender_statistics, 0, 1), 0);
         if (sender_statistics.pktSndBuf == 0) {
             break;
         }
