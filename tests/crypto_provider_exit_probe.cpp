@@ -40,13 +40,7 @@ void use_provider_forever()
         auto& provider = robotweax::srt::default_crypto_provider();
         const auto error = provider.random_bytes(bytes);
         provider.secure_erase(bytes);
-#ifdef ROBOTWEAX_SRT_PROBE_MBEDTLS
-        const bool expected = in_finalizer
-            ? error == robotweax::srt::Error::cryptographic_failure
-            : error == robotweax::srt::Error::none;
-#else
         const bool expected = error == robotweax::srt::Error::none;
-#endif
         if (in_finalizer && expected)
             finalizer_observed.store(true, std::memory_order_release);
         std::this_thread::yield();

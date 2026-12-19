@@ -23,7 +23,7 @@ replay rules for `KMRSP`, `FEC` and controls are outside these claims, and
 Rendezvous role resolution is not modelled. C++20 implementation properties are qualified via
 deterministic known-answer and wire-tampering suites, `LibFuzzer`
 (`fuzz_acp1_control_open`), `ASan`/`UBSan`, cross-provider (`OpenSSL` /
-`Mbed TLS` / `BCrypt`) interop, the
+`BCrypt`) interop, the
 [whole-repository security source review](security-review-2026-11-04.md), and
 maintainer + AI-assisted cryptographic source audit. **Provenance disclosure:**
 ACP1 has **not** undergone an external third-party human cryptographic audit.
@@ -430,8 +430,10 @@ clock/deadline separation, final-proof loss and real-wire tampering. The isolate
 provider matrix creates a fresh paired member during a 512-message bidirectional
 transfer and retires the original path.
 The optional fuzz target exercises raw and locally signed envelope inputs under
-ASan/UBSan. OpenSSL/Mbed TLS cross-provider peers exercise bidirectional rotation
-for 16/24/32-byte DATA keys in Caller/Listener, Rendezvous and both group modes. Windows BCrypt qualification remains CI-dependent.
+ASan/UBSan. On Linux CI, two processes of the installed OpenSSL build exercise
+bidirectional rotation for 16/24/32-byte DATA keys in Caller/Listener,
+Rendezvous and both group modes (`interop/run_crypto_session_peers.py`).
+OpenSSL/BCrypt cross-provider peers run on Windows x64 CI.
 
 These are implementation checks, not independent cryptographic review. Review
 must assess KDF strength/key separation, negotiation/transcript coverage,

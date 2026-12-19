@@ -108,7 +108,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--backend", choices=["openssl", "mbedtls", "bcrypt"], required=True)
+    parser.add_argument("--backend", choices=["openssl", "bcrypt"], required=True)
     parser.add_argument("--config", default="Release")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)

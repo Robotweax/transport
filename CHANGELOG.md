@@ -6,6 +6,14 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Removed the deprecated `ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` (`Mbed TLS 3.6.x`)
+  crypto backend, its `FindMbedTLS.cmake` module, qualification harnesses, and
+  CI jobs ahead of the March 2027 Mbed TLS 3.6 LTS upstream end-of-life.
+  Configuring with `-DROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` now fails fast with
+  a migration diagnostic pointing to the default `openssl` backend or Windows
+  x64 `bcrypt`. `ROBOTWEAX_SRT_CRYPTO_BACKEND_MBEDTLS` (`3`) remains defined in
+  `<srt/srt.h>` as a retired, reserved constant for ABI stability.
+
 ## 0.5.2 — Broadcast Platform extensions, transport hardening, and ABI 0.5 drop-in gates
 
 - Shared-library ABI line remains `0.5` with the exact 97 exported C symbols and

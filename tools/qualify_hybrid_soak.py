@@ -116,7 +116,7 @@ def main() -> None:
             if required not in cache.splitlines():
                 raise ValueError("required configuration missing: " + required)
         backend = re.search(r"^ROBOTWEAX_SRT_CRYPTO_BACKEND:STRING=(.+)$", cache, re.MULTILINE)
-        if not backend or backend[1] not in {"openssl", "mbedtls", "bcrypt"}:
+        if not backend or backend[1] not in {"openssl", "bcrypt"}:
             raise ValueError("unsupported crypto backend")
         native = _multicast.binary(build, "", "robotweax_srt_tests", args.config)
         record.update(backend=backend[1], binary=str(native), binary_sha256=digest(native),
