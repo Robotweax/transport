@@ -1,0 +1,180 @@
+# Experimental PEERAUTH v2-KEM (hybrid post-quantum peer authentication)
+
+**Status: experimental, compile-time opt-in (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=OFF` by default).**
+This profile is outside the default build, the default shared-library ABI surface,
+and the Haivision SRT interoperability boundary. Enabling it requires
+`ENABLE_AEAD_API_PREVIEW=ON`, `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON`, and
+OpenSSL 3.5 or newer (which provides FIPS 203 ML-KEM-768 and ML-KEM-1024 alongside
+X25519, P-384, SHA-384, HMAC-SHA384, HKDF-SHA384, AES-256-KW, and AES-256-GCM).
+
+PEERAUTH v2-KEM is an independent hybrid post-quantum replacement for the
+classical P-256 [peer authentication](peer-authentication.md) protocol (`0x7f16`).
+It replaces signature-based authentication with an ephemeral-plus-static hybrid
+KEM handshake (`0x7f1a`) that provides both classical and post-quantum
+confidentiality, mutual pinned-key authentication, hybrid perfect forward secrecy
+(PFS), authenticated `ACP1 v2` (`0x7f05` version 2) runtime controls,
+`KMREQ_V2`/`KMRSP_V2` (`0x7f18`/`0x7f19`) key rotation, and a session key exporter.
+
+## Build option and zero-drift default
+
+Configure with OpenSSL >= 3.5 and opt in explicitly:
+
+```sh
+cmake -S . -B build-v2 \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DENABLE_AEAD_API_PREVIEW=ON \
+  -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
+  -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON \
+  -DROBOTWEAX_SRT_BUILD_TOOLS=ON \
+  -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
+  -DROBOTWEAX_SRT_BUILD_BENCHMARKS=ON
+```
+
+- When `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=OFF` (the default on every
+  platform and crypto backend), no PEERAUTH v2 translation units are compiled into
+  `librobotweax-srt`, the public C export manifest (`cmake/public-symbols.txt`)
+  is unchanged, and every `SRTO_ROBOTWEAX_PEERAUTH_V2_*` and
+  `SRTO_ROBOTWEAX_EXPORTER` socket option returns `SRT_EINVOP`.
+- On Mbed TLS and Windows BCrypt builds, enabling
+  `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON` fails at CMake configure
+  time because neither backend supplies ML-KEM.
+- PEERAUTH v2-KEM can be built alongside v1 PEERAUTH
+  (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`) or standalone (`OFF`).
+
+## Supported cryptographic suites
+
+| Suite name | Constant | Wire ID | Classical KEM | PQ KEM | KDF / MAC |
+| --- | --- | --- | --- | --- | --- |
+| `x25519-mlkem768` | `ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_X25519_MLKEM768` | `0x0002` | X25519 | ML-KEM-768 | HKDF-SHA384 / HMAC-SHA384 |
+| `p384-mlkem1024` | `ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_P384_MLKEM1024` | `0x0003` | P-384 | ML-KEM-1024 | HKDF-SHA384 / HMAC-SHA384 |
+
+Both suites derive 256-bit traffic keys (`AES-256-GCM`) wrapped with `AES-256-KW`
+and authenticate every runtime control packet under directional 384-bit
+`ACP1 v2` (`0x7f05`, `envelope_version = 2`) HMAC-SHA384-256 keys.
+
+## Protocol summary
+
+1. **Multi-slice `0x7f1a` handshake framing:**
+   Because ML-KEM encapsulation keys and ciphertexts exceed a single 1500-byte
+   UDP datagram, `M1` and `M2` are fragmented across bounded slices (up to 8
+   slices, 16-byte slice header, `M3` fits in a single datagram). Slice 0 carries
+   the 102-byte `M1` prefix so the listener performs zero-asymmetric-operation
+   admission (suite, `mode_flags`, pinned `key_id_C`, local `key_id_L`, bounded
+   64-slot setup pool, per-IP and configurable IPv6 prefix quotas, and anti-loopback
+   outbound nonce checks) before any KEM computation or multi-slice buffering.
+2. **3-flight hybrid KEM exchange and key schedule:**
+   - `M1` (Caller → Listener): ephemeral classical public key, ephemeral ML-KEM
+     encapsulation key, and static hybrid KEM ciphertext to the listener's pinned
+     identity (`z_stat_L`).
+   - `M2` (Listener → Caller): ephemeral classical public key, ephemeral ML-KEM
+     ciphertext (`z_eph`), static hybrid KEM ciphertext to the caller's pinned
+     identity (`z_stat_C`), and `M2_confirm` bound to the full `T_2` transcript
+     (including `mode_flags`, HSv5 envelope extensions, and optional `GROUP_PROFILE`
+     context hash).
+   - `M3` (Caller → Listener): `M3_confirm` proving possession of both the
+     ephemeral and static caller secrets plus any configured 32–64 byte PSK.
+   - All shared secrets combine via a two-step SP 800-56C / SP 800-227
+     HKDF-SHA384 PQ/T combiner and single-purpose PRKs into directional KEKs
+     (`K_kek_C`, `K_kek_L`), directional `ACP1 v2` keys (`K_acp1_C`, `K_acp1_L`),
+     and `K_exporter`.
+3. **Publication gate and runtime security:**
+   Neither peer transitions to `SRTS_CONNECTED`, releases application `DATA`, nor
+   permits `SRTO_ROBOTWEAX_EXPORTER` until `M1..M3` AND the initial bidirectional
+   (or enabled-direction) `KMREQ_V2`/`KMRSP_V2` (`0x7f18`/`0x7f19`) exchange over
+   `ACP1 v2` complete.
+
+## Public C socket options
+
+Declared in `<srt/srt.h>` (values `0x01000033` through `0x0100003a`):
+
+| Option | Value | Stage | Description |
+| --- | --- | --- | --- |
+| `SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE` | `0x01000033` | PRE (`int32_t`) | `0` (off), `0x0002`, or `0x0003`. Mutually exclusive with Rendezvous, `SESSIONAUTH`, and v1 `PEERAUTH`. |
+| `SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS` | `0x01000034` | PRE (write-only) | `ROBOTWEAX_SRT_PEERAUTH_V2_CREDENTIALS_V1` (in-memory seeds or label-scoped hardware/PKCS#11 decapsulation callback with optional release callback), or 0 bytes to clear. |
+| `SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED` | `0x01000035` | PRE (write-only) | `ROBOTWEAX_SRT_PEERAUTH_V2_PIN_V1`, a canonical `sim-binding-set-2` binary blob, or 0 bytes to clear. |
+| `SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION` | `0x01000036` | PRE (`int32_t`) | Non-zero subset of `CALLER_TX` (`0x10`) and `LISTENER_TX` (`0x20`); default `FULL_DUPLEX` (`0x30`). |
+| `SRTO_ROBOTWEAX_PEERAUTH_V2_IPV6_PREFIX_BITS` | `0x01000037` | PRE (`int32_t`) | Listener IPv6 per-source setup quota prefix length (`32..128`, default `64`). |
+| `SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY` | `0x01000038` | PRE (`bool`) | Explicit test opt-in allowing `key_id_C == local_key_id` (self-reflection loopback remains blocked). |
+| `SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID` | `0x01000039` | POST (read-only) | Verified 32-byte peer `key_id` on an `SRTS_CONNECTED` PEERAUTH v2 socket. |
+| `SRTO_ROBOTWEAX_EXPORTER` | `0x0100003a` | POST (read-only) | `ROBOTWEAX_SRT_EXPORTER_V1` session key exporter bound to `T_fin` (16..256 byte output). |
+
+## CLI tools and example bridge
+
+### Generating keys and computing key IDs (`robotweax_srt_peer_auth_keygen`)
+
+```sh
+# Generate hybrid X25519 + ML-KEM-768 identity keypair (0600 private seed + public key)
+./build-v2/robotweax_srt_peer_auth_keygen generate \
+  --suite x25519-mlkem768 \
+  --key-out caller.key --pub-out caller.pub
+
+# Generate CNSA 2.0-aligned P-384 + ML-KEM-1024 identity keypair
+./build-v2/robotweax_srt_peer_auth_keygen generate \
+  --suite p384-mlkem1024 \
+  --key-out listener.key --pub-out listener.pub
+
+# Derive public key from an existing v2 private key file, or compute its 32-byte key_id
+./build-v2/robotweax_srt_peer_auth_keygen derive --suite x25519-mlkem768 --key-file caller.key
+./build-v2/robotweax_srt_peer_auth_keygen key-id --suite x25519-mlkem768 --pub-file caller.pub
+```
+
+Private key files contain `classical_sk || mlkem_seed_64` (`96` bytes raw / `192`
+hex characters for `x25519-mlkem768`; `112` bytes raw / `224` hex characters for
+`p384-mlkem1024`). Public key files contain `static_pk_t || static_ek_pq`
+(`1216` bytes raw for `x25519-mlkem768`; `1665` bytes raw for `p384-mlkem1024`).
+
+### Live UDP/SRT bridge (`robotweax_srt_udp_bridge`)
+
+See [Live UDP/SRT bridge](udp-srt-bridge.md) for general bridge options. To run
+a PEERAUTH v2-KEM link:
+
+```sh
+# Listener (receive over SRT, forward to UDP)
+./build-v2/robotweax_srt_udp_bridge receive \
+  --srt-host 127.0.0.1 --srt-port 9000 --udp-host 127.0.0.1 --udp-port 5000 \
+  --peer-auth v2-x25519-mlkem768 \
+  --peer-auth-key-file listener.key \
+  --peer-auth-trusted-file caller.pub
+
+# Caller (receive from UDP, send over SRT; --passphrase-env adds an optional 32..64 B hybrid PSK)
+./build-v2/robotweax_srt_udp_bridge send \
+  --srt-host 127.0.0.1 --srt-port 9000 --udp-host 127.0.0.1 --udp-port 5001 \
+  --peer-auth v2-x25519-mlkem768 \
+  --peer-auth-key-file caller.key \
+  --peer-auth-trusted-file listener.pub
+```
+
+`--peer-auth-trusted-file` accepts either raw/hex `static_pk_t || static_ek_pq`
+pin files (one per line or raw binary) or a canonical `sim-binding-set-2` binary
+file. Once authenticated, the `CONNECTED` status line includes the verified
+64-hex-character `peer_key_id=`.
+
+## Verification, formal models, fuzzing, and benchmarks
+
+- **Unit, KAT, allocation, runtime, and live socket tests:**
+  Run `ctest --test-dir build-v2 -R peer_auth_v2`.
+- **Formal Dolev-Yao verification (ProVerif 2.05):**
+  `formal/peer_authentication_v2_kem.pv`, `formal/peer_authentication_v2_pfs.pv`
+  (hybrid PFS under both classical-DH compromise and PQ-KEM compromise), and
+  `formal/peer_authentication_v2_group_bound.pv`, plus three minimal-diff
+  non-vacuity mutants under `formal/mutants/`, verified by
+  `tools/run_proverif.py --manifest formal/manifest.json`.
+- **LibFuzzer + ASan/UBSan targets:**
+  `fuzz_peerauth_v2` (wire codecs, `sim-binding-set-2`, `ACP1 v2`, `KMREQ_V2`/
+  `KMRSP_V2`, and two-sided handshake state machine) and `fuzz_flight_assembler`
+  (slice headers, multi-slice `FlightAssemblerV2` reassembly, and
+  `SetupContextPoolV2` quota/eviction/zero-work drops), enabled with
+  `-DROBOTWEAX_SRT_BUILD_FUZZERS=ON`.
+- **Admission CPU benchmark:**
+  `./build-v2/robotweax_srt_peer_auth_v2_kem_benchmark --iterations 200` (and
+  `--json`) measures full Caller and Listener handshake costs for both suites
+  against `ListenerAdmissionBudget`.
+
+## Scope and limitations
+
+- Experimental opt-in only; wire format and socket option semantics are not yet
+  covered by a third-party external cryptographic audit.
+- Caller/Listener only; Rendezvous mode is rejected with `SRT_EINVOP`.
+- Requires OpenSSL 3.5 or newer; Mbed TLS and Windows BCrypt are unsupported.
+- Key identifiers (`key_id_C`, `key_id_L`) travel in clear text in `M1` Slice 0
+  so the listener can enforce zero-crypto pre-admission before KEM work.

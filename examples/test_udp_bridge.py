@@ -695,6 +695,151 @@ def run_peer_auth_bridge(demo: Path, keygen: Path) -> None:
         run_case("passwordless", reverse=False, use_env_key_for_sender=True, untrusted_peer=True)
 
 
+def run_peer_auth_v2_bridge(demo: Path, keygen: Path) -> None:
+    """Exercise PEERAUTH v2-KEM suites end-to-end through srt_udp_bridge."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        def run_v2_case(
+            suite_cli: str,
+            bridge_mode: str,
+            *,
+            reverse: bool = False,
+            with_psk: bool = False,
+            wrong_psk: bool = False,
+            untrusted_peer: bool = False,
+            use_env_key_for_sender: bool = False,
+        ) -> None:
+            tag = f"{suite_cli}_{int(reverse)}_{int(with_psk)}_{int(wrong_psk)}_{int(untrusted_peer)}"
+            s_key = root / f"{tag}_s.key"
+            s_pub = root / f"{tag}_s.pub"
+            r_key = root / f"{tag}_r.key"
+            r_pub = root / f"{tag}_r.pub"
+            d_key = root / f"{tag}_d.key"
+            d_pub = root / f"{tag}_d.pub"
+
+            s_meta = json.loads(
+                subprocess.run(
+                    [str(keygen), "generate", "--suite", suite_cli,
+                     "--key-out", str(s_key), "--pub-out", str(s_pub), "--json"],
+                    check=True, capture_output=True, text=True, timeout=10,
+                ).stdout
+            )
+            r_meta = json.loads(
+                subprocess.run(
+                    [str(keygen), "generate", "--suite", suite_cli,
+                     "--key-out", str(r_key), "--pub-out", str(r_pub), "--json"],
+                    check=True, capture_output=True, text=True, timeout=10,
+                ).stdout
+            )
+            subprocess.run(
+                [str(keygen), "generate", "--suite", suite_cli,
+                 "--key-out", str(d_key), "--pub-out", str(d_pub), "--json"],
+                check=True, capture_output=True, text=True, timeout=10,
+            )
+
+            env_sender = os.environ.copy()
+            env_recv = os.environ.copy()
+            secret_var = "ROBOTWEAX_BRIDGE_V2_PSK"
+            key_var = "ROBOTWEAX_BRIDGE_V2_KEY"
+            if with_psk:
+                env_sender[secret_var] = "bridge-peerauth-v2-hybrid-psk-secret-1"
+                env_recv[secret_var] = (
+                    "bridge-peerauth-v2-hybrid-psk-secret-2"
+                    if wrong_psk
+                    else "bridge-peerauth-v2-hybrid-psk-secret-1"
+                )
+            if use_env_key_for_sender:
+                env_sender[key_var] = s_key.read_bytes().hex()
+
+            peers: list[Peer] = []
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sink, \
+                    socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as source, \
+                    ExitStack() as reservations:
+                sink.bind(("127.0.0.1", 0))
+                sink.settimeout(5)
+                output_port = int(sink.getsockname()[1])
+                input_res = reserve_port(reservations)
+                srt_res = reserve_port(reservations)
+                input_port = input_res.getsockname()[1]
+                srt_port = srt_res.getsockname()[1]
+
+                common = [
+                    "--srt-host", "127.0.0.1", "--srt-port", str(srt_port),
+                    "--latency-ms", "40", "--stats-interval-ms", "200",
+                    "--input-idle-ms", "400", "--connect-timeout-ms", "3000",
+                    "--peer-auth", bridge_mode,
+                ]
+                if with_psk:
+                    common += ["--passphrase-env", secret_var]
+
+                sender_cred = (
+                    ["--peer-auth-key-env", key_var,
+                     "--peer-auth-trusted-file", str(r_pub)]
+                    if use_env_key_for_sender
+                    else ["--peer-auth-key-file", str(s_key),
+                          "--peer-auth-trusted-file", str(r_pub)]
+                )
+                recv_trusted = d_pub if untrusted_peer else s_pub
+                recv_cred = [
+                    "--peer-auth-key-file", str(r_key),
+                    "--peer-auth-trusted-file", str(recv_trusted),
+                ]
+                sender_cmd = [
+                    str(demo), "send", "--udp-port", str(input_port),
+                    "--srt-mode", "listener" if reverse else "caller",
+                    *common, *sender_cred,
+                ]
+                recv_cmd = [
+                    str(demo), "receive", "--udp-port", str(output_port),
+                    "--srt-mode", "caller" if reverse else "listener",
+                    *common, *recv_cred,
+                ]
+                try:
+                    input_res.close()
+                    if reverse:
+                        srt_res.close()
+                    sender = Peer(sender_cmd, env_sender)
+                    peers.append(sender)
+                    sender.wait_for("INPUT RESERVED")
+                    sender.wait_for("READY" if reverse else "CONNECTING")
+                    if not reverse:
+                        srt_res.close()
+                    receiver = Peer(recv_cmd, env_recv)
+                    peers.append(receiver)
+                    if wrong_psk or untrusted_peer:
+                        if not reverse:
+                            receiver.wait_for("READY")
+                        caller = receiver if reverse else sender
+                        if caller.process.wait(timeout=8) == 0:
+                            raise AssertionError("unauthenticated v2 peer was not rejected")
+                        return
+                    s_conn = sender.wait_for("CONNECTED")
+                    r_conn = receiver.wait_for("CONNECTED")
+                    if f"peer_auth={bridge_mode}" not in s_conn.split():
+                        raise AssertionError(f"missing peer_auth in sender: {s_conn}")
+                    if f"peer_auth={bridge_mode}" not in r_conn.split():
+                        raise AssertionError(f"missing peer_auth in receiver: {r_conn}")
+                    if f"peer_key_id={r_meta['key_id']}" not in s_conn.split():
+                        raise AssertionError(f"missing peer_key_id in sender: {s_conn}")
+                    if f"peer_key_id={s_meta['key_id']}" not in r_conn.split():
+                        raise AssertionError(f"missing peer_key_id in receiver: {r_conn}")
+                    for index in range(10):
+                        pkt = (b"\x47" + bytes([index]) * 187) * 7
+                        source.sendto(pkt, ("127.0.0.1", input_port))
+                        actual = sink.recv(65536)
+                        if actual != pkt:
+                            raise AssertionError(f"v2 payload mismatch at {index}")
+                finally:
+                    close_peers(peers)
+
+        run_v2_case("x25519-mlkem768", "v2-x25519-mlkem768", reverse=False)
+        run_v2_case("x25519-mlkem768", "v2-x25519-mlkem768", reverse=True, use_env_key_for_sender=True)
+        run_v2_case("p384-mlkem1024", "v2-p384-mlkem1024", reverse=False, with_psk=True)
+        run_v2_case("p384-mlkem1024", "v2-p384-mlkem1024", reverse=False, with_psk=True, wrong_psk=True)
+        run_v2_case("x25519-mlkem768", "v2-x25519-mlkem768", reverse=False, untrusted_peer=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--demo", type=Path, required=True)
@@ -702,8 +847,15 @@ def main() -> None:
     parser.add_argument("--arq-first-only", action="store_true")
     parser.add_argument("--rtp-only", action="store_true")
     parser.add_argument("--peer-auth-only", action="store_true")
+    parser.add_argument("--peer-auth-v2-only", action="store_true")
     args = parser.parse_args()
     demo = args.demo.resolve()
+    if args.peer_auth_v2_only:
+        if args.keygen is None:
+            raise SystemExit("--peer-auth-v2-only requires --keygen")
+        run_peer_auth_v2_bridge(demo, args.keygen.resolve())
+        print("PASS peer-auth v2 bridge: X25519+ML-KEM-768, P-384+ML-KEM-1024 + PSK, reverse, key-env, wrong PSK & untrusted key rejection")
+        return
     if args.peer_auth_only:
         if args.keygen is None:
             raise SystemExit("--peer-auth-only requires --keygen")
