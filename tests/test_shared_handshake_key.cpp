@@ -335,7 +335,6 @@ TEST(compat_shared_handshake_key_carries_data_in_both_directions)
     REQUIRE_EQ(srt_cleanup(), 0);
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(compat_shared_handshake_key_refuses_aes_gcm_at_connect_and_listen)
 {
     REQUIRE_EQ(srt_startup() >= 0, true);
@@ -373,7 +372,6 @@ TEST(compat_shared_handshake_key_refuses_aes_gcm_at_connect_and_listen)
     }
     REQUIRE_EQ(srt_cleanup(), 0);
 }
-#endif
 
 TEST(compat_shared_handshake_key_is_rechecked_after_the_listen_callback)
 {
@@ -390,10 +388,8 @@ TEST(compat_shared_handshake_key_is_rechecked_after_the_listen_callback)
             {SRTO_ROBOTWEAX_SESSIONAUTH}},
         {SRTO_ROBOTWEAX_SESSIONAUTH, SRTO_ROBOTWEAX_SESSIONAUTH,
             {SRTO_ROBOTWEAX_SHARED_HANDSHAKE_KEY}},
-#ifdef ENABLE_AEAD_API_PREVIEW
         {SRTO_CRYPTOMODE, SRTO_ROBOTWEAX_SHARED_HANDSHAKE_KEY,
             {SRTO_CRYPTOMODE, 2}},
-#endif
     };
     for (auto& entry : cases) {
         const SRTSOCKET listener = srt_create_socket();

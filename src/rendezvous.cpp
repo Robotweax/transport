@@ -423,11 +423,6 @@ void RendezvousHandshakeMachine::remember_peer(
 
 HandshakeActions RendezvousHandshakeMachine::start() noexcept
 {
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
-    if (configuration_.require_session_authentication
-        || configuration_.has_group_membership)
-        return fail();
-#endif
     if (state_ != RendezvousState::idle
         || configuration_.local_socket_id == 0U
         || configuration_.local_cookie == 0U

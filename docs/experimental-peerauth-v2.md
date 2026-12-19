@@ -1,11 +1,15 @@
-# Experimental PEERAUTH v2-KEM (hybrid post-quantum peer authentication)
+# PEERAUTH v2-KEM (hybrid post-quantum peer authentication)
 
-**Status: experimental, compile-time opt-in (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=OFF` by default).**
-This profile is outside the default build, the default shared-library ABI surface,
-and the Haivision SRT interoperability boundary. Enabling it requires
-`ENABLE_AEAD_API_PREVIEW=ON`, `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON`, and
-OpenSSL 3.5 or newer (which provides FIPS 203 ML-KEM-768 and ML-KEM-1024 alongside
-X25519, P-384, SHA-384, HMAC-SHA384, HKDF-SHA384, AES-256-KW, and AES-256-GCM).
+**Status: runtime opt-in (`SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE` defaults to `OFF`),
+controlled at build time by `ROBOTWEAX_SRT_ENABLE_PQC=AUTO|ON|OFF` (default
+`AUTO`).**
+When building with OpenSSL 3.5 or newer (which provides FIPS 203 ML-KEM-768 and
+ML-KEM-1024 alongside X25519, P-384, SHA-384, HMAC-SHA384, HKDF-SHA384,
+AES-256-KW, and AES-256-GCM), `ROBOTWEAX_SRT_ENABLE_PQC=AUTO` compiles PEERAUTH
+v2-KEM in automatically and exports `ROBOTWEAX_SRT_PQC` (plus the compatibility
+define `ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2`). On OpenSSL 3.0–3.4 and Windows
+BCrypt builds, `AUTO` cleanly disables PQC without changing the public C export
+manifest.
 
 PEERAUTH v2-KEM is an independent hybrid post-quantum replacement for the
 classical P-256 [peer authentication](peer-authentication.md) protocol (`0x7f16`).
@@ -17,30 +21,29 @@ confidentiality, mutual pinned-key authentication, hybrid perfect forward secrec
 
 ## Build option and zero-drift default
 
-Configure with OpenSSL >= 3.5 and opt in explicitly:
+On platforms with OpenSSL >= 3.5, default configuration enables PQC
+automatically; pass `-DROBOTWEAX_SRT_ENABLE_PQC=ON` to require it or `=OFF` to
+disable it explicitly:
 
 ```sh
 cmake -S . -B build-v2 \
   -DCMAKE_BUILD_TYPE=Release \
-  -DENABLE_AEAD_API_PREVIEW=ON \
-  -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
-  -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON \
+  -DROBOTWEAX_SRT_ENABLE_PQC=ON \
   -DROBOTWEAX_SRT_BUILD_TOOLS=ON \
   -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
   -DROBOTWEAX_SRT_BUILD_BENCHMARKS=ON
 cmake --build build-v2 --parallel
 ```
 
-- When `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=OFF` (the default on every
-  platform and crypto backend), no PEERAUTH v2 translation units are compiled into
+- When PQC is disabled (`ROBOTWEAX_SRT_ENABLE_PQC=OFF`, or `AUTO` on OpenSSL <
+  3.5 or Windows BCrypt), no PEERAUTH v2 translation units are compiled into
   `librobotweax-srt`, the public C export manifest (`cmake/public-symbols.txt`)
   is unchanged, and every `SRTO_ROBOTWEAX_PEERAUTH_V2_*` and
   `SRTO_ROBOTWEAX_EXPORTER` socket option returns `SRT_EINVOP`.
-- On Windows BCrypt builds, enabling
-  `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON` fails at CMake configure
-  time because BCrypt does not supply ML-KEM.
-- PEERAUTH v2-KEM can be built alongside v1 PEERAUTH
-  (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`) or standalone (`OFF`).
+- On Windows BCrypt builds, setting `ROBOTWEAX_SRT_ENABLE_PQC=ON` explicitly
+  fails at CMake configure time because BCrypt does not supply ML-KEM.
+- The deprecated option name `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2` is
+  still accepted as a compatibility alias with a CMake deprecation notice.
 
 ## Supported cryptographic suites
 

@@ -352,7 +352,6 @@ Error Admission::accept_key_control(bool response,
     update_ready();
     return Error::none;
 }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 Error Admission::seal_control(std::span<const std::byte> packet,
     std::span<std::byte> output, std::size_t& written, Time now) noexcept
 {
@@ -375,7 +374,6 @@ bool Admission::open_control(
         return false;
     return crypto_->session_authentication()->open_control(envelope, packet);
 }
-#endif
 bool Admission::ready_to_publish(Time now) noexcept
 {
     return active(now) && state_ == State::ready;

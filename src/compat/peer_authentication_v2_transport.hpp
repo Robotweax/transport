@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 
 #include "compat/monotonic_sync.hpp"
 #include "compat/public_socket_options.hpp"
@@ -288,4 +288,4 @@ private:
 
 } // namespace robotweax::srt::compat
 
-#endif // ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#endif // ROBOTWEAX_SRT_PQC

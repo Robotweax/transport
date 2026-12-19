@@ -15,18 +15,17 @@ upstream end-of-life.
 | Capability | `openssl` (default) | `bcrypt` (Windows x64 opt-in) |
 | --- | --- | --- |
 | Stock SRT `AES-128/192/256-CTR` & `PBKDF2-HMAC-SHA1` | Supported (`>= 3.0`) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
-| Optional `AES-GCM` (`ENABLE_AEAD_API_PREVIEW`, default `ON`, runtime opt-in) | Supported (`>= 3.0`) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
-| `SRTO_ROBOTWEAX_SESSIONAUTH` & `ACP1` (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1`, default `ON`, runtime opt-in) | Supported (`>= 3.0`) | Supported opt-in on Windows x64 (Win32/ARM64 experimental) |
-| Peer authentication (`P-256`, `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH`, runtime opt-in) | Default `ON` (`>= 3.0` with EC P-256) | Default `ON` on Windows x64 (CNG `ECDH_P256` / `ECDSA_P256`) |
-| Experimental post-quantum peer authentication (`PEERAUTH v2-KEM`, `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2`, default `OFF`) | Opt-in (`>= 3.5` with `ML-KEM-768`/`1024`, `X25519`, `P-384`, `HKDF-SHA384`) | Unsupported (fails at CMake configure time) |
+| `AES-GCM` (`SRTO_CRYPTOMODE`, runtime opt-in, `ENABLE_AEAD_API_PREVIEW` always exported) | Always compiled in (`>= 3.0`) | Always compiled in on Windows x64 (Win32/ARM64 experimental) |
+| `SRTO_ROBOTWEAX_SESSIONAUTH` & `ACP1` (runtime opt-in) | Always compiled in (`>= 3.0`) | Always compiled in on Windows x64 (Win32/ARM64 experimental) |
+| Peer authentication (`P-256`, runtime opt-in) | Always compiled in (`>= 3.0` with EC P-256) | Always compiled in on Windows x64 (CNG `ECDH_P256` / `ECDSA_P256`) |
+| Post-quantum peer authentication (`PEERAUTH v2-KEM`, `ROBOTWEAX_SRT_ENABLE_PQC`, default `AUTO`, runtime opt-in) | Enabled automatically with OpenSSL `>= 3.5` (`ML-KEM-768`/`1024`, `X25519`, `P-384`, `HKDF-SHA384`); `OFF` on `3.0`–`3.4` | Disabled automatically under `AUTO`; explicit `ON` fails at configure time |
 
-`P-256` peer authentication (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`) is
-implemented on both `openssl` (`>= 3.0` with EC P-256) and Windows `bcrypt` (CNG
-`BCRYPT_ECDH_P256_ALGORITHM` / `BCRYPT_ECDSA_P256_ALGORITHM`), with
-configure-time capability probes and `2x2` OpenSSL/BCrypt interoperability on
-Windows x64 CI. Experimental post-quantum peer authentication
-([PEERAUTH v2-KEM](experimental-peerauth-v2.md)) is scoped exclusively to
-`openssl` (`>= 3.5`).
+`P-256` peer authentication is unconditionally compiled on both `openssl`
+(`>= 3.0` with EC P-256) and Windows `bcrypt` (CNG `BCRYPT_ECDH_P256_ALGORITHM`
+/ `BCRYPT_ECDSA_P256_ALGORITHM`), with configure-time capability probes and
+`2x2` OpenSSL/BCrypt interoperability on Windows x64 CI. Post-quantum peer
+authentication ([PEERAUTH v2-KEM](experimental-peerauth-v2.md)) is scoped to
+`openssl` (`>= 3.5`) via `ROBOTWEAX_SRT_ENABLE_PQC=AUTO|ON|OFF`.
 
 `SRTO_ROBOTWEAX_CRYPTO_BACKEND` returns `ROBOTWEAX_SRT_CRYPTO_BACKEND_OPENSSL`
 (`1`) or `ROBOTWEAX_SRT_CRYPTO_BACKEND_BCRYPT` (`2`) on valid sockets and
@@ -37,13 +36,13 @@ returned.
 
 ## OpenSSL floor and provider lifecycle
 
-Default builds require OpenSSL 3.0 or newer (`libcrypto >= 3.0`) and validate
-`session_authentication` and `ACP1` against Ubuntu 22.04's OpenSSL 3.0.2 in CI
-(`openssl_floor`) so older distribution packages remain covered alongside
-current OpenSSL 3.5+/3.6+ releases. Enabling
-`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON` raises the OpenSSL
-requirement to `3.5` and runs configure-time probes for `ML-KEM-768`,
-`ML-KEM-1024`, `X25519`, `P-384`, and `HKDF-SHA384`.
+Builds without PQC require OpenSSL 3.0 or newer (`libcrypto >= 3.0`) and
+validate `session_authentication` and `ACP1` against Ubuntu 22.04's OpenSSL
+3.0.2 in CI (`openssl_floor`) so older distribution packages remain covered
+alongside current OpenSSL 3.5+/3.6+ releases. With `ROBOTWEAX_SRT_ENABLE_PQC=AUTO`
+(default) or `ON`, OpenSSL `>= 3.5` is probed for `ML-KEM-768`, `ML-KEM-1024`,
+`X25519`, `P-384`, and `HKDF-SHA384`; when PQC is enabled, `libcrypto >= 3.5` is
+recorded in `pkg-config` and CMake package metadata.
 
 The existing [fork and lifecycle boundary](api-compatibility.md) applies to all
 crypto backends.

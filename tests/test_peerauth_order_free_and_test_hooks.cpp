@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "test.hpp"
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-
 #include "compat/platform_networking.hpp"
 #include "robotweax/srt/crypto.hpp"
 #include "srt/srt.h"
@@ -1101,4 +1099,3 @@ TEST(peer_auth_public_opt_in_test_hooks_m1_flags_key_mismatch_and_reject_codes)
 #endif
 }
 
-#endif

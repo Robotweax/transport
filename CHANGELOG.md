@@ -6,12 +6,34 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
-- Experimental PEERAUTH v2-KEM (off by default): the listener now requires
+- PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): the listener now requires
   its SYN cookie before it opens a setup slot. An `M1` addressed to any socket
   ID other than the discovery ID skipped the cookie check, so a source that
   could not receive replies could fill or churn the 64-slot setup pool. The
   listener also refuses to start when it cannot draw a random cookie secret,
   and a digest failure no longer yields a fixed cookie value.
+- Made AES-GCM (`SRTO_CRYPTOMODE` / `SRT_REJ_CRYPTO`), ACP1 authenticated
+  runtime controls, and pinned-key P-256 peer authentication unconditionally
+  compiled into `librobotweax-srt` across both supported crypto backends
+  (`openssl` and Windows `bcrypt`), removing the legacy
+  `ENABLE_AEAD_API_PREVIEW=OFF`, `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1`, and
+  `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH` build-time toggles and internal
+  `#ifdef` branches. All three features remain runtime opt-in and off by default
+  on new sockets so default wire output is unchanged. `ENABLE_AEAD_API_PREVIEW`
+  remains unconditionally defined in `<srt/srt.h>`, CMake package metadata, and
+  `pkg-config` flags for Haivision SRT and downstream source compatibility;
+  explicitly passing `=OFF` for any of the removed toggles fails fast at CMake
+  configure time.
+- Promoted post-quantum peer authentication (`PEERAUTH v2-KEM`, `ACP1 v2`, and
+  `SRTO_ROBOTWEAX_EXPORTER`) from
+  `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2` to
+  `ROBOTWEAX_SRT_ENABLE_PQC` (`AUTO`, `ON`, or `OFF`, default `AUTO`: enabled
+  automatically when `openssl >= 3.5` with ML-KEM-768/1024, X25519, P-384, and
+  HKDF-SHA384 is available, and disabled automatically on older OpenSSL or
+  Windows `bcrypt`). When enabled, CMake and `pkg-config` export
+  `ROBOTWEAX_SRT_PQC` alongside the compatibility define
+  `ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2`.
+
 - Socket and group creation no longer fails for the rest of the process
   lifetime once a registry has issued all IDs of the positive 30-bit space.
   Allocation continues with a new, independent keyed permutation and skips IDs

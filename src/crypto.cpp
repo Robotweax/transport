@@ -4,9 +4,7 @@
 
 #include "robotweax/srt/codec.hpp"
 #include "peer_authentication_test_hooks.hpp"
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "peer_authentication.hpp"
-#endif
 
 #include <algorithm>
 #include <array>
@@ -237,12 +235,10 @@ make_srt_gcm_additional_authenticated_data(const DataHeader& header) noexcept
 CryptoSession::CryptoSession(
     CryptoConfiguration configuration, CryptoProvider& provider) noexcept
     :
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     peer_authentication_passwordless_(
         configuration.peer_authentication_passwordless)
     , peer_auth_group_bound_(configuration.peer_authentication_group_bound)
     ,
-#endif
     provider_(provider)
     , configured_mode_(configuration.mode)
     , negotiation_context_(configuration.negotiation_context)
@@ -265,7 +261,6 @@ CryptoSession::CryptoSession(
     configuration_error_ = validate_configuration();
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 Error CryptoSession::start_peer_authentication(
     const peer_authentication::Exchange& exchange) noexcept
 {
@@ -389,15 +384,12 @@ std::uint64_t CryptoSession::pre_ack_ceiling() const noexcept
     return std::min<std::uint64_t>(
         2U * effective_refresh_rate(), maximum_group_bound_pre_ack_positions);
 }
-#endif
 
 Error CryptoSession::start_session_authentication(
     bool caller, std::uint8_t version) noexcept
 {
     if (key_material_erased_ || session_authentication_ != nullptr || !enabled()
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         || peer_authentication_ || peer_authentication_passwordless_
-#endif
     )
         return Error::invalid_state;
     auto candidate = std::unique_ptr<SessionAuthentication>(
@@ -688,17 +680,9 @@ Error CryptoSession::validate_configuration() const noexcept
         return Error::invalid_state;
     }
     const bool passwordless_peer_auth =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         peer_authentication_passwordless_;
-#else
-        false;
-#endif
     const bool group_bound_peer_auth =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         peer_auth_group_bound_;
-#else
-        false;
-#endif
     if (passphrase_size_ == 0U && !passwordless_peer_auth) {
         return group_bound_peer_auth ? Error::invalid_state : Error::none;
     }
@@ -719,17 +703,13 @@ Error CryptoSession::validate_configuration() const noexcept
         return Error::unsupported;
     }
     const std::uint32_t minimum_refresh =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         group_bound_peer_auth
         ? effective_group_bound_peer_auth_minimum_refresh_rate()
         : passwordless_peer_auth ? effective_peer_auth_minimum_refresh_rate()
                                  :
-#endif
                                  3U;
     const std::uint32_t maximum_refresh =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         group_bound_peer_auth ? maximum_group_bound_peer_auth_key_refresh_rate :
-#endif
                               maximum_key_refresh_rate;
     if ((!passwordless_peer_auth
             && (passphrase_size_ < minimum_passphrase_size
@@ -861,52 +841,10 @@ Error CryptoSession::compute_receive_key_tombstone(
     std::copy(salt.begin(), salt.end(), input.begin() + key.size());
     const auto view = std::span {input}.first(key.size() + srt_salt_size);
     Error result = Error::unsupported;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     result = provider_.sha256(view, digest);
     if (result == Error::unsupported) {
         result = default_crypto_provider().sha256(view, digest);
     }
-#else
-    static constexpr std::array<std::byte, 32> tombstone_domain_key {
-        std::byte {'r'},
-        std::byte {'w'},
-        std::byte {'x'},
-        std::byte {'-'},
-        std::byte {'r'},
-        std::byte {'x'},
-        std::byte {'-'},
-        std::byte {'k'},
-        std::byte {'e'},
-        std::byte {'y'},
-        std::byte {'-'},
-        std::byte {'e'},
-        std::byte {'x'},
-        std::byte {'h'},
-        std::byte {'a'},
-        std::byte {'u'},
-        std::byte {'s'},
-        std::byte {'t'},
-        std::byte {'e'},
-        std::byte {'d'},
-        std::byte {'-'},
-        std::byte {'v'},
-        std::byte {'1'},
-        std::byte {0},
-        std::byte {0},
-        std::byte {0},
-        std::byte {0},
-        std::byte {0},
-        std::byte {0},
-        std::byte {0},
-        std::byte {0},
-        std::byte {0},
-    };
-    result = provider_.hmac_sha256(tombstone_domain_key, view, digest);
-    if (result == Error::unsupported) {
-        result = default_crypto_provider().hmac_sha256(
-            tombstone_domain_key, view, digest);
-    }
-#endif
     provider_.secure_erase(input);
     return result;
 }
@@ -1051,7 +989,6 @@ Error CryptoSession::derive_key_encryption_key(KeyEncryptionKeyUse use,
         return Error::invalid_state;
     }
     auto& cache = kek_cache_[static_cast<std::size_t>(use)];
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_) {
         if (cache.length != destination.size()) {
             provider_.secure_erase(destination);
@@ -1064,7 +1001,6 @@ Error CryptoSession::derive_key_encryption_key(KeyEncryptionKeyUse use,
         provider_.secure_erase(destination);
         return Error::invalid_state;
     }
-#endif
     // Under passphrase mode (never PEERAUTH), KEK is a deterministic function
     // of (passphrase, salt, key_length) independent of direction. Reuse either
     // cached entry to avoid a duplicate PBKDF2 on initial bidirectional KM.
@@ -1095,10 +1031,8 @@ void CryptoSession::cache_key_encryption_key(KeyEncryptionKeyUse use,
     std::span<const std::byte, pbkdf2_salt_size> salt,
     std::span<const std::byte> key) noexcept
 {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_)
         return;
-#endif
     auto& cache = kek_cache_[static_cast<std::size_t>(use)];
     provider_.secure_erase(cache.key);
     std::copy_n(key.begin(), key.size(), cache.key.begin());
@@ -1489,7 +1423,6 @@ Error CryptoSession::attach_shared_transmit_schedule(
     if (key_material_erased_) {
         return Error::invalid_state;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     bool authenticated = peer_authentication_;
 #ifdef ROBOTWEAX_SRT_AG1_R6_FIXTURES
     if (ag1_r6::schedule_guard_mutant.load(std::memory_order_acquire)
@@ -1498,7 +1431,6 @@ Error CryptoSession::attach_shared_transmit_schedule(
 #endif
     if (authenticated)
         return Error::invalid_state;
-#endif
 
     if (schedule == nullptr || !enabled() || shared_schedule_ != nullptr) {
         return Error::invalid_state;
@@ -1649,11 +1581,9 @@ Error CryptoSession::start_initiator() noexcept
         }
         return configuration_error_;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_ || peer_authentication_passwordless_) {
         return Error::invalid_state;
     }
-#endif
     if (!enabled()) {
         sender_state_ = CryptoState::unsecured;
         receiver_state_ = CryptoState::unsecured;
@@ -1727,7 +1657,6 @@ Error CryptoSession::build_sender_key_material(
         pbkdf_salt, std::span {kek}.first(primary->key_length));
     std::array<std::byte, maximum_wrapped_key_size> wrapped{};
     std::size_t wrapped_size = 0;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (result == Error::none && peer_authentication_) {
         if (tx_kek_wraps_
             >= effective_maximum_peer_auth_kek_wraps_per_direction()) {
@@ -1736,7 +1665,6 @@ Error CryptoSession::build_sender_key_material(
             ++tx_kek_wraps_;
         }
     }
-#endif
     if (result == Error::none) {
         result = provider_.wrap_key(
             std::span{kek}.first(primary->key_length),
@@ -1769,10 +1697,8 @@ Error CryptoSession::build_sender_key_material(
 bool CryptoSession::needs_receive_key_derivation(
     std::span<const std::byte> request) const noexcept
 {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_)
         return false;
-#endif
     if (history_contains(received_key_material_history_,
             received_key_material_history_size_, request)) {
         return false;
@@ -1796,10 +1722,8 @@ Error CryptoSession::accept_key_material(std::span<const std::byte> request,
 {
     if (key_material_erased_)
         return Error::invalid_state;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_ && clone_for_bidirectional_sender)
         return Error::invalid_state;
-#endif
 
     const bool preserve_secured_state =
         receiver_state_ == CryptoState::secured
@@ -1861,7 +1785,6 @@ Error CryptoSession::accept_key_material(std::span<const std::byte> request,
         pbkdf_salt, std::span {kek}.first(material.key_length), false);
     std::array<std::byte, maximum_aes_key_size * 2U> plaintext{};
     std::size_t plaintext_size = 0;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (result == Error::none && peer_authentication_) {
         if (rx_kek_unwraps_
             >= effective_maximum_peer_auth_kek_wraps_per_direction()) {
@@ -1872,7 +1795,6 @@ Error CryptoSession::accept_key_material(std::span<const std::byte> request,
         }
         ++rx_kek_unwraps_;
     }
-#endif
     if (result == Error::none) {
         result = provider_.unwrap_key(
             std::span{kek}.first(material.key_length),
@@ -2064,9 +1986,7 @@ Error CryptoSession::accept_key_material(std::span<const std::byte> request,
             result = clone_receive_keys_to_transmit();
         } else if (peer_distinct_keys && shared_schedule_ == nullptr
             && session_authentication_ == nullptr
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             && !peer_authentication_
-#endif
         ) {
             result = prepare_distinct_bidirectional_sender(key_length());
             used_distinct_response = (result == Error::none);
@@ -2101,10 +2021,8 @@ Error CryptoSession::acknowledge_key_material(
     if (key_material_erased_) {
         return Error::invalid_state;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_ && clone_for_bidirectional_receiver)
         return Error::invalid_state;
-#endif
 
     // A confirmed encrypted handshake must not downgrade while confirming
     // directional keys or rotating established keys. Only the original
@@ -2136,9 +2054,7 @@ Error CryptoSession::acknowledge_key_material(
         if (clone_for_bidirectional_receiver && peer_distinct_keys
             && !shared_handshake_key_ && shared_schedule_ == nullptr
             && session_authentication_ == nullptr
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             && !peer_authentication_
-#endif
             && !receive_even_.ready() && !receive_odd_.ready()
             && !preserve_secured_state) {
             const auto decoded = decode_key_material(response);
@@ -2188,7 +2104,6 @@ Error CryptoSession::acknowledge_key_material(
         // now holds both generations.
         rotation_prepared_ = false;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     // At C - 1 the old key cannot seal another packet. A paused DATA
     // candidate may already be prepared, so switch before it can resume.
     if (peer_auth_group_bound_ && rotation_prepared_
@@ -2197,7 +2112,6 @@ Error CryptoSession::acknowledge_key_material(
         prepared_sequence_position_known_ = false;
         prepared_packet_sent_ = false;
     }
-#endif
     remember_key_material(acknowledged_key_material_history_,
         acknowledged_key_material_history_size_, response);
     if (clone_for_bidirectional_receiver
@@ -2270,10 +2184,8 @@ Error CryptoSession::continue_without_peer_key(CryptoState reported) noexcept
     if (key_material_erased_) {
         return Error::invalid_state;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_authentication_)
         return Error::invalid_state;
-#endif
 
     if (!enabled()) {
         return Error::invalid_state;
@@ -2318,13 +2230,11 @@ Error CryptoSession::prepare_rotation() noexcept
         return Error::invalid_state;
     if (!enabled() || shared_schedule_ != nullptr)
         return Error::none;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (pre_ack_deferral_active_) {
         return packets_on_active_key_ >= pre_ack_ceiling()
             ? Error::cryptographic_failure
             : Error::none;
     }
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     if (single_key_limit_ != 0U) {
         // One key for the life of the session: never prepare a successor.
@@ -2399,7 +2309,6 @@ Error CryptoSession::prepare_data_packet(std::uint64_t position) noexcept
     if (!enabled() || shared_schedule_ != nullptr)
         return Error::none;
     if (prepared_sequence_position_known_) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (pre_ack_deferral_active_) {
             const std::uint64_t consumed_end =
                 prepared_sequence_position_ + (prepared_packet_sent_ ? 1U : 0U);
@@ -2425,7 +2334,6 @@ Error CryptoSession::prepare_data_packet(std::uint64_t position) noexcept
             prepared_sequence_position_known_ = true;
             return prepare_rotation();
         }
-#endif
         if (position < prepared_sequence_position_)
             return Error::cryptographic_failure;
         if (position == prepared_sequence_position_)
@@ -2437,7 +2345,6 @@ Error CryptoSession::prepare_data_packet(std::uint64_t position) noexcept
             || packets_on_active_key_ >= maximum_sequences_per_key - skipped) {
             return Error::cryptographic_failure;
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (peer_auth_group_bound_ && !unacknowledged_sending_
             && !(rotation_prepared_ && pending_acknowledged_) && skipped > 0U) {
             const std::uint64_t overrun = refresh_overrun_limit();
@@ -2447,7 +2354,6 @@ Error CryptoSession::prepare_data_packet(std::uint64_t position) noexcept
                 return Error::cryptographic_failure;
             }
         }
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
         if (single_key_limit_ != 0U
             && (skipped >= single_key_limit_
@@ -2470,11 +2376,9 @@ CryptoSession::idle_skip_rotation_threshold() const noexcept
         || !prepared_sequence_position_known_) {
         return std::nullopt;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (pre_ack_deferral_active_) {
         return std::nullopt;
     }
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     if (single_key_limit_ != 0U) {
         return std::nullopt;
@@ -2524,12 +2428,10 @@ bool CryptoSession::can_skip_to_position(
         return false;
     }
     const std::uint64_t skipped = next_sequence_position - consumed_end;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (pre_ack_deferral_active_) {
         const std::uint64_t ceiling = pre_ack_ceiling();
         return skipped < ceiling && packets_on_active_key_ < ceiling - skipped;
     }
-#endif
     if (skipped == 0U) {
         return true;
     }
@@ -2546,10 +2448,8 @@ bool CryptoSession::can_skip_to_position(
 #endif
     const bool enforce_overrun = !unacknowledged_sending_
         && ((rotation_prepared_ && !pending_acknowledged_)
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             || (peer_auth_group_bound_
                 && !(rotation_prepared_ && pending_acknowledged_))
-#endif
         );
     if (enforce_overrun) {
         const std::uint64_t overrun = refresh_overrun_limit();
@@ -2579,14 +2479,12 @@ Error CryptoSession::note_idle_sequence_skip(
     if (skipped == 0U) {
         return Error::none;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (pre_ack_deferral_active_) {
         packets_on_active_key_ += skipped;
         prepared_sequence_position_ = next_sequence_position - 1U;
         prepared_packet_sent_ = true;
         return Error::none;
     }
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     if (single_key_limit_ != 0U) {
         packets_on_active_key_ += skipped;
@@ -2639,7 +2537,6 @@ Error CryptoSession::note_sequences_consumed(std::uint64_t count) noexcept
     if (packets_on_active_key_ > maximum_sequences_per_key - count) {
         return Error::cryptographic_failure;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (pre_ack_deferral_active_) {
         const std::uint64_t ceiling = pre_ack_ceiling();
         if (count >= ceiling || packets_on_active_key_ >= ceiling - count) {
@@ -2659,7 +2556,6 @@ Error CryptoSession::note_sequences_consumed(std::uint64_t count) noexcept
         }
         return Error::none;
     }
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     if (single_key_limit_ != 0U) {
         // Fail closed at the limit instead of rotating.
@@ -2671,7 +2567,6 @@ Error CryptoSession::note_sequences_consumed(std::uint64_t count) noexcept
         return Error::none;
     }
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_auth_group_bound_ && !unacknowledged_sending_
         && !(rotation_prepared_ && pending_acknowledged_)) {
         const std::uint64_t overrun = refresh_overrun_limit();
@@ -2679,7 +2574,6 @@ Error CryptoSession::note_sequences_consumed(std::uint64_t count) noexcept
             return Error::cryptographic_failure;
         }
     }
-#endif
     const std::uint64_t refresh = effective_refresh_rate();
     const std::uint64_t before = packets_on_active_key_;
     packets_on_active_key_ += count;
@@ -2754,11 +2648,9 @@ bool CryptoSession::ready_to_send_data() const noexcept
         && (!rotation_prepared_ || directional_key_pending_)) {
         return false;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (pre_ack_deferral_active_) {
         return packets_on_active_key_ + 1U < pre_ack_ceiling();
     }
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     if (single_key_limit_ != 0U)
         return packets_on_active_key_ < single_key_limit_;
@@ -2779,9 +2671,7 @@ bool CryptoSession::ready_to_send_data() const noexcept
 std::uint64_t CryptoSession::refresh_overrun_limit() const noexcept
 {
     const std::uint64_t cap =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         peer_auth_group_bound_ ? maximum_group_bound_pre_ack_positions :
-#endif
                                maximum_sequences_per_key;
     return std::min<std::uint64_t>(2U * effective_refresh_rate(), cap);
 }
@@ -3379,7 +3269,6 @@ Error CryptoSession::seal(const DataHeader& header,
     if (!ready_to_send_data()) {
         return reject(Error::cryptographic_failure);
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (peer_auth_group_bound_ && !unacknowledged_sending_
         && shared_schedule_ == nullptr
         && !(rotation_prepared_ && pending_acknowledged_)) {
@@ -3390,7 +3279,6 @@ Error CryptoSession::seal(const DataHeader& header,
             return reject(Error::cryptographic_failure);
         }
     }
-#endif
     EncryptionKey selector = active_sender_key_;
     KeySlot* slot = transmit_slot(active_sender_key_);
 #ifdef ROBOTWEAX_SRT_AG1_R6_FIXTURES

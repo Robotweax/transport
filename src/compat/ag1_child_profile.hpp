@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "peer_authentication.hpp"
 #include "srt/srt.h"
 
@@ -20,4 +19,3 @@ struct Ag1ChildProfile {
 };
 
 } // namespace robotweax::srt::compat
-#endif

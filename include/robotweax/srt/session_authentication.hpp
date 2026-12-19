@@ -76,7 +76,6 @@ public:
 
     [[nodiscard]] Error start(bool caller,
         std::uint8_t version = session_authentication_version) noexcept;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     // Experimental Caller/Listener v3, Rendezvous v4, group member v5,
     // or group Rendezvous member v6, plus PEERAUTH with ACP1_CONTROLS (0x01).
     // Full serialized controls, bounded to 1500
@@ -86,7 +85,6 @@ public:
         std::span<std::byte> output, std::size_t& written) noexcept;
     [[nodiscard]] bool open_control(
         const PacketView& envelope, PacketView& packet) noexcept;
-#endif
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
     [[nodiscard]] bool hybrid_control_ready(
         bool caller, std::span<const std::byte> context) const noexcept;
@@ -162,7 +160,6 @@ public:
 private:
     // Defined only by the tests and fuzzers; the library ships no definition.
     friend struct SessionAuthenticationTestAccess;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     friend class CryptoSession;
     [[nodiscard]] Error import_peer_key(bool caller,
         std::span<const std::byte, 32> key, bool ag1 = false,
@@ -173,7 +170,6 @@ private:
     bool peer_authentication_ag1_ = false;
     bool peer_authentication_acp1_ = false;
     bool peer_authentication_group_bound_ = false;
-#endif
     void prepare_mac_contexts() noexcept;
     void clear_mac_contexts() noexcept;
     [[nodiscard]] Error fec_mac(bool caller, std::uint64_t counter,
@@ -190,7 +186,6 @@ private:
     [[nodiscard]] Error mac(std::uint8_t domain, bool caller,
         std::uint64_t counter, std::span<const std::byte> input,
         std::span<std::byte, 32> output) noexcept;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     void update_acp1_controls_active() noexcept;
     [[nodiscard]] bool control_ready() const noexcept;
     [[nodiscard]] Error control_mac(bool caller,
@@ -201,7 +196,6 @@ private:
     std::uint64_t control_sent_counter_ = 0, control_received_counter_ = 0,
                   control_received_bitmap_ = 0;
     std::atomic<bool> acp1_controls_active_ {false};
-#endif
     CryptoProvider& provider_;
     SessionAuthenticationParameters parameters_ {};
     std::array<std::byte, 32> key_ {};

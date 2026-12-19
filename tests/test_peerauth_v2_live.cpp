@@ -1233,12 +1233,10 @@ TEST(peerauth_v2_live_accepted_getsockname_and_effective_cryptomode)
         REQUIRE_EQ(accepted_peer.sin_family, AF_INET);
         REQUIRE_EQ(accepted_peer.sin_port, caller_local.sin_port);
 
-#ifdef ENABLE_AEAD_API_PREVIEW
         // Connected PEERAUTH v2-KEM sockets unconditionally use AES-256-GCM
         // even when SRTO_CRYPTOMODE was not set explicitly prior to connect.
         REQUIRE_EQ(live_int_option(caller, SRTO_CRYPTOMODE), 2);
         REQUIRE_EQ(live_int_option(accepted, SRTO_CRYPTOMODE), 2);
-#endif
         REQUIRE_EQ(live_int_option(caller, SRTO_PBKEYLEN), 32);
         REQUIRE_EQ(live_int_option(accepted, SRTO_PBKEYLEN), 32);
         REQUIRE_EQ(live_int_option(caller, SRTO_SNDKMSTATE), SRT_KM_S_SECURED);

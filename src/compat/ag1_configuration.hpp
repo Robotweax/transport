@@ -43,7 +43,6 @@ struct ListenerConfigurationResult {
     ConfigureStatus status;
     std::shared_ptr<const ListenerConfiguration> configuration;
 };
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 // Explicit registration must already exist. No automatic observer/pool allocation.
 [[nodiscard]] ListenerConfigurationResult configure_listener(
     SRTSOCKET listener, const ListenerProfile&);
@@ -58,28 +57,4 @@ struct ListenerConfigurationResult {
 [[nodiscard]] int connect_caller(SRTSOCKET group,
     const std::shared_ptr<const CallerConfiguration>& expected,
     SRT_SOCKGROUPCONFIG* endpoints, int count);
-#else
-inline ListenerConfigurationResult configure_listener(
-    SRTSOCKET, const ListenerProfile&)
-{
-    return {ConfigureStatus::unsupported, {}};
-}
-inline bool listener_configuration_current(
-    const std::shared_ptr<const ListenerConfiguration>&)
-{
-    return false;
-}
-inline ConfigurationResult configure_caller(
-    SRTSOCKET, const CallerProfile&, const CredentialOwners&)
-{
-    return {ConfigureStatus::unsupported, {}};
-}
-inline int connect_caller(SRTSOCKET,
-    const std::shared_ptr<const CallerConfiguration>&, SRT_SOCKGROUPCONFIG*,
-    int)
-{
-    set_last_error(SRT_EINVOP);
-    return SRT_ERROR;
-}
-#endif
 }

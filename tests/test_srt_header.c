@@ -398,7 +398,7 @@ int main(void)
         if (v2_creds.abi_version != 1u || v2_pin.abi_version != 1u
             || exporter.abi_version != 1u)
             return 23;
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifndef ROBOTWEAX_SRT_PQC
         {
             int32_t suite = ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF;
             int opt_len = (int)sizeof(suite);

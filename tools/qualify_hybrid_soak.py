@@ -110,9 +110,7 @@ def main() -> None:
         configured = re.search(r"^CMAKE_BUILD_TYPE:STRING=(.+)$", cache, re.MULTILINE)
         if configured:
             record["configuration"] = configured[1]
-        for required in ["ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1:BOOL=ON",
-                         "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL:BOOL=ON",
-                         "ENABLE_AEAD_API_PREVIEW:BOOL=ON"]:
+        for required in ["ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL:BOOL=ON"]:
             if required not in cache.splitlines():
                 raise ValueError("required configuration missing: " + required)
         backend = re.search(r"^ROBOTWEAX_SRT_CRYPTO_BACKEND:STRING=(.+)$", cache, re.MULTILINE)

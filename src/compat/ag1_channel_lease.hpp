@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "compat/ag1_submission_gate.hpp"
 #include <memory>
 
@@ -83,4 +82,3 @@ private:
     std::uintptr_t native_;
 };
 } // namespace robotweax::srt::compat
-#endif

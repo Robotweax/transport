@@ -512,14 +512,12 @@ static void exercise_native_standby_profile(int profile)
                 0);
             if (profile == 2)
                 enable_option(socket, SRTO_ROBOTWEAX_SESSIONAUTH);
-#ifdef ENABLE_AEAD_API_PREVIEW
             if (profile == 3) {
                 const int mode = 2;
                 REQUIRE_EQ(srt_setsockflag(
                                socket, SRTO_CRYPTOMODE, &mode, sizeof(mode)),
                     0);
             }
-#endif
         }
     }
     auto target = listen_on_loopback(sockets);
@@ -616,12 +614,10 @@ TEST(standby_rtt_native_runtime_session_auth_group)
 {
     exercise_native_standby_profile(2);
 }
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(standby_rtt_native_runtime_gcm_group)
 {
     exercise_native_standby_profile(3);
 }
-#endif
 TEST(standby_rtt_native_runtime_one_sided_opt_in_rejects_without_downgrade)
 {
     for (bool listener_required : {false, true}) {

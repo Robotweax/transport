@@ -8,7 +8,6 @@ namespace robotweax::srt {
 // declares this type as a friend but never defines it, so no installed or
 // shipped binary can rewind replay protection.
 struct SessionAuthenticationTestAccess {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     // Returns the ACP1 control counters and replay window to their state right
     // after establishment while keeping the derived keys.
     static void reset_control_replay(SessionAuthentication& session) noexcept
@@ -17,7 +16,6 @@ struct SessionAuthenticationTestAccess {
         session.control_received_counter_ = 0;
         session.control_received_bitmap_ = 0;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     static Error import_peer_key(SessionAuthentication& session, bool caller,
         std::span<const std::byte, 32> key, bool ag1,
         std::span<const std::byte> caller_control_key,
@@ -27,8 +25,6 @@ struct SessionAuthenticationTestAccess {
         return session.import_peer_key(caller, key, ag1, caller_control_key,
             listener_control_key, group_bound);
     }
-#endif
-#endif
     static Error mac(SessionAuthentication& session, std::uint8_t domain,
         bool caller, std::uint64_t counter, std::span<const std::byte> input,
         std::span<std::byte, 32> output) noexcept

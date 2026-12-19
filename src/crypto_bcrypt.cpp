@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "robotweax/srt/crypto_provider.hpp"
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "crypto_bcrypt_p256.hpp"
-#endif
 
 #include <cstddef>
 #include <windows.h>
@@ -352,7 +350,6 @@ public:
         return success ? Error::none : Error::cryptographic_failure;
     }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     Error generate_p256_key(std::unique_ptr<P256Key>& key) noexcept override
     {
         return bcrypt_peer_auth::generate_key(key);
@@ -378,7 +375,6 @@ public:
     {
         return bcrypt_peer_auth::sha256_digest(input, output);
     }
-#endif
 
     Error wrap_key(std::span<const std::byte> kek,
         std::span<const std::byte> input, std::span<std::byte> output,

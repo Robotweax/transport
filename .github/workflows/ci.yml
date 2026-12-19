@@ -561,7 +561,6 @@ jobs:
               -DROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt `
               -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON `
               -DROBOTWEAX_SRT_WARNINGS_AS_ERRORS=ON `
-              -DENABLE_AEAD_API_PREVIEW=ON `
               -DROBOTWEAX_SRT_BUILD_TESTS=OFF `
               -DROBOTWEAX_SRT_BUILD_TOOLS=OFF `
               -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF `
@@ -1208,7 +1207,6 @@ jobs:
         run: >-
           cmake -S . -B build-aead-static
           -DCMAKE_BUILD_TYPE=Release
-          -DENABLE_AEAD_API_PREVIEW=ON
           -DROBOTWEAX_SRT_BUILD_EXAMPLES=${{ needs.changes.outputs.examples }}
           -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
           -DROBOTWEAX_SRT_BUILD_TOOLS=OFF
@@ -1250,7 +1248,6 @@ jobs:
           cmake -S . -B build-aead-shared
           -DCMAKE_BUILD_TYPE=Release
           -DBUILD_SHARED_LIBS=ON
-          -DENABLE_AEAD_API_PREVIEW=ON
           -DENABLE_MAXREXMITBW=ON
           -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF
           -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
@@ -1322,75 +1319,73 @@ jobs:
             robotweax_srt_compatible_header_test
           ctest --test-dir build-default-shared -C Release \
             -L shared-library --no-tests=error --output-on-failure --timeout 120
-          grep -Fqx 'ENABLE_AEAD_API_PREVIEW:BOOL=ON' build-default-shared/CMakeCache.txt
-          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1:BOOL=ON' build-default-shared/CMakeCache.txt
-          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH:BOOL=ON' build-default-shared/CMakeCache.txt
-          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2:BOOL=OFF' build-default-shared/CMakeCache.txt
-      - name: Test minimal AEAD opt-out shared library (Linux)
+          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_PQC:STRING=AUTO' build-default-shared/CMakeCache.txt
+          grep -Fqx 'ROBOTWEAX_SRT_PQC_RESOLVED:INTERNAL=ON' build-default-shared/CMakeCache.txt
+      - name: Test PQC opt-out and removed toggle rejection (Linux)
         if: runner.os == 'Linux' && (needs.changes.outputs.aead_platform == 'true' || needs.changes.outputs.shared == 'true')
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B build-minimal-aead-off \
+          for removed_flag in \
+            -DENABLE_AEAD_API_PREVIEW=OFF \
+            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=OFF \
+            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=OFF; do
+            rm -rf build-removed-toggle
+            if cmake -S . -B build-removed-toggle -DCMAKE_BUILD_TYPE=Release "$removed_flag" 2>&1; then
+              echo "Expected configure failure for $removed_flag" >&2
+              exit 1
+            fi
+          done
+          cmake -S . -B build-pqc-off-shared \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=ON \
-            -DENABLE_AEAD_API_PREVIEW=OFF \
+            -DROBOTWEAX_SRT_ENABLE_PQC=OFF \
             -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF \
             -DROBOTWEAX_SRT_BUILD_TOOLS=OFF
-          grep -Fqx 'ENABLE_AEAD_API_PREVIEW:BOOL=OFF' build-minimal-aead-off/CMakeCache.txt
-          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1:BOOL=OFF' build-minimal-aead-off/CMakeCache.txt
-          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH:BOOL=OFF' build-minimal-aead-off/CMakeCache.txt
-          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2:BOOL=OFF' build-minimal-aead-off/CMakeCache.txt
-          cmake --build build-minimal-aead-off --parallel 4 \
+          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_PQC:STRING=OFF' build-pqc-off-shared/CMakeCache.txt
+          grep -Fqx 'ROBOTWEAX_SRT_PQC_RESOLVED:INTERNAL=OFF' build-pqc-off-shared/CMakeCache.txt
+          cmake --build build-pqc-off-shared --parallel 4 \
             --target robotweax_srt_shared_lifecycle_tests \
             robotweax_srt_global_lifecycle_tests \
             robotweax_srt_late_cleanup_tests \
             robotweax_srt_c_api_test \
             robotweax_srt_compatible_header_test
-          ctest --test-dir build-minimal-aead-off -C Release \
+          ctest --test-dir build-pqc-off-shared -C Release \
             -L shared-library --no-tests=error --output-on-failure --timeout 120
-      # The export manifest must hold with peer authentication compiled in
-      # and compiled out, and the installed C API must refuse the options
-      # when the feature is off.
-      - name: Test shared library with and without peer authentication (Linux)
+      # The export manifest must hold on shared builds, and the installed C API
+      # must interop between runtime-enabled peerauth and runtime-off legacy peers.
+      - name: Test shared library peer authentication compatibility (Linux)
         if: runner.os == 'Linux' && (needs.changes.outputs.aead_platform == 'true' || needs.changes.outputs.shared == 'true')
         shell: bash
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/peerauth-shared"
           mkdir -p "$evidence"
-          for mode in ON OFF; do
-            cmake -S . -B "build-peerauth-shared-$mode" \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DBUILD_SHARED_LIBS=ON \
-              -DENABLE_AEAD_API_PREVIEW=ON \
-              "-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=$mode" \
-              "-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=$mode" \
-              -DROBOTWEAX_SRT_BUILD_TESTS=OFF \
-              -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
-              -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF \
-              -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
-            cmake --build "build-peerauth-shared-$mode" --parallel 4
-            cmake --install "build-peerauth-shared-$mode" \
-              --prefix "$RUNNER_TEMP/peerauth-shared-$mode-stage"
-            cmake -S tests/peer_authentication_peer \
-              -B "$RUNNER_TEMP/peerauth-shared-$mode-peer" \
-              -DCMAKE_BUILD_TYPE=Release \
-              "-DCMAKE_PREFIX_PATH=$RUNNER_TEMP/peerauth-shared-$mode-stage"
-            cmake --build "$RUNNER_TEMP/peerauth-shared-$mode-peer" --parallel 4
-            python3 tests/verify_shared_library_exports.py \
-              --library "$RUNNER_TEMP/peerauth-shared-$mode-stage/lib/librobotweax-srt.so" \
-              --manifest cmake/public-symbols.txt \
-              --header include/robotweax_srt.h --header include/srt/srt.h \
-              --tool nm | tee "$evidence/exports-$mode.log"
-          done
-          "$RUNNER_TEMP/peerauth-shared-OFF-peer/peer_authentication_peer" \
-            caller 0 unavailable | tee "$evidence/options-unavailable.log"
+          cmake -S . -B build-peerauth-shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DROBOTWEAX_SRT_BUILD_TESTS=OFF \
+            -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
+            -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF \
+            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
+          cmake --build build-peerauth-shared --parallel 4
+          cmake --install build-peerauth-shared \
+            --prefix "$RUNNER_TEMP/peerauth-shared-stage"
+          cmake -S tests/peer_authentication_peer \
+            -B "$RUNNER_TEMP/peerauth-shared-peer" \
+            -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_PREFIX_PATH=$RUNNER_TEMP/peerauth-shared-stage"
+          cmake --build "$RUNNER_TEMP/peerauth-shared-peer" --parallel 4
+          python3 tests/verify_shared_library_exports.py \
+            --library "$RUNNER_TEMP/peerauth-shared-stage/lib/librobotweax-srt.so" \
+            --manifest cmake/public-symbols.txt \
+            --header include/robotweax_srt.h --header include/srt/srt.h \
+            --tool nm | tee "$evidence/exports.log"
           python3 interop/run_peer_authentication_compat.py \
-            --enabled-peer "$RUNNER_TEMP/peerauth-shared-ON-peer/peer_authentication_peer" \
-            --legacy-peer "$RUNNER_TEMP/peerauth-shared-OFF-peer/peer_authentication_peer" \
+            --enabled-peer "$RUNNER_TEMP/peerauth-shared-peer/peer_authentication_peer" \
+            --legacy-peer "$RUNNER_TEMP/peerauth-shared-peer/peer_authentication_peer" \
             --legacy-session-auth \
-            --legacy-revision "feature-disabled-shared-$GITHUB_SHA" \
+            --legacy-revision "runtime-off-shared-$GITHUB_SHA" \
             --output "$evidence/shared-compatibility.json"
 
       # Native tests require internal symbols unavailable in shared builds.
@@ -1400,7 +1395,6 @@ jobs:
           cmake -S . -B build-maxrexmit-static
           -DCMAKE_BUILD_TYPE=Release
           -DBUILD_SHARED_LIBS=OFF
-          -DENABLE_AEAD_API_PREVIEW=ON
           -DENABLE_MAXREXMITBW=ON
           -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
           -DROBOTWEAX_SRT_BUILD_TOOLS=OFF
@@ -1449,14 +1443,11 @@ jobs:
           -DROBOTWEAX_SRT_BUILD_FILTER_CONTRACTS=ON
           -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_FILTERS=ON
           -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
-          -DENABLE_AEAD_API_PREVIEW=ON
           -DENABLE_MAXREXMITBW=ON
           -DROBOTWEAX_SRT_BUILD_EXTENSION_PROTOTYPES=ON
           -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_CONTROLLERS=ON
-          -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON
           -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON
-          -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON
-          -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON
+          -DROBOTWEAX_SRT_ENABLE_PQC=ON
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON
           -DROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES=ON
@@ -1502,9 +1493,6 @@ jobs:
         run: >-
           cmake -S . -B build
           -DCMAKE_BUILD_TYPE=Debug
-          -DENABLE_AEAD_API_PREVIEW=ON
-          -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON
-          -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON
           -DROBOTWEAX_SRT_BUILD_FILTER_CONTRACTS=ON
@@ -1599,11 +1587,8 @@ jobs:
           -DROBOTWEAX_SRT_BUILD_FUZZERS=ON
           -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_CONTROLLERS=ON
           -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_FILTERS=ON
-          -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON
-          -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON
-          -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON
+          -DROBOTWEAX_SRT_ENABLE_PQC=ON
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON
-          -DENABLE_AEAD_API_PREVIEW=ON
       - name: Build
         run: >-
           cmake --build build --parallel
@@ -1818,7 +1803,6 @@ jobs:
         run: >-
           cmake -S . -B build-aead
           -DCMAKE_BUILD_TYPE=Release
-          -DENABLE_AEAD_API_PREVIEW=ON
           -DROBOTWEAX_SRT_BUILD_TESTS=OFF
           -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
           -DROBOTWEAX_SRT_BUILD_TOOLS=ON
@@ -2792,10 +2776,7 @@ jobs:
         run: |
           cmake -S . -B build-experimental \
             -DCMAKE_BUILD_TYPE=Release \
-            -DENABLE_AEAD_API_PREVIEW=ON \
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON \
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
             -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=OFF \
             -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON \
             -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON \
@@ -2808,6 +2789,11 @@ jobs:
             --target robotweax_srt_tests \
             robotweax_srt_peer_auth_p256_benchmark \
             robotweax_srt_peer_auth_keygen \
+            robotweax_srt_peer_auth_v2_kat_tests \
+            robotweax_srt_peer_auth_v2_handshake_tests \
+            robotweax_srt_peer_auth_v2_allocation_tests \
+            robotweax_srt_peer_auth_v2_runtime_tests \
+            robotweax_srt_peer_auth_v2_live_tests \
             robotweax_srt_multicast \
             robotweax_srt_multicast_test \
             robotweax_srt_udp_bridge \
@@ -2843,9 +2829,6 @@ jobs:
           cmake -S . -B build-peerauth-hooks \
             -DCMAKE_BUILD_TYPE=Debug \
             -DBUILD_SHARED_LIBS=OFF \
-            -DENABLE_AEAD_API_PREVIEW=ON \
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
             -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON \
             -DROBOTWEAX_SRT_BUILD_TESTS=ON \
             -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
@@ -2860,13 +2843,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          grep -Fqx 'ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2:BOOL=OFF' build-experimental/CMakeCache.txt
+          grep -Fqx 'ROBOTWEAX_SRT_PQC_RESOLVED:INTERNAL=ON' build-experimental/CMakeCache.txt
           cmake -S . -B build-peerauth-v2 \
             -DCMAKE_BUILD_TYPE=Release \
-            -DENABLE_AEAD_API_PREVIEW=ON \
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON \
+            -DROBOTWEAX_SRT_ENABLE_PQC=ON \
             -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
             -DROBOTWEAX_SRT_BUILD_TOOLS=ON \
             -DROBOTWEAX_SRT_BUILD_BENCHMARKS=ON
@@ -3001,8 +2981,6 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/experimental-evidence" | Out-Null
           cmake -S . -B build-timer-off -DCMAKE_BUILD_TYPE=Release `
-            -DENABLE_AEAD_API_PREVIEW=ON `
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON `
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON `
             -DROBOTWEAX_SRT_WINDOWS_TIMER_PERIOD=OFF `
             -DROBOTWEAX_SRT_BUILD_TOOLS=OFF `
@@ -3020,8 +2998,6 @@ jobs:
           & ctest --test-dir build-timer-off -C Release --output-on-failure -R '^robotweax_srt_scheduler_service_tests$'
           if ($LASTEXITCODE -ne 0) { throw 'Scheduler lifecycle failed' }
           cmake -S . -B build-hybrid-win -DCMAKE_BUILD_TYPE=Release `
-            -DENABLE_AEAD_API_PREVIEW=ON `
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON `
             -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON `
             -DROBOTWEAX_SRT_BUILD_TOOLS=OFF `
             -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF `
@@ -3132,14 +3108,13 @@ jobs:
           set -euo pipefail
           cmake -S . -B bcrypt-peerauth -A x64 \
             -DCMAKE_BUILD_TYPE=Release -DROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt \
-            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DENABLE_AEAD_API_PREVIEW=ON \
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
+            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON \
             -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=OFF \
             -DROBOTWEAX_SRT_BUILD_TESTS=ON \
             -DROBOTWEAX_SRT_BUILD_TOOLS=ON \
             -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
             -DROBOTWEAX_SRT_BUILD_BENCHMARKS=ON
+          grep -Fqx 'ROBOTWEAX_SRT_PQC_RESOLVED:INTERNAL=OFF' bcrypt-peerauth/CMakeCache.txt
           cmake --build bcrypt-peerauth --config Release --parallel 4 --target robotweax_srt -- -p:UseMultiToolTask=true -p:EnforceProcessCountAcrossBuilds=true -p:CL_MPCount=4
           cmake --install bcrypt-peerauth --config Release --prefix bcrypt-peerauth-stage
           set +e
@@ -3171,7 +3146,6 @@ jobs:
           Run cmake @('-S','.', '-B','bcrypt-static','-A','x64',
             '-DROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt',
             '-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON',
-            '-DENABLE_AEAD_API_PREVIEW=ON',
             '-DROBOTWEAX_SRT_BUILD_TOOLS=OFF',
             '-DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF',
             '-DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF')
@@ -3208,7 +3182,6 @@ jobs:
             Run cmake @('-S','.', '-B',$buildDir,'-A',$arch,
               '-DROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt',
               '-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON',
-              '-DENABLE_AEAD_API_PREVIEW=ON',
               '-DROBOTWEAX_SRT_BUILD_TOOLS=OFF',
               '-DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF',
               '-DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF')
@@ -3247,8 +3220,7 @@ jobs:
             $options = @('-S','.', '-B',"shared-$backend",'-A','x64',
               "-DROBOTWEAX_SRT_CRYPTO_BACKEND=$backend",
               '-DBUILD_SHARED_LIBS=ON',
-              '-DROBOTWEAX_SRT_BUILD_TESTS=OFF',
-              '-DENABLE_AEAD_API_PREVIEW=ON')
+              '-DROBOTWEAX_SRT_BUILD_TESTS=OFF')
             if ($backend -eq 'bcrypt') { $options += '-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON' }
             Run cmake $options
             foreach ($config in $configs) {
@@ -3309,10 +3281,7 @@ jobs:
             $options = @('-S','.', '-B',"shared-peerauth-$backend",'-A','x64',
               "-DROBOTWEAX_SRT_CRYPTO_BACKEND=$backend",
               '-DBUILD_SHARED_LIBS=ON',
-              '-DROBOTWEAX_SRT_BUILD_TESTS=OFF',
-              '-DENABLE_AEAD_API_PREVIEW=ON',
-              '-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON',
-              '-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON')
+              '-DROBOTWEAX_SRT_BUILD_TESTS=OFF')
             if ($backend -eq 'bcrypt') { $options += '-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON' }
             Run cmake $options
             $prefix = "$PWD/installed-peerauth-$backend"
@@ -3326,28 +3295,12 @@ jobs:
             Run cmake @('--build',$peerDir,'--config','Release','--parallel','4','--target','peer_authentication_peer')
             Copy-Item "$prefix/bin/*.dll" "$peerDir/Release/"
           }
-          Run cmake @('-S','.', '-B','shared-bcrypt-off','-A','x64',
-            '-DROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt',
-            '-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON',
-            '-DBUILD_SHARED_LIBS=ON',
-            '-DROBOTWEAX_SRT_BUILD_TESTS=OFF',
-            '-DENABLE_AEAD_API_PREVIEW=ON',
-            '-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=OFF',
-            '-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=OFF')
-          Run cmake @('--build','shared-bcrypt-off','--config','Release','--parallel','4','--','-p:UseMultiToolTask=true','-p:EnforceProcessCountAcrossBuilds=true','-p:CL_MPCount=4')
-          Run cmake @('--install','shared-bcrypt-off','--config','Release','--prefix',"$PWD/installed-bcrypt-peerauth-off")
-          Run cmake @('-S','tests/peer_authentication_peer','-B','peerauth-peer-bcrypt-off','-A','x64',
-            "-DCMAKE_PREFIX_PATH=$PWD/installed-bcrypt-peerauth-off",
-            '-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON')
-          Run cmake @('--build','peerauth-peer-bcrypt-off','--config','Release','--parallel','4','--target','peer_authentication_peer')
-          Copy-Item "$PWD/installed-bcrypt-peerauth-off/bin/*.dll" "peerauth-peer-bcrypt-off/Release/"
-          Run ./peerauth-peer-bcrypt-off/Release/peer_authentication_peer.exe @('caller','0','unavailable')
           Run python @('interop/run_peer_authentication_compat.py',
             '--enabled-peer','peerauth-peer-bcrypt/Release/peer_authentication_peer.exe',
             '--second-enabled-peer','peerauth-peer-openssl/Release/peer_authentication_peer.exe',
-            '--legacy-peer','peerauth-peer-bcrypt-off/Release/peer_authentication_peer.exe',
+            '--legacy-peer','peerauth-peer-bcrypt/Release/peer_authentication_peer.exe',
             '--legacy-session-auth',
-            '--legacy-revision',"bcrypt-feature-disabled-shared-$env:GITHUB_SHA",
+            '--legacy-revision',"bcrypt-runtime-off-shared-$env:GITHUB_SHA",
             '--output',"$env:RUNNER_TEMP/bcrypt-peerauth-interop.json")
       - name: Diagnostic direct and traced baselines after failure (not a retry gate)
         if: failure() && matrix.mode == 'shared' && steps.backend_interop.outcome == 'failure'
@@ -3410,7 +3363,6 @@ jobs:
             options+=(-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON)
           fi
           cmake -S . -B build-multicast -DCMAKE_BUILD_TYPE=Release \
-            -DENABLE_AEAD_API_PREVIEW=ON \
             -DROBOTWEAX_SRT_CRYPTO_BACKEND=${{ matrix.backend }} \
             -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON -DROBOTWEAX_SRT_BUILD_TESTS=ON \
             -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
@@ -3463,11 +3415,10 @@ jobs:
               openssl version | grep -F "OpenSSL 3.0.2 "
               cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12 \
-                -DENABLE_AEAD_API_PREVIEW=ON \
-                -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
                 -DROBOTWEAX_SRT_WARNINGS_AS_ERRORS=OFF \
                 -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF \
                 -DROBOTWEAX_SRT_BUILD_TOOLS=OFF
+              grep -Fqx 'ROBOTWEAX_SRT_PQC_RESOLVED:INTERNAL=OFF' /build/CMakeCache.txt
               cmake --build /build --parallel 4 --target robotweax_srt_tests
               /build/robotweax_srt_tests --include session_authentication
               /build/robotweax_srt_tests --include acp1 \

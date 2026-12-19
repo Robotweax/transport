@@ -83,7 +83,6 @@ sockaddr_in loopback_addr(std::uint16_t port = 0) noexcept
     return addr;
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 struct P256TestKey {
     std::array<std::byte, 32> scalar {};
     std::array<std::byte, 64> pub {};
@@ -107,7 +106,6 @@ P256TestKey make_p256_test_key(std::uint8_t seed)
     REQUIRE_EQ(key->public_key(kp.pub), Error::none);
     return kp;
 }
-#endif
 
 struct HandshakeWireObservation {
     std::mutex mutex;
@@ -160,7 +158,6 @@ void inspect_wire_datagram(std::span<const std::byte> datagram,
     }
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 bool force_secdist_in_hsreq(std::span<std::byte> datagram) noexcept
 {
     constexpr std::size_t extensions_offset = 16U + 48U;
@@ -198,23 +195,16 @@ bool force_secdist_in_hsreq(std::span<std::byte> datagram) noexcept
     }
     return false;
 }
-#endif
 
 enum class J03Scenario {
     std_ctr,
-#ifdef ENABLE_AEAD_API_PREVIEW
     std_gcm,
-#endif
     shared_hs_key,
     session_auth_v2,
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     acp1,
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     peerauth_acp1,
     auth_group_bound_backup,
     auth_group_bound_broadcast,
-#endif
     std_backup_group,
     std_broadcast_group,
 };
@@ -232,25 +222,19 @@ J03Expected expected_for(J03Scenario scenario) noexcept
 {
     switch (scenario) {
     case J03Scenario::std_ctr:
-#ifdef ENABLE_AEAD_API_PREVIEW
     case J03Scenario::std_gcm:
-#endif
         return {true, true, true, false, false, SRT_GTYPE_UNDEFINED};
     case J03Scenario::shared_hs_key:
     case J03Scenario::session_auth_v2:
         return {false, false, false, false, false, SRT_GTYPE_UNDEFINED};
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     case J03Scenario::acp1:
         return {false, false, false, true, false, SRT_GTYPE_UNDEFINED};
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     case J03Scenario::peerauth_acp1:
         return {false, false, false, true, false, SRT_GTYPE_UNDEFINED};
     case J03Scenario::auth_group_bound_backup:
         return {false, false, false, true, true, SRT_GTYPE_BACKUP};
     case J03Scenario::auth_group_bound_broadcast:
         return {false, false, false, true, true, SRT_GTYPE_BROADCAST};
-#endif
     case J03Scenario::std_backup_group:
         return {true, true, true, false, true, SRT_GTYPE_BACKUP};
     case J03Scenario::std_broadcast_group:
@@ -264,10 +248,8 @@ void run_j03_scenario(J03Scenario scenario)
     const J03Expected expect = expected_for(scenario);
     SrtCleanupGuard guard;
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     const auto caller_kp = make_p256_test_key(1);
     const auto listener_kp = make_p256_test_key(2);
-#endif
     constexpr char passphrase[] = "reg-j03-secdist-isolation-matrix";
 
     auto configure = [&](SRTSOCKET s, bool is_listener) {
@@ -292,23 +274,17 @@ void run_j03_scenario(J03Scenario scenario)
             REQUIRE_EQ(
                 srt_setsockflag(s, SRTO_GROUPCONNECT, &one, sizeof(one)), 0);
         }
-#ifdef ENABLE_AEAD_API_PREVIEW
         const bool wants_gcm = (scenario == J03Scenario::std_gcm)
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
             || (scenario == J03Scenario::acp1)
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             || (scenario == J03Scenario::peerauth_acp1)
             || (scenario == J03Scenario::auth_group_bound_backup)
             || (scenario == J03Scenario::auth_group_bound_broadcast)
-#endif
             ;
         if (wants_gcm) {
             constexpr std::int32_t gcm = 2;
             REQUIRE_EQ(
                 srt_setsockflag(s, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)), 0);
         }
-#endif
         if (scenario == J03Scenario::shared_hs_key) {
             REQUIRE_EQ(srt_setsockflag(s, SRTO_ROBOTWEAX_SHARED_HANDSHAKE_KEY,
                            &one, sizeof(one)),
@@ -316,28 +292,21 @@ void run_j03_scenario(J03Scenario scenario)
         }
         const bool wants_session_auth =
             (scenario == J03Scenario::session_auth_v2)
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
             || (scenario == J03Scenario::acp1)
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             || (scenario == J03Scenario::peerauth_acp1)
             || (scenario == J03Scenario::auth_group_bound_backup)
             || (scenario == J03Scenario::auth_group_bound_broadcast)
-#endif
             ;
         if (wants_session_auth) {
             REQUIRE_EQ(srt_setsockflag(
                            s, SRTO_ROBOTWEAX_SESSIONAUTH, &one, sizeof(one)),
                 0);
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
         if (scenario == J03Scenario::acp1) {
             REQUIRE_EQ(srt_setsockflag(
                            s, SRTO_ROBOTWEAX_ACP1_REQUIRED, &one, sizeof(one)),
                 0);
         }
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (scenario == J03Scenario::peerauth_acp1
             || scenario == J03Scenario::auth_group_bound_backup
             || scenario == J03Scenario::auth_group_bound_broadcast) {
@@ -354,7 +323,6 @@ void run_j03_scenario(J03Scenario scenario)
                            sizeof(one)),
                 0);
         }
-#endif
     };
 
     const SRTSOCKET listener = guard.track(srt_create_socket());
@@ -458,14 +426,12 @@ void run_j03_scenario(J03Scenario scenario)
     REQUIRE_EQ(srt_getsockflag(server, SRTO_KMSTATE, &km_state, &km_len), 0);
     REQUIRE_EQ(km_state, static_cast<std::int32_t>(SRT_KM_S_SECURED));
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     bool acp1_active = false;
     int acp1_len = static_cast<int>(sizeof(acp1_active));
     REQUIRE_EQ(srt_getsockflag(
                    server, SRTO_ROBOTWEAX_ACP1_ACTIVE, &acp1_active, &acp1_len),
         0);
     REQUIRE_EQ(acp1_active, expect.expect_acp1_active);
-#endif
 
     // Exchange 10 live messages to prove post-handshake traffic is secured.
     std::array<char, 512> msg {};
@@ -1027,24 +993,17 @@ std::vector<std::uint8_t> stream_ts_over_loopback_srt(
 TEST(reg_j03_secdist_wire_isolation_matrix)
 {
     run_j03_scenario(J03Scenario::std_ctr);
-#ifdef ENABLE_AEAD_API_PREVIEW
     run_j03_scenario(J03Scenario::std_gcm);
-#endif
     run_j03_scenario(J03Scenario::shared_hs_key);
     run_j03_scenario(J03Scenario::session_auth_v2);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     run_j03_scenario(J03Scenario::acp1);
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     run_j03_scenario(J03Scenario::peerauth_acp1);
     run_j03_scenario(J03Scenario::auth_group_bound_backup);
     run_j03_scenario(J03Scenario::auth_group_bound_broadcast);
-#endif
     run_j03_scenario(J03Scenario::std_backup_group);
     run_j03_scenario(J03Scenario::std_broadcast_group);
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 TEST(reg_j03_listener_acp1_policy_runs_before_km_acceptance)
 {
     SrtCleanupGuard guard;
@@ -1067,11 +1026,9 @@ TEST(reg_j03_listener_acp1_policy_runs_before_km_acceptance)
     REQUIRE_EQ(
         srt_setsockflag(listener, SRTO_ENFORCEDENCRYPTION, &one, sizeof(one)),
         0);
-#ifdef ENABLE_AEAD_API_PREVIEW
     constexpr std::int32_t gcm = 2;
     REQUIRE_EQ(
         srt_setsockflag(listener, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)), 0);
-#endif
     REQUIRE_EQ(srt_setsockflag(
                    listener, SRTO_ROBOTWEAX_SESSIONAUTH, &one, sizeof(one)),
         0);
@@ -1163,7 +1120,6 @@ TEST(reg_j03_listener_acp1_policy_runs_before_km_acceptance)
     REQUIRE_EQ(obs.hs_reject_type,
         static_cast<std::uint32_t>(SRT_REJC_PREDEFINED + SRT_REJ_UNSECURE));
 }
-#endif
 
 // ============================================================================
 // REG-K-01: Deterministic 12-Wrap TSBPD Verifier (k_wrap_verify)
@@ -1333,7 +1289,6 @@ TEST(reg_m02_multipps_fixture_integrity)
     const auto raw_bytes = std::as_bytes(std::span {ts});
     REQUIRE(fnv1a_64(raw_bytes) != 0U);
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     // Exact SHA-256 pinned in interop-qualification-0.5.1/multi-pps/fixture-manifest.json
     constexpr std::array<std::uint8_t, 32> expected_sha256 {
         0xe2,
@@ -1376,7 +1331,6 @@ TEST(reg_m02_multipps_fixture_integrity)
         REQUIRE_EQ(std::to_integer<std::uint8_t>(actual_sha256[i]),
             expected_sha256[i]);
     }
-#endif
 
     const auto info = analyze_mpegts_multipps(ts);
     REQUIRE_EQ(info.ts_packets, 1'310U);

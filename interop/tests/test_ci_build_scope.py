@@ -112,7 +112,7 @@ class CiBuildScopeTests(unittest.TestCase):
         step = step.split("      - name:", 1)[0]
         self.assertIn("needs.changes.outputs.experimental == 'true'", step)
         self.assertIn("-DROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt", step)
-        self.assertIn("-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON", step)
+        self.assertIn("ROBOTWEAX_SRT_PQC_RESOLVED:INTERNAL=OFF", step)
         self.assertIn("cmake --build bcrypt-peerauth", step)
         self.assertIn("--target robotweax_srt", step)
 
@@ -156,8 +156,9 @@ class CiBuildScopeTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         body = workflow.split("  fuzz_smoke:\n", 1)[1]
         body = re.split(r"\n  [a-z_]+:\n", body, maxsplit=1)[0]
-        for flag in ("CONTROLLERS", "FILTERS", "ACP1", "PEERAUTH"):
+        for flag in ("CONTROLLERS", "FILTERS"):
             self.assertIn(f"-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_{flag}=ON", body)
+        self.assertIn("-DROBOTWEAX_SRT_ENABLE_PQC=ON", body)
         self.assertIn("-DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON", body)
         for target in ("fuzz_extension_controller", "fuzz_null_packet_deletion"):
             self.assertIn(f"          {target}\n", body)
@@ -201,10 +202,8 @@ class CiBuildScopeTests(unittest.TestCase):
         body = workflow.split("  sanitizers:\n", 1)[1]
         body = re.split(r"\n  [a-z_]+:\n", body, maxsplit=1)[0]
         for flag in (
-            "-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON",
             "-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON",
-            "-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON",
-            "-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON",
+            "-DROBOTWEAX_SRT_ENABLE_PQC=ON",
             "-DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON",
             "-DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON",
             "-DROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES=ON",
@@ -225,16 +224,15 @@ class CiBuildScopeTests(unittest.TestCase):
         self.assertIn("-DBUILD_SHARED_LIBS=ON", default)
         self.assertNotIn("ENABLE_AEAD_API_PREVIEW", default)
         self.assertNotIn("EXPERIMENTAL", default)
-        self.assertIn("ENABLE_AEAD_API_PREVIEW:BOOL=ON", body)
-        self.assertIn("ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1:BOOL=ON", body)
-        self.assertIn("ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH:BOOL=ON", body)
-        self.assertIn("ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2:BOOL=OFF", body)
-        self.assertIn("build-minimal-aead-off", body)
+        self.assertIn("ROBOTWEAX_SRT_ENABLE_PQC:STRING=AUTO", body)
+        self.assertIn("ROBOTWEAX_SRT_PQC_RESOLVED:INTERNAL=ON", body)
+        self.assertIn("build-pqc-off-shared", body)
+        self.assertIn("-DROBOTWEAX_SRT_ENABLE_PQC=OFF", body)
         self.assertIn("-DENABLE_AEAD_API_PREVIEW=OFF", body)
-        self.assertIn("for mode in ON OFF; do", body)
-        self.assertIn('"-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=$mode"', body)
+        self.assertIn("-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=OFF", body)
+        self.assertIn("-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=OFF", body)
         self.assertIn("tests/verify_shared_library_exports.py", body)
-        self.assertIn("caller 0 unavailable", body)
+        self.assertIn("interop/run_peer_authentication_compat.py", body)
 
     def test_v050_abi_dropin_gate_runs_in_aead_platform_job(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -254,16 +252,16 @@ class CiBuildScopeTests(unittest.TestCase):
         self.assertIn("python3 tests/verify_v050_abi_dropin.py", step)
         self.assertIn("--baseline-ref v0.5.0", step)
 
-    def test_windows_bcrypt_explicitly_builds_peerauth_disabled_shared_peer(self) -> None:
+    def test_windows_bcrypt_exercises_peerauth_public_api_interop(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         body = workflow.split("  windows_bcrypt:\n", 1)[1]
         body = re.split(r"\n  [a-z_]+:\n", body, maxsplit=1)[0]
         step = body.split("- name: BCrypt versus OpenSSL PEERAUTH public-API interoperability\n", 1)[1]
         step = step.split("      - name:", 1)[0]
-        self.assertIn("'shared-bcrypt-off'", step)
-        self.assertIn("'-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=OFF'", step)
-        self.assertIn("'-DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=OFF'", step)
-        self.assertIn("installed-bcrypt-peerauth-off", step)
+        self.assertIn("shared-peerauth-$backend", step)
+        self.assertIn("interop/run_peer_authentication_compat.py", step)
+        self.assertIn("'--second-enabled-peer'", step)
+        self.assertIn("'--legacy-peer'", step)
 
     def test_keygen_cli_suite_is_explicitly_selected_on_unix_and_windows_bcrypt(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()

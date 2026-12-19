@@ -4227,9 +4227,7 @@ TEST(crypto_session_replayed_companion_cannot_erase_received_generations)
     const unsigned horizon = 10;
     const auto modes = {
         CryptoMode::aes_ctr,
-#ifdef ENABLE_AEAD_API_PREVIEW
         CryptoMode::aes_gcm,
-#endif
     };
     for (const auto mode : modes) {
         CryptoConfiguration config {

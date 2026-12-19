@@ -271,7 +271,6 @@ static int connect_group_impl(SRTSOCKET group, SRT_SOCKGROUPCONFIG endpoints[],
     // with POST updates. Members connect asynchronously; release this lock
     // before the group-level wait for a usable path.
     std::unique_lock option_lock(group_record->option_mutex);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     std::uint64_t signer_attempt = 0;
     {
         std::lock_guard metadata(group_record->mutex);
@@ -284,7 +283,6 @@ static int connect_group_impl(SRTSOCKET group, SRT_SOCKGROUPCONFIG endpoints[],
             return SRT_ERROR;
         }
     }
-#endif
     GroupRegistry::ConnectDescription description;
     if (!GroupRegistry::instance().describe_connect(
             group, description)) {
@@ -401,7 +399,6 @@ static int connect_group_impl(SRTSOCKET group, SRT_SOCKGROUPCONFIG endpoints[],
             endpoint.errorcode = SRT_EINVPARAM;
             configured = false;
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (configured
             && (record->native_options.peer_authentication_required()
                     != description.member_native_options
@@ -414,7 +411,6 @@ static int connect_group_impl(SRTSOCKET group, SRT_SOCKGROUPCONFIG endpoints[],
             endpoint.errorcode = SRT_EINVPARAM;
             configured = false;
         }
-#endif
         if (configured
             && (record->public_options.path_identifier_required
                 != record->public_options.path_identifier.valid())) {
@@ -565,7 +561,6 @@ static int connect_group_impl(SRTSOCKET group, SRT_SOCKGROUPCONFIG endpoints[],
                 || state == SRTS_OPENED || state == SRTS_INIT;
         }
         if (!pending) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             // Members connect asynchronously even for a blocking group.
             // Report individual signer errors, and only promote a unanimous
             // result to the group. Never mix a local and remote failure.
@@ -606,7 +601,6 @@ static int connect_group_impl(SRTSOCKET group, SRT_SOCKGROUPCONFIG endpoints[],
                 set_last_error(static_cast<SRT_ERRNO>(common_error));
                 return SRT_ERROR;
             }
-#endif
             set_last_error(SRT_ECONNSETUP);
             return SRT_ERROR;
         }

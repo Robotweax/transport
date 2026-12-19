@@ -266,9 +266,7 @@ void emit_handshake_rejection(bool listener, std::uint32_t socket_id,
         "FILTER",
         "GROUP",
         "TIMEOUT",
-#ifdef ENABLE_AEAD_API_PREVIEW
         "CRYPTO",
-#endif
     };
     static_assert(names.size() == SRT_REJ_E_SIZE);
     const char* name = reason >= SRT_REJC_PREDEFINED ? "APPLICATION"
