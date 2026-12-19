@@ -650,6 +650,11 @@ void verify_positive_suite(const JsonValue& suite_json)
     REQUIRE_EQ(decode_m1_body(m1_wire, m1_decoded), Error::none);
     REQUIRE_EQ(m1_decoded.key_id_c, kid_c);
     REQUIRE_EQ(m1_decoded.ct_pq_stat_l, ct_pq_stat_l);
+    // The decoder refuses mode flags the encoder would refuse (offset 2..5).
+    auto m1_bad_flags = m1_wire;
+    m1_bad_flags[2] = std::byte {0x80};
+    REQUIRE_EQ(decode_m1_body(m1_bad_flags, m1_decoded),
+        Error::invalid_handshake_value);
 
     M2Body m2 {};
     m2.suite_id = suite;

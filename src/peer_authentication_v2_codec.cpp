@@ -411,6 +411,11 @@ Error decode_m1_body(std::span<const std::byte> input, M1Body& output) noexcept
     if (!is_supported_suite(prefix.suite_id)) {
         return Error::invalid_extension;
     }
+    // encode_m1_body refuses invalid mode flags, so the decoder must as well:
+    // every body that decodes re-encodes to the same bytes.
+    if (!valid_mode_flags(prefix.mode_flags)) {
+        return Error::invalid_handshake_value;
+    }
     const auto suite = static_cast<SuiteId>(prefix.suite_id);
     const SuiteParameters params = suite_parameters(suite);
     if (input.size() != params.m1_body_size) {
