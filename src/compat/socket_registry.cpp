@@ -8,11 +8,9 @@
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
 #include "compat/ag1_live_prepared.hpp"
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "compat/ag1_observer.hpp"
 #include "compat/peer_authentication_signer.hpp"
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 #include "compat/peer_authentication_v2_transport.hpp"
 #endif
 #include "compat/thread_name.hpp"
@@ -136,27 +134,20 @@ void finish_close(DeferredClose close) noexcept
         }
     }
     bool retire_now = true;
-#if defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)                               \
-    || defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
     RuntimeCallbackScope callback_scope;
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_signer;
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     std::shared_ptr<const peer_authentication_v2::PeerCredentialsV2>
         displaced_v2_credentials;
 #endif
     if (close.record != nullptr) {
         std::lock_guard lock(close.record->mutex);
         close.record->state = SRTS_CLOSED;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         displaced_signer = std::move(close.record->retained_signer);
         close.record->native_options.clear_peer_authentication();
         close.record->has_authenticated_peer = false;
         close.record->authenticated_peer = {};
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         displaced_v2_credentials = close.record->clear_peer_auth_v2();
 #endif
         if (close.record->callback_retire_deferred) {
@@ -540,17 +531,15 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
     std::shared_ptr<ConnectionBreakCallback> retiring_break_callback;
     std::thread connect_worker;
     std::uint32_t protocol_socket_id = 0;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     std::shared_ptr<ag1::ListenerObserver> ag1_observer;
     std::shared_ptr<const ag1::ListenerConfiguration> ag1_configuration;
     std::shared_ptr<GroupAdmissionWatch> group_admission_watch;
     std::shared_ptr<PreparedGroupMember> group_prepared_member;
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     std::shared_ptr<ag1::PreparedWatch> live_ag1_watch;
     std::shared_ptr<ag1::PreparedMember> live_ag1_member;
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     std::shared_ptr<PeerAuthV2ConnectionRuntime> peer_auth_v2_runtime;
     std::shared_ptr<PeerAuthV2ListenerRuntime> peer_auth_v2_listener_runtime;
 #endif
@@ -593,7 +582,6 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
             live_ag1_watch = std::move(record->live_ag1_listener_watch);
             live_ag1_member = std::move(record->live_ag1_prepared);
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             group_admission_watch = std::move(record->group_admission_watch);
             group_prepared_member = std::move(record->group_prepared_member);
             ag1_configuration = std::move(record->ag1_configuration);
@@ -613,7 +601,6 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
                         observation.private_changed_m1_refused,
                 };
             }
-#endif
             protocol_socket_id = record->protocol_socket_id;
             channel = std::move(record->channel);
             multicast_transmitter =
@@ -627,7 +614,7 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
             crypto = std::move(record->crypto);
             listener_inbox = std::move(record->listener_inbox);
             listener_runtime = std::move(record->listener_runtime);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
             peer_auth_v2_runtime = std::move(record->peer_auth_v2_runtime);
             peer_auth_v2_listener_runtime =
                 std::move(record->peer_auth_v2_listener_runtime);
@@ -684,7 +671,6 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
     if (live_ag1_watch)
         live_ag1_watch->stop();
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (group_prepared_member) {
         (void)group_prepared_member->end(
             ROBOTWEAX_SRT_GROUP_MEMBER_END_ORDINARY);
@@ -692,7 +678,6 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
     if (group_admission_watch) {
         group_admission_watch->stop();
     }
-#endif
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
     if (startup)
         startup->close();
@@ -729,13 +714,11 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
         GroupRegistry::instance().remove_member(group_id, group_generation,
             static_cast<SRTSOCKET>(protocol_socket_id), member_generation,
             &group_statistics);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (group_prepared_member && !group_prepared_member->is_committed()
             && group_prepared_member->snapshot().first_member != 0U) {
             GroupRegistry::instance().release_empty_mirror(
                 group_id, group_generation);
         }
-#endif
     }
     if (group_id != SRT_INVALID_SOCK && runtime != nullptr) {
         GroupRegistry::instance().release_dispatch_owner(group_id, runtime);
@@ -752,7 +735,7 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
         GroupRegistry::instance().forget_listener(
             static_cast<SRTSOCKET>(protocol_socket_id));
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     if (peer_auth_v2_listener_runtime != nullptr) {
         peer_auth_v2_listener_runtime->close_listener();
         peer_auth_v2_listener_runtime.reset();
@@ -770,10 +753,8 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
             connect_worker.join();
         }
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_signer;
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     std::shared_ptr<const peer_authentication_v2::PeerCredentialsV2>
         displaced_v2_credentials;
 #endif
@@ -783,23 +764,19 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
         // asynchronous linger needs no private scalar or passphrase. Retain
         // signer ownership and peer metadata until SRTS_CLOSED.
         std::lock_guard lock(record->mutex);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         displaced_signer = record->consume_peer_authentication_identity();
         record->has_incoming_peer_authentication = false;
         record->incoming_peer_authentication = {};
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         displaced_v2_credentials = record->clear_peer_auth_v2();
 #endif
         (void)record->native_options.set_passphrase({});
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (displaced_signer != nullptr) {
         RuntimeCallbackScope callback_scope;
         displaced_signer.reset();
     }
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     if (displaced_v2_credentials != nullptr) {
         RuntimeCallbackScope callback_scope;
         displaced_v2_credentials.reset();
@@ -878,9 +855,7 @@ SocketRegistry::SocketRegistry()
     prepare_runtime_scheduler_service();
     prepare_runtime_work_executor_service();
     prepare_connect_callback_executor();
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     prepare_external_peer_auth_signer_pool();
-#endif
     epoll_initialize();
     (void)GroupRegistry::instance();
 }
@@ -1049,7 +1024,7 @@ SRT_SOCKSTATUS SocketRegistry::refresh_state(
             record->state = SRTS_BROKEN;
             changed = true;
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (record->state == SRTS_CONNECTED
             && record->peer_auth_v2_runtime != nullptr
             && record->peer_auth_v2_runtime->terminal()) {
@@ -1368,19 +1343,15 @@ void finish_runtime_cleanup() noexcept
     // Reopen admission and detach their executor under the lifecycle lock,
     // then join outside it so a new generation cannot inherit the old pool.
     std::unique_lock lock(lifecycle.mutex);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     ExternalSignerWorkers retired_signers;
     retire_external_peer_auth_signer_pool(retired_signers);
-#endif
     auto retired_callbacks = retire_connect_callback_executor();
     lifecycle.cleaning = false;
     lock.unlock();
     lifecycle.changed.notify_all();
     if (retired_callbacks)
         retired_callbacks->stop();
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     join_external_peer_auth_signers(retired_signers);
-#endif
 }
 } // namespace
 

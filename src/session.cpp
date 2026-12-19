@@ -576,22 +576,18 @@ GroupFloorAckResult ReliabilitySession::acknowledge_group_floor(
     }
 
     const auto check_crypto_pre_ack_alive = [&]() noexcept -> bool {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (!request.caller_committed && request.crypto != nullptr
             && request.crypto->pre_ack_deferral_active()
             && request.crypto->packets_on_active_key()
                 >= request.crypto->pre_ack_ceiling()) {
             return false;
         }
-#endif
         return true;
     };
     const auto complete_crypto_commit = [&]() noexcept -> Error {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (!request.caller_committed && request.crypto != nullptr) {
             return request.crypto->complete_group_bound_pre_ack();
         }
-#endif
         return Error::none;
     };
 

@@ -131,7 +131,6 @@ struct Listener {
     sockaddr_in address {};
     explicit Listener(Admission& admission, bool gcm = false)
     {
-#ifdef ENABLE_AEAD_API_PREVIEW
         if (gcm) {
             REQUIRE_EQ(
                 set(socket.handle, SRTO_CRYPTOMODE, std::int32_t {2}), 0);
@@ -140,9 +139,6 @@ struct Listener {
                            sizeof(secret) - 1),
                 0);
         }
-#else
-        REQUIRE(!gcm);
-#endif
         REQUIRE_EQ(set(socket.handle, SRTO_CONNTIMEO, std::int32_t {1000}), 0);
         REQUIRE_EQ(set(socket.handle, SRTO_RCVTIMEO, std::int32_t {2000}), 0);
         REQUIRE_EQ(set(socket.handle, SRTO_SNDBUF, std::int32_t {65536}), 0);
@@ -320,7 +316,6 @@ TEST(srt_compat_profile_admission_external_close_during_callback_is_terminal)
     REQUIRE_EQ(srt_close(child), 0);
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(srt_compat_gcm_sensor_shares_listener_with_live_file_and_control)
 {
     Runtime runtime;
@@ -405,4 +400,3 @@ TEST(srt_compat_profile_admission_preserves_gcm_constraints_atomically)
     REQUIRE_EQ(integer(socket.handle, SRTO_CRYPTOMODE), 2);
     provisional(socket.handle, false);
 }
-#endif

@@ -57,7 +57,6 @@ public:
         std::span<std::byte, 32> output) noexcept = 0;
 };
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 // Owns a provider-native P-256 private key; destruction releases/erases it.
 // No raw private-key export. A handle is session-owned, not used concurrently.
 // Points are fixed-width big-endian X || Y; signatures are r || s. All failed
@@ -73,9 +72,8 @@ public:
     [[nodiscard]] virtual Error sign_sha256(std::span<const std::byte> message,
         std::span<std::byte, 64> signature) noexcept = 0;
 };
-#endif
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 // A prepared keyed authenticator owning provider-specific HMAC-SHA384 state.
 // compute() accepts multi-chunk inputs to avoid contiguous staging copies and
 // is allocation-free.
@@ -196,7 +194,6 @@ public:
         return Error::unsupported;
     }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     // Optional operations: providers without P-256 support fail closed.
     [[nodiscard]] virtual Error generate_p256_key(
         std::unique_ptr<P256Key>& key) noexcept
@@ -229,9 +226,8 @@ public:
         secure_erase(output);
         return Error::unsupported;
     }
-#endif
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     // Optional primitives for experimental PEERAUTH v2-KEM, ACP1 v2, and
     // session key exporter (requires OpenSSL >= 3.5). Providers without support
     // fail closed and erase outputs.

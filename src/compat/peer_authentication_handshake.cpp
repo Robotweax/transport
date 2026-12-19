@@ -411,7 +411,6 @@ void PeerAuthenticationHandshake::emit_key(bool response,
     packet.control.destination_socket_id = peer_socket_id_;
     packet.control.timestamp = timestamp(now);
     packet.payload = payload;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     if (admission_.acp1_controls_enabled()) {
         std::array<std::byte,
             packet_header_size + maximum_key_material_size
@@ -432,7 +431,6 @@ void PeerAuthenticationHandshake::emit_key(bool response,
         ++result.size;
         return;
     }
-#endif
     const auto encoded = encode_packet(packet, output.bytes);
     if (!encoded) {
         fail(result, encoded.error);
@@ -580,7 +578,6 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::receive(
             return finish(result);
         }
         PacketView key_packet = packet.packet;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
         if (admission_.acp1_controls_enabled()) {
             if (control.subtype != authenticated_control_subtype) {
                 result.error = Error::invalid_state;
@@ -597,7 +594,6 @@ PeerAuthenticationHandshake::Result PeerAuthenticationHandshake::receive(
                 return finish(result);
             }
         }
-#endif
         if (key_packet.control.subtype != authenticated_key_request_subtype
             && key_packet.control.subtype
                 != authenticated_key_response_subtype) {

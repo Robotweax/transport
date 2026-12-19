@@ -37,7 +37,6 @@ void SocketOptions::apply_sensor_profile_bundle() noexcept
     retransmit_flag_ = false;
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 bool SocketOptions::supports_aes_gcm_transport_bundle(
     TransmissionType transmission_type,
     CongestionController congestion_controller, bool tsbpd_mode,
@@ -62,7 +61,6 @@ bool SocketOptions::supports_aes_gcm_transport_bundle(
         ? live_message
         : (live_message || file_stream || control_message);
 }
-#endif
 
 SocketOptions::~SocketOptions()
 {
@@ -72,7 +70,6 @@ SocketOptions::~SocketOptions()
 
 Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
 {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (option == SocketOption::peer_authentication_policy) {
         // Leaving REQUIRED must restore the standalone SESSIONAUTH invariant.
         if (!is_boolean(value)
@@ -117,16 +114,11 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
     // REQUIRED validates the complete bundle at setup. Other profiles still
     // require enforced encryption when enabling standalone SESSIONAUTH.
     const bool defer_session_enforcement = peer_authentication_required_;
-#else
-    constexpr bool defer_session_enforcement = false;
-#endif
     switch (option) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     case SocketOption::peer_authentication_policy:
     case SocketOption::peer_authentication_mode:
     case SocketOption::peer_authentication_compat_no_acp1:
         return Error::invalid_state; // handled above
-#endif
 
     case SocketOption::input_bandwidth_bytes_per_second:
         if (value < 0) return Error::invalid_state;
@@ -187,13 +179,11 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
             && value != 0) {
             return Error::invalid_state;
         }
-#ifdef ENABLE_AEAD_API_PREVIEW
         if (crypto_mode_ == CryptoMode::aes_gcm
             && !supports_aes_gcm_transport_bundle(transmission_type_,
                 congestion_controller_, value != 0, message_api_)) {
             return Error::invalid_state;
         }
-#endif
         tsbpd_mode_ = value != 0;
         return Error::none;
     case SocketOption::too_late_packet_drop:
@@ -347,15 +337,11 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
         enforced_encryption_ = value != 0;
         return Error::none;
     case SocketOption::experimental_acp1:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
         if (!is_boolean(value) || (value != 0 && maximum_segment_size_ < 256U)
             || (value == 0 && rendezvous_ && session_authentication_))
             return Error::invalid_state;
         experimental_acp1_ = value != 0;
         return Error::none;
-#else
-        return Error::invalid_state;
-#endif
     case SocketOption::fec_policy:
         // Accepted only for the configuration the ARQ-first evidence covers;
         // every other combination is rejected (SRT_EINVPARAM at the C API).
@@ -426,13 +412,11 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
             return Error::invalid_state;
         }
 #endif
-#ifdef ENABLE_AEAD_API_PREVIEW
         if (crypto_mode_ == CryptoMode::aes_gcm
             && !supports_aes_gcm_transport_bundle(transmission_type_,
                 congestion_controller_, tsbpd_mode_, value != 0)) {
             return Error::invalid_state;
         }
-#endif
         message_api_ = value != 0;
         return Error::none;
     case SocketOption::transmission_type:
@@ -467,12 +451,10 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
                 || fec_policy_ == FecPolicy::arqfirst) {
                 return Error::invalid_state;
             }
-#ifdef ENABLE_AEAD_API_PREVIEW
             if (crypto_mode_ == CryptoMode::aes_gcm
                 && packet_filter_configuration_.enabled) {
                 return Error::invalid_state;
             }
-#endif
             transmission_type_ = TransmissionType::file;
             congestion_controller_ = CongestionController::file;
             tsbpd_mode_ = false;
@@ -497,11 +479,9 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
                 || fec_policy_ == FecPolicy::arqfirst) {
                 return Error::invalid_state;
             }
-#ifdef ENABLE_AEAD_API_PREVIEW
             if (crypto_mode_ == CryptoMode::aes_gcm && !enforced_encryption_) {
                 return Error::invalid_state;
             }
-#endif
             transmission_type_ = TransmissionType::control;
             congestion_controller_ = CongestionController::control;
             tsbpd_mode_ = false;
@@ -532,20 +512,17 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
             if (control_profile()) {
                 return Error::invalid_state;
             }
-#ifdef ENABLE_AEAD_API_PREVIEW
             if (crypto_mode_ == CryptoMode::aes_gcm
                 && !supports_aes_gcm_transport_bundle(transmission_type_,
                     static_cast<CongestionController>(value), tsbpd_mode_,
                     message_api_)) {
                 return Error::invalid_state;
             }
-#endif
             congestion_controller_ =
                 static_cast<CongestionController>(value);
             return Error::none;
         }
         return Error::invalid_state;
-#ifdef ENABLE_AEAD_API_PREVIEW
     case SocketOption::crypto_mode:
         if (experimental_acp1_
             && value != static_cast<std::int64_t>(CryptoMode::aes_gcm))
@@ -574,7 +551,6 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
         maximum_payload_size_ = std::min(
             requested_maximum_payload_size_, maximum_payload_size_limit());
         return Error::none;
-#endif
     }
     return Error::unsupported;
 }
@@ -582,14 +558,12 @@ Error SocketOptions::set(SocketOption option, std::int64_t value) noexcept
 SocketOptionResult SocketOptions::get(SocketOption option) const noexcept
 {
     switch (option) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     case SocketOption::peer_authentication_policy:
         return {.value = peer_authentication_required_ ? 1 : 0};
     case SocketOption::peer_authentication_mode:
         return {.value = static_cast<std::int64_t>(peer_authentication_mode_)};
     case SocketOption::peer_authentication_compat_no_acp1:
         return {.value = peer_authentication_compat_no_acp1_ ? 1 : 0};
-#endif
 
     case SocketOption::input_bandwidth_bytes_per_second: return {.value = static_cast<std::int64_t>(input_bandwidth_)};
     case SocketOption::minimum_input_bandwidth_bytes_per_second: return {.value = static_cast<std::int64_t>(minimum_input_bandwidth_)};
@@ -637,10 +611,8 @@ SocketOptionResult SocketOptions::get(SocketOption option) const noexcept
     case SocketOption::congestion_controller:
         return {.value = static_cast<std::int64_t>(
             congestion_controller_)};
-#ifdef ENABLE_AEAD_API_PREVIEW
     case SocketOption::crypto_mode:
         return {.value = static_cast<std::int64_t>(crypto_mode_)};
-#endif
     }
     return {.error = Error::unsupported};
 }
@@ -707,9 +679,7 @@ Error SocketOptions::set_packet_filter(
             || congestion_controller_ != CongestionController::live
             || !message_api_ || !tsbpd_mode_ || rendezvous_
             || session_authentication_ || encryption_enabled()
-#ifdef ENABLE_AEAD_API_PREVIEW
             || crypto_mode_ == CryptoMode::aes_gcm
-#endif
             ))
         return Error::invalid_state;
     if (parsed.configuration.sensor_profile()
@@ -722,7 +692,6 @@ Error SocketOptions::set_packet_filter(
         && !arqfirst_fec_compatible(parsed.configuration)) {
         return Error::invalid_state;
     }
-#ifdef ENABLE_AEAD_API_PREVIEW
     if (parsed.configuration.sensor_profile()
         && crypto_mode_ == CryptoMode::aes_gcm && !enforced_encryption_) {
         return Error::invalid_state;
@@ -734,7 +703,6 @@ Error SocketOptions::set_packet_filter(
             || !message_api_)) {
         return Error::invalid_state;
     }
-#endif
     if (effective_session_authentication() && parsed.configuration.enabled) {
         auto candidate = *this;
         candidate.packet_filter_configuration_ = parsed.configuration;
@@ -787,13 +755,11 @@ Error SocketOptions::set_congestion_controller(
         && parsed != CongestionController::live) {
         return Error::invalid_state;
     }
-#ifdef ENABLE_AEAD_API_PREVIEW
     if (crypto_mode_ == CryptoMode::aes_gcm
         && !supports_aes_gcm_transport_bundle(
             transmission_type_, parsed, tsbpd_mode_, message_api_)) {
         return Error::invalid_state;
     }
-#endif
     congestion_controller_ = parsed;
     return Error::none;
 }
@@ -848,9 +814,7 @@ HandshakeExtensionParameters SocketOptions::handshake_parameters() const noexcep
         result.flags |= static_cast<std::uint32_t>(
             HandshakeExtensionFlag::crypt);
         if (!session_authentication_ && !experimental_acp1_
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             && !peer_authentication_required_
-#endif
         ) {
             result.flags |= static_cast<std::uint32_t>(
                 HandshakeExtensionFlag::distinct_encryption_keys);
@@ -867,10 +831,8 @@ CryptoConfiguration SocketOptions::crypto_configuration() const noexcept
 {
     return {
         .passphrase = passphrase(),
-#ifdef ENABLE_AEAD_API_PREVIEW
         .mode = crypto_mode_,
         .enable_aes_gcm = true,
-#endif
         .key_length = encryption_key_length_ == 0U ? minimum_aes_key_size
                                                    : encryption_key_length_,
         .refresh_rate_packets = key_refresh_rate_packets_ == 0U
@@ -879,9 +841,7 @@ CryptoConfiguration SocketOptions::crypto_configuration() const noexcept
         .preannouncement_packets = key_preannouncement_packets_ == 0U
             ? default_key_preannouncement
             : key_preannouncement_packets_,
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         .peer_authentication_passwordless = peer_authentication_passwordless(),
-#endif
     };
 }
 

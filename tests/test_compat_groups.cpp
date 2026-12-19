@@ -1373,7 +1373,6 @@ TEST(compat_group_security_and_idle_options_are_member_defaults)
     REQUIRE_EQ(srt_close(group), 0);
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(compat_group_crypto_mode_is_a_preconnect_member_default)
 {
     const SRTSOCKET group = srt_create_group(SRT_GTYPE_BACKUP);
@@ -1404,7 +1403,6 @@ TEST(compat_group_crypto_mode_is_a_preconnect_member_default)
     REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ECONNSOCK);
     REQUIRE_EQ(srt_close(group), 0);
 }
-#endif
 
 TEST(compat_group_listener_option_is_boolean_and_pre_connection)
 {
@@ -7271,9 +7269,7 @@ TEST(compat_group_config_accepts_supported_member_options)
         SRTO_UDP_RCVBUF,
         SRTO_UDP_SNDBUF,
     };
-#ifdef ENABLE_AEAD_API_PREVIEW
     allowed.push_back(SRTO_CRYPTOMODE);
-#endif
     auto* config = srt_create_config();
     REQUIRE(config != nullptr);
     for (std::size_t index = 0; index < allowed.size(); ++index) {
@@ -7340,7 +7336,6 @@ TEST(compat_group_config_adds_endpoint_local_security_options)
     srt_delete_config(config);
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(compat_group_config_adds_endpoint_local_crypto_mode)
 {
     auto* config = srt_create_config();
@@ -7358,7 +7353,6 @@ TEST(compat_group_config_adds_endpoint_local_crypto_mode)
     REQUIRE_EQ(copied, gcm);
     srt_delete_config(config);
 }
-#endif
 
 TEST(compat_group_config_is_bounded_and_serializes_parallel_additions)
 {

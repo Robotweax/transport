@@ -7,7 +7,7 @@
 #include "compat/ag1_key_lifetime.hpp"
 #include "peer_authentication.hpp"
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 #include "peer_authentication_v2_handshake.hpp"
 #endif
 #include "compat/closed_handle_history.hpp"
@@ -46,7 +46,7 @@ class ListenerRuntime;
 class ConnectHandshakeOperation;
 class GroupAdmissionWatch;
 class PreparedGroupMember;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 class PeerAuthV2ConnectionRuntime;
 class PeerAuthV2ListenerRuntime;
 #endif
@@ -134,7 +134,6 @@ struct SocketRecord {
     bool has_peer_endpoint = false;
     bool listen_callback_active = false;
     bool callback_retire_deferred = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     // Explicit private AG1 registration only; ordinary children reserve no slots.
     std::shared_ptr<ag1::ListenerObserver> ag1_observer;
     // Immutable public view + weak references, protected by this socket's X.
@@ -192,8 +191,7 @@ struct SocketRecord {
     std::optional<ROBOTWEAX_SRT_GROUP_ADMISSION_SELECTION_V1>
         group_admission_selection;
     std::shared_ptr<PreparedGroupMember> group_prepared_member;
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     struct PeerAuthV2SocketOptions {
         std::int32_t suite_id = ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF;
         std::int32_t direction_mask = ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX;
@@ -230,7 +228,7 @@ struct SocketRecord {
 #endif
     [[nodiscard]] bool peer_auth_v2_requested() const noexcept
     {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         return peer_auth_v2_options.suite_id
             != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF;
 #else

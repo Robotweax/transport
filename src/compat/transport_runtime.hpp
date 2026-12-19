@@ -51,10 +51,8 @@ namespace robotweax::srt::compat {
 
 class ConnectionBreakCallback;
 class ConnectionRuntime;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 class Ag1ChannelLease;
 class PreparedGroupMember;
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
 namespace ag1 {
 class PreparedMember;
@@ -580,12 +578,10 @@ private:
     static constexpr int quiet_traffic_intervals = 10;
     bool slice_quiet_ = false;
     std::chrono::steady_clock::time_point last_datagram_time_ {};
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     friend class Ag1ChannelLease;
     friend struct Ag1ChannelTestAccess;
     // Monotonic for this channel lifetime; start() never revives old AG1 leases.
     bool ag1_sends_retired_ = false; // protected by send_mutex_
-#endif
     ::robotweax::srt::compat::lks::Mutex<
         ::robotweax::srt::compat::lks::Kind::send>
         send_mutex_;
@@ -847,10 +843,8 @@ public:
         std::int32_t group_commit_timeout_milliseconds = 30'000;
         SRTSOCKET group_member_id = SRT_INVALID_SOCK;
         std::uint64_t group_member_generation = 0;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         std::shared_ptr<PreparedGroupMember> prepared_group_member {};
         KeyMaterialBuffer initial_peer_key_request {};
-#endif
     };
 
     explicit ConnectionRuntime(Configuration configuration);
@@ -1035,9 +1029,7 @@ public:
     [[nodiscard]] CryptoState sender_crypto_state() const noexcept;
     [[nodiscard]] CryptoState receiver_crypto_state() const noexcept;
     [[nodiscard]] std::size_t crypto_key_length() const noexcept;
-#ifdef ENABLE_AEAD_API_PREVIEW
     [[nodiscard]] CryptoMode crypto_mode() const noexcept;
-#endif
     [[nodiscard]] RuntimeStatisticsSnapshot statistics(
         bool clear_interval, bool instantaneous) noexcept;
     [[nodiscard]] RuntimeResponseHealth response_health() const noexcept;
@@ -1052,10 +1044,8 @@ public:
     {
         return effective_application_payload_size_;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     void notify_group_bound_committed(SequenceNumber committed_floor) noexcept;
     [[nodiscard]] bool commit_ack_pending() const noexcept;
-#endif
     [[nodiscard]] ROBOTWEAX_SRT_RTTDATA_V1 rtt_data() const noexcept;
     [[nodiscard]] ROBOTWEAX_SRT_STANDBY_RTTDATA_V1
     standby_rtt_data() const noexcept;
@@ -1504,7 +1494,6 @@ private:
     std::uint64_t backup_member_generation_ = 0;
     bool group_bound_peer_auth_ = false;
     bool caller_committed_ = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     std::shared_ptr<PreparedGroupMember> prepared_group_member_;
     KeyMaterialBuffer initial_peer_key_request_ {};
     std::atomic<bool> group_end_pending_ {false};
@@ -1529,7 +1518,6 @@ private:
     void flush_group_prepared_end() noexcept;
     void apply_group_bound_commit_locked(
         SequenceNumber committed_floor, std::uint64_t now) noexcept;
-#endif
     [[nodiscard]] RuntimeResponseHealth response_health_locked() const noexcept;
     HandshakeAction handshake_replay_response_{};
     const SequenceNumber handshake_replay_peer_isn_;
@@ -1599,9 +1587,7 @@ private:
 #endif
 #endif
     std::shared_ptr<CryptoSession> crypto_;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     bool acp1_controls_latched_ = false;
-#endif
     CryptoState receiver_key_state_ = CryptoState::unsecured;
     bool outbound_data_requested_ = false;
     std::optional<Clock::time_point> linger_playout_deadline_;

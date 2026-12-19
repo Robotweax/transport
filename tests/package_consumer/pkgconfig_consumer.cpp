@@ -1,3 +1,17 @@
+#if defined(ROBOTWEAX_SRT_EXPECT_AEAD_API_PREVIEW)                             \
+    && !defined(ENABLE_AEAD_API_PREVIEW)
+#error "pkg-config did not propagate the AES-GCM API contract"
+#endif
+
+#if defined(ROBOTWEAX_SRT_EXPECT_PQC) && !defined(ROBOTWEAX_SRT_PQC)
+#error "pkg-config did not propagate the PQC contract"
+#endif
+
+#if defined(ROBOTWEAX_SRT_EXPECT_PQC)                                          \
+    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
+#error "pkg-config did not propagate the PEERAUTH_V2 compat macro"
+#endif
+
 #include <srt/access_control.h>
 #include <srt/srt.h>
 
@@ -6,25 +20,8 @@
 #endif
 static_assert(SRT_REJX_OVERLOAD == 1402);
 
-#if defined(ROBOTWEAX_SRT_EXPECT_AEAD_API_PREVIEW)                             \
-    && !defined(ENABLE_AEAD_API_PREVIEW)
-#error "pkg-config did not propagate the AES-GCM API contract"
-#endif
-
-#if defined(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_ACP1)                            \
-    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_ACP1)
-#error "pkg-config did not propagate the ACP1 contract"
-#endif
-
-#if defined(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_PEERAUTH)                        \
-    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)
-#error "pkg-config did not propagate the PEERAUTH contract"
-#endif
-
-#ifdef ENABLE_AEAD_API_PREVIEW
 static_assert(SRTO_CRYPTOMODE == 62);
 static_assert(SRT_REJ_CRYPTO == 17);
-#endif
 
 int main()
 {

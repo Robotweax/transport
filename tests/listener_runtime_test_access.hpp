@@ -98,7 +98,6 @@ struct ListenerRuntimeTestAccess {
         return runtime.active_setups_.size();
     }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     static void set_front_unauthenticated_bytes_sent(
         ListenerRuntime& runtime, std::size_t bytes)
     {
@@ -108,7 +107,6 @@ struct ListenerRuntimeTestAccess {
         runtime.set_front_unauthenticated_bytes_sent_for_testing(bytes);
         kick_results(runtime);
     }
-#endif
 
     static SRT_ERRNO complete(ListenerRuntime& runtime,
         const ListenerConnectionSetupActorResult& result)

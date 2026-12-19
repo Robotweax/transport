@@ -16,6 +16,28 @@ version returned by `srt_getversion()`.
   another member succeeds. Previously a surviving standby whose gap the replay
   history no longer covered stayed connected, and every later send failed with
   `SRT_EINVOP`. Later sends now report `SRT_ENOCONN` until a member connects.
+- Made AES-GCM (`SRTO_CRYPTOMODE` / `SRT_REJ_CRYPTO`), ACP1 authenticated
+  runtime controls, and pinned-key P-256 peer authentication unconditionally
+  compiled into `librobotweax-srt` across both supported crypto backends
+  (`openssl` and Windows `bcrypt`), removing the legacy
+  `ENABLE_AEAD_API_PREVIEW=OFF`, `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1`, and
+  `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH` build-time toggles and internal
+  `#ifdef` branches. All three features remain runtime opt-in and off by default
+  on new sockets so default wire output is unchanged. `ENABLE_AEAD_API_PREVIEW`
+  remains unconditionally defined in `<srt/srt.h>`, CMake package metadata, and
+  `pkg-config` flags for Haivision SRT and downstream source compatibility;
+  explicitly passing `=OFF` for any of the removed toggles fails fast at CMake
+  configure time.
+- Promoted post-quantum peer authentication (`PEERAUTH v2-KEM`, `ACP1 v2`, and
+  `SRTO_ROBOTWEAX_EXPORTER`) from
+  `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2` to
+  `ROBOTWEAX_SRT_ENABLE_PQC` (`AUTO`, `ON`, or `OFF`, default `AUTO`: enabled
+  automatically when `openssl >= 3.5` with ML-KEM-768/1024, X25519, P-384, and
+  HKDF-SHA384 is available, and disabled automatically on older OpenSSL or
+  Windows `bcrypt`). When enabled, CMake and `pkg-config` export
+  `ROBOTWEAX_SRT_PQC` alongside the compatibility define
+  `ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2`.
+
 - Socket and group creation no longer fails for the rest of the process
   lifetime once a registry has issued all IDs of the positive 30-bit space.
   Allocation continues with a new, independent keyed permutation and skips IDs

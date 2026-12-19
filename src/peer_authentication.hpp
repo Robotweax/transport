@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "robotweax/srt/crypto_provider.hpp"
 #include "robotweax/srt/handshake_extensions.hpp"
 #include "peer_authentication_object_id.hpp"
@@ -356,4 +355,3 @@ private:
 };
 
 } // namespace robotweax::srt::peer_authentication
-#endif

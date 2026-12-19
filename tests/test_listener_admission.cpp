@@ -1470,7 +1470,6 @@ TEST(listener_admission_full_backlog_sends_explicit_rej_backlog_and_recovers)
     };
 
     run_case([](SRTSOCKET) { });
-#ifdef ENABLE_AEAD_API_PREVIEW
     run_case([](SRTSOCKET sock) {
         constexpr std::string_view secret = "backlog-a2-plain-gcm-passphrase";
         REQUIRE_EQ(srt_setsockflag(sock, SRTO_PASSPHRASE, secret.data(),
@@ -1480,5 +1479,4 @@ TEST(listener_admission_full_backlog_sends_explicit_rej_backlog_and_recovers)
         REQUIRE_EQ(
             srt_setsockflag(sock, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)), 0);
     });
-#endif
 }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 // Private OpenSSL provider implementation, included only with PEERAUTH enabled.
 #include "robotweax/srt/crypto_provider.hpp"
 #include <openssl/crypto.h>
@@ -323,4 +322,3 @@ inline Error verify(std::span<const std::byte, 64> public_key,
 }
 } // namespace robotweax::srt::openssl_peer_auth
 
-#endif

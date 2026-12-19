@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 
 #include "peer_authentication_v2_runtime.hpp"
 
@@ -866,4 +866,4 @@ Error PeerAuthenticationV2Runtime::tick(std::uint64_t now_ms,
 
 } // namespace robotweax::srt::peer_authentication_v2
 
-#endif // ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#endif // ROBOTWEAX_SRT_PQC

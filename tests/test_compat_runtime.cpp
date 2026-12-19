@@ -208,11 +208,9 @@ void exercise_gcm_fec_geometry(std::string_view filter,
     if (npd)
         REQUIRE_EQ(options.reserve_npd_prefix(true), Error::none);
     const bool sensor = options.packet_filter_configuration().sensor_profile();
-#ifdef ENABLE_AEAD_API_PREVIEW
     REQUIRE_EQ(options.set(SocketOption::crypto_mode,
                    mode == CryptoMode::aes_gcm ? 2 : 1),
         Error::none);
-#endif
     const auto payload_size = full_payload
         ? options.maximum_payload_size_limit(mode)
         : (npd ? 1316U : 1U);
@@ -493,10 +491,6 @@ TEST(npd_encrypted_fec_policy_key_sizes_and_reordering_matrix)
 {
     constexpr std::array missing {0U};
     for (const auto mode : {CryptoMode::aes_ctr, CryptoMode::aes_gcm}) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == CryptoMode::aes_gcm)
-            continue;
-#endif
         for (const auto key_length : {16U, 24U, 32U}) {
             for (const auto policy : {"always", "onreq", "never"}) {
                 for (const bool authenticated : {false, true}) {
@@ -558,7 +552,6 @@ TEST(compat_runtime_injected_clock_initializes_keepalive_deadline)
     }
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(compat_runtime_gcm_sensor_authenticates_fec_and_duplicate_data)
 {
     const std::array<std::uint32_t, 1> missing {1};
@@ -571,7 +564,6 @@ TEST(compat_runtime_gcm_sensor_rejects_corrupted_parity_reconstruction)
     exercise_gcm_fec_geometry(
         "fec-sensor-v1,cols:4,rows:1,arq:never", 4, missing, 1, 0, true);
 }
-#endif
 
 TEST(compat_handshake_inbox_is_bounded_ordered_and_closeable)
 {
@@ -2686,9 +2678,7 @@ static void exercise_sensor_recovery(bool gcm)
     std::shared_ptr<CryptoSession> sender_crypto;
     std::shared_ptr<CryptoSession> receiver_crypto;
     if (gcm) {
-#ifdef ENABLE_AEAD_API_PREVIEW
         REQUIRE_EQ(options.set(SocketOption::crypto_mode, 2), Error::none);
-#endif
         const CryptoConfiguration configuration {
             .passphrase = "authenticated sensor test fixture",
             .mode = CryptoMode::aes_gcm,
@@ -2890,12 +2880,10 @@ TEST(compat_runtime_sensor_fec_and_repeated_retirement_survive_faults)
 {
     exercise_sensor_recovery(false);
 }
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(compat_runtime_gcm_sensor_fec_and_repeated_retirement_survive_faults)
 {
     exercise_sensor_recovery(true);
 }
-#endif
 
 TEST(compat_runtime_sensor_retirement_wait_respects_peer_timeout)
 {
@@ -3666,7 +3654,6 @@ TEST(compat_runtime_file_mode_performs_partial_stream_io)
         2U);
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(compat_runtime_gcm_file_mode_authenticates_partial_stream_io)
 {
     const auto sender_channel = std::make_shared<DatagramChannel>();
@@ -3814,7 +3801,6 @@ TEST(compat_runtime_gcm_file_mode_authenticates_partial_stream_io)
             + protected_datagrams.size() * srt_gcm_authentication_tag_size);
     REQUIRE_EQ(receiver_statistics.total.receiver_undecryptable.packets, 1U);
 }
-#endif
 
 TEST(compat_runtime_uses_the_directly_selected_file_controller)
 {
@@ -6238,9 +6224,7 @@ static void exercise_gcm_message_profile(bool control)
                        static_cast<std::int64_t>(TransmissionType::control)),
             Error::none);
     }
-#ifdef ENABLE_AEAD_API_PREVIEW
     REQUIRE_EQ(options.set(SocketOption::crypto_mode, 2), Error::none);
-#endif
     const SequenceNumber initial {control ? SequenceNumber::mask - 1U : 500U};
     REQUIRE_EQ(
         options.set(SocketOption::maximum_payload_size, 64), Error::none);
@@ -6728,12 +6712,10 @@ TEST(compat_runtime_sparse_gcm_group_member_auto_bandwidth_keeps_up_and_drains)
     REQUIRE(stats.total.received_acknowledgements > 0U);
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(compat_runtime_gcm_control_authenticates_ordered_recovery_at_sequence_wrap)
 {
     exercise_gcm_message_profile(true);
 }
-#endif
 
 TEST(compat_runtime_gcm_ipv6_reserves_the_tag_at_the_mss_boundary)
 {
@@ -8622,11 +8604,9 @@ static void exercise_gcm_immutable_rotation(bool control, bool npd = false,
                        static_cast<std::int64_t>(TransmissionType::control)),
             Error::none);
     }
-#ifdef ENABLE_AEAD_API_PREVIEW
     REQUIRE_EQ(options.set(SocketOption::crypto_mode,
                    mode == CryptoMode::aes_gcm ? 2 : 1),
         Error::none);
-#endif
     if (npd)
         REQUIRE_EQ(options.reserve_npd_prefix(true), Error::none);
     REQUIRE_EQ(options.set(SocketOption::maximum_payload_size, npd ? 1316 : 32),
@@ -8863,10 +8843,6 @@ static void exercise_gcm_immutable_rotation(bool control, bool npd = false,
 TEST(npd_reordered_repair_preserves_ciphertext_across_key_change)
 {
     for (const auto mode : {CryptoMode::aes_ctr, CryptoMode::aes_gcm}) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == CryptoMode::aes_gcm)
-            continue;
-#endif
         for (const auto key_size : {16U, 24U, 32U})
             for (unsigned payload_kind = 0; payload_kind < 3; ++payload_kind)
                 exercise_gcm_immutable_rotation(
@@ -8879,12 +8855,10 @@ TEST(compat_runtime_gcm_retransmits_immutable_tag_across_key_rotation)
     exercise_gcm_immutable_rotation(false);
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(compat_runtime_gcm_control_retransmits_immutable_tag_across_key_rotation)
 {
     exercise_gcm_immutable_rotation(true);
 }
-#endif
 
 TEST(compat_runtime_sends_one_shutdown_and_reports_peer_close)
 {
@@ -15058,9 +15032,7 @@ TEST(compat_runtime_control_timestamp_cannot_delay_legitimate_data)
     for (const auto mode : {
              CryptoMode::automatic,
              CryptoMode::aes_ctr,
-#ifdef ENABLE_AEAD_API_PREVIEW
              CryptoMode::aes_gcm,
-#endif
          }) {
         for (const bool attack : {false, true}) {
             CapturedDatagrams output;
@@ -15273,11 +15245,9 @@ DelayedKeyResponseResult run_with_delayed_key_responses(CryptoMode mode,
         Error::none);
     REQUIRE_EQ(options.set(SocketOption::maximum_bandwidth_bytes_per_second, 0),
         Error::none);
-#ifdef ENABLE_AEAD_API_PREVIEW
     if (mode == CryptoMode::aes_gcm) {
         REQUIRE_EQ(options.set(SocketOption::crypto_mode, 2), Error::none);
     }
-#endif
     if (npd)
         REQUIRE_EQ(options.reserve_npd_prefix(true), Error::none);
     const SequenceNumber initial_sequence {5'000};
@@ -15458,10 +15428,6 @@ DelayedKeyResponseResult run_with_delayed_key_responses(CryptoMode mode,
 TEST(npd_late_and_missing_key_acknowledgements_preserve_delivery)
 {
     for (const auto mode : {CryptoMode::aes_ctr, CryptoMode::aes_gcm}) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == CryptoMode::aes_gcm)
-            continue;
-#endif
         for (const auto key_size : {16U, 24U, 32U}) {
             for (const auto delay : {30000U, 100000U}) {
                 for (const bool drop_first : {false, true}) {
@@ -15527,11 +15493,9 @@ void run_encrypted_send_batches_across_rotations(CryptoMode mode)
     REQUIRE_EQ(options.set(SocketOption::maximum_bandwidth_bytes_per_second,
                    1'000'000'000),
         Error::none);
-#ifdef ENABLE_AEAD_API_PREVIEW
     if (mode == CryptoMode::aes_gcm) {
         REQUIRE_EQ(options.set(SocketOption::crypto_mode, 2), Error::none);
     }
-#endif
     const SequenceNumber initial_sequence {8'000};
     const auto origin = ConnectionRuntime::Clock::now();
     std::uint64_t now = 1'000'000;
@@ -15750,11 +15714,6 @@ TEST(compat_runtime_sender_late_drop_spares_packets_that_were_never_sent)
 TEST(compat_runtime_keeps_live_data_flowing_while_a_key_response_is_late)
 {
     for (const CryptoMode mode : {CryptoMode::aes_ctr, CryptoMode::aes_gcm}) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == CryptoMode::aes_gcm) {
-            continue;
-        }
-#endif
         // The 30 ms response exceeds the capped announcement window
         // (99 positions, about 17 ms) but fits within one further refresh
         // period (200 positions, about 33 ms): DATA continues on the active
@@ -15780,9 +15739,7 @@ TEST(compat_runtime_km_retry_is_bounded_by_local_idle_horizon_and_recovers)
 {
     for (const auto mode : {
              CryptoMode::aes_ctr,
-#ifdef ENABLE_AEAD_API_PREVIEW
              CryptoMode::aes_gcm,
-#endif
          }) {
         for (const auto estimate : {4'000U, 2'000'000U, 120'000'000U}) {
             const CryptoConfiguration configuration {
@@ -16856,7 +16813,6 @@ TEST(compat_runtime_rtt_metadata_ages_survive_keepalive_clear_and_broken)
         ROBOTWEAX_SRT_RTT_AGE_UNAVAILABLE);
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 namespace {
 struct AcpRuntimeFixture {
     constexpr static std::string_view secret = "acp1-runtime-test-password";
@@ -17218,7 +17174,6 @@ TEST(
     }
     REQUIRE(!fixture.runtime->broken());
 }
-#endif
 
 TEST(session_auth_ctr_fec_parity_does_not_extend_idle_timeout)
 {
@@ -17313,7 +17268,6 @@ TEST(session_auth_ctr_fec_parity_does_not_extend_idle_timeout)
     REQUIRE(runtime.broken());
 }
 
-#if defined(ROBOTWEAX_SRT_EXPERIMENTAL_ACP1) && defined(ENABLE_AEAD_API_PREVIEW)
 TEST(acp1_runtime_gcm_fec_recovers_with_authenticated_parity_and_controls)
 {
     constexpr std::array row_dropped {0U};
@@ -17323,7 +17277,6 @@ TEST(acp1_runtime_gcm_fec_recovers_with_authenticated_parity_and_controls)
     exercise_gcm_fec_geometry("fec,cols:3,rows:3,layout:even,arq:onreq", 9U,
         matrix_dropped, 6U, 5U, false, true, true, true);
 }
-#endif
 
 TEST(compat_runtime_rejects_ack_of_pending_udp_data_and_caps_credit)
 {

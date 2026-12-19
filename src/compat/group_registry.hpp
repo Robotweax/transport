@@ -72,7 +72,6 @@ struct GroupMemberSnapshot {
     // Hidden from public group snapshots until deferred listener admission
     // commits this GROUP_BOUND member.
     bool deferred_pending = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     struct GroupBoundCommitEffects {
         bool set_opened = false;
         bool initialized_receive_sequence = false;
@@ -80,7 +79,6 @@ struct GroupMemberSnapshot {
         bool set_peer_auth_peer = false;
     };
     GroupBoundCommitEffects commit_effects {};
-#endif
     ROBOTWEAX_SRT_GROUP_PATHDATA_V1 path_data {};
 };
 
@@ -186,12 +184,10 @@ struct BackupRecheckCoalescedWork {
 };
 
 struct GroupRecord {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     // Protected by option_mutex then mutex when replaced; mutex for reads.
     // Public-value configuration plus weak references, never credential custody.
     std::shared_ptr<const ag1::CallerConfiguration> ag1_configuration;
     std::uint64_t ag1_configuration_generation = 0;
-#endif
     mutable ::robotweax::srt::compat::lks::Mutex<
         ::robotweax::srt::compat::lks::Kind::group>
         mutex;
@@ -285,7 +281,6 @@ struct GroupRecord {
     bool storage_failure_log_active = false;
     std::uint64_t last_storage_failure_log_microseconds = 0;
     bool group_bound_peer_auth = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     // Aggregate only unanimous signer failures of a blocking group connect.
     std::uint64_t signer_connect_attempt = 0;
     int signer_rejection_reason = SRT_REJ_UNKNOWN;
@@ -294,7 +289,6 @@ struct GroupRecord {
     std::array<std::byte, 32> unverified_peer_auth_key_id {};
     bool peer_auth_peer_known = false;
     std::array<std::byte, 64> peer_auth_peer {};
-#endif
     // End of a prefix lost from replay storage before peer confirmation.
     // This remains separate until an actual ACK advances beyond it.
     std::optional<SequenceNumber> replay_abandoned_before;
@@ -602,14 +596,12 @@ public:
     struct MirrorExtensions {
         bool path_identifier = false;
         bool standby_rtt = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         bool peer_auth_group_bound = false;
         std::array<std::byte, 32> peer_auth_key_id {};
         bool peer_auth_policy_set = false;
         bool peer_auth_required = false;
         PeerAuthenticationMode peer_auth_mode =
             PeerAuthenticationMode::hybrid_psk;
-#endif
     };
     // Finds or creates the dispatch sender group a Listener admits a
     // multicast Caller into. One record exists per (listener or bond,
@@ -664,7 +656,6 @@ public:
         bool local_offer = false,
         std::optional<std::uint64_t> backup_join_group_position = std::nullopt,
         bool deferred_pending = false) noexcept;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     // Under GroupRecord::mutex: re-verify same-principal verified_key_id,
     // compute committed_receive_floor per Gate 1 r5f §5.2.1 (failing cleanly
     // when group_frontier - member_isn > 2^29), mark member committed/visible,
@@ -681,7 +672,6 @@ public:
     void record_caller_group_peer_key(SRTSOCKET group,
         std::uint64_t group_generation,
         std::span<const std::byte, 64> verified_peer_public_key) noexcept;
-#endif
     // Atomically promotes a staged pending row (e.g., standalone ACP1 group
     // join after third-flight confirmation) into the active member table.
     [[nodiscard]] bool promote_pending_member(SRTSOCKET group,

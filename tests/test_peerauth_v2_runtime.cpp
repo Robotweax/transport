@@ -913,13 +913,11 @@ TEST(peerauth_v2_c_api_socket_options_lifecycle_and_exporter)
                    static_cast<int>(sizeof(flag_true))),
         SRT_ERROR);
     REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     std::int32_t v1_policy = 1;
     REQUIRE_EQ(srt_setsockflag(sock, SRTO_ROBOTWEAX_PEERAUTH_POLICY, &v1_policy,
                    static_cast<int>(sizeof(v1_policy))),
         SRT_ERROR);
     REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-#endif
 
     // SRTO_FC >= 2^30 and SRTO_KMREFRESHRATE out of [2^16, 2^29] rejected.
     std::int32_t bad_fc = 1 << 30;

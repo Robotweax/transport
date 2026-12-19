@@ -557,10 +557,6 @@ TEST(
 {
     Sockets sockets;
     for (const int mode : {1, 2}) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         for (const int auth : {0, 1}) {
             for (const int key : {16, 24, 32}) {
                 Observation observation;
@@ -577,9 +573,7 @@ TEST(
                     set(socket, SRTO_ROBOTWEAX_IDENTITY_ADVERTISEMENT,
                         ROBOTWEAX_SRT_IDENTITY_NAME_AND_RELEASE);
                     set(socket, SRTO_CONNTIMEO, 1000);
-#ifdef ENABLE_AEAD_API_PREVIEW
                     set(socket, SRTO_CRYPTOMODE, mode);
-#endif
                 }
                 const auto address = listen(listener, observation);
                 REQUIRE_EQ(srt_connect(caller,

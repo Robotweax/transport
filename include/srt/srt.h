@@ -29,6 +29,12 @@
 
 #define SRT_VERSION_FEAT_HSv5 0x010300
 
+/* AES-GCM (SRTO_CRYPTOMODE / SRT_REJ_CRYPTO) is unconditionally compiled in;
+ * keep ENABLE_AEAD_API_PREVIEW defined for Haivision SRT source compatibility. */
+#ifndef ENABLE_AEAD_API_PREVIEW
+#define ENABLE_AEAD_API_PREVIEW 1
+#endif
+
 #ifndef SRT_API
 #  if defined(_WIN32)
 #    if defined(SRT_DYNAMIC)
@@ -202,11 +208,10 @@ typedef enum SRT_SOCKOPT {
      * Socket-only. Missing metadata always means unknown implementation.
      */
     SRTO_ROBOTWEAX_PEER_IDENTITY = 0x0100000b,
-    // Experimental ACP1 prototype. PRE bool, default false; available only in
-    // builds with ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON. Requires explicit
-    // SESSIONAUTH, passphrase and enforced encryption. Caller/Listener or
-    // Rendezvous, or Broadcast/Backup Caller/Listener or Rendezvous groups. Policy
-    // must be set before opening; endpoint overrides must match that policy.
+    // Authenticated control packets (ACP1). PRE bool, default false. Requires
+    // explicit SESSIONAUTH, passphrase and enforced encryption. Caller/Listener
+    // or Rendezvous, or Broadcast/Backup Caller/Listener or Rendezvous groups.
+    // Policy must be set before opening; endpoint overrides must match.
     SRTO_ROBOTWEAX_ACP1_REQUIRED = 0x0100000c,
     // Read-only bool: true only after strict ACP1 handshake completion. For a
     // required group, at least one connected member and every connected member
@@ -282,16 +287,14 @@ typedef enum SRT_SOCKOPT {
      * from group sending; inspect group data. No automatic fallback. The
      * fixed-source wire format and receiver configuration are unchanged. */
     SRTO_ROBOTWEAX_MCAST_COORDINATED = 0x0100001a,
-    /** Experimental peer authentication, compiled only with
-     * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH; every option returns
-     * SRT_EINVOP otherwise. PRE options. POLICY is OFF or REQUIRED, KEY is a
-     * write-only 32-byte P-256 scalar, TRUSTED is one to sixteen 64-byte
-     * public keys. POLICY is order-free with SRTO_ENFORCEDENCRYPTION,
-     * SRTO_CRYPTOMODE, SRTO_PBKEYLEN, SRTO_PASSPHRASE,
-     * SRTO_ROBOTWEAX_SESSIONAUTH, SRTO_ROBOTWEAX_PEERAUTH_MODE, and
-     * credentials; prerequisites are validated atomically at srt_connect(),
-     * srt_listen(), or end of srt_listen_callback(). See
-     * docs/peer-authentication.md. */
+    /** Pinned-key caller/listener peer authentication (PRE options, runtime
+     * opt-in, default OFF). POLICY is OFF or REQUIRED, KEY is a write-only
+     * 32-byte P-256 scalar, TRUSTED is one to sixteen 64-byte public keys.
+     * POLICY is order-free with SRTO_ENFORCEDENCRYPTION, SRTO_CRYPTOMODE,
+     * SRTO_PBKEYLEN, SRTO_PASSPHRASE, SRTO_ROBOTWEAX_SESSIONAUTH,
+     * SRTO_ROBOTWEAX_PEERAUTH_MODE, and credentials; prerequisites are
+     * validated atomically at srt_connect(), srt_listen(), or end of
+     * srt_listen_callback(). See docs/peer-authentication.md. */
     SRTO_ROBOTWEAX_PEERAUTH_POLICY = 0x0100001d,
     SRTO_ROBOTWEAX_PEERAUTH_KEY = 0x0100001e,
     SRTO_ROBOTWEAX_PEERAUTH_TRUSTED = 0x0100001f,
@@ -302,9 +305,7 @@ typedef enum SRT_SOCKOPT {
      * authenticated with. */
     SRTO_ROBOTWEAX_PEERAUTH_PEER = 0x01000021,
     /** PRE int32_t, 1..64 (default 2). Maximum concurrent pending peer-auth
-     * listener setups per source IP (/32 IPv4, /64 IPv6). Available only when
-     * built with ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH; returns
-     * SRT_EINVOP otherwise. */
+     * listener setups per source IP (/32 IPv4, /64 IPv6). */
     SRTO_ROBOTWEAX_PEERAUTH_MAX_SETUP_PER_IP = 0x01000023,
     /** PRE int32_t, 0 (default) or 1. With 1 an encrypted caller/listener
      * connection uses the handshake key in both directions, as reference
@@ -331,27 +332,22 @@ typedef enum SRT_SOCKOPT {
      * UDP socket and counts datagrams refused with EMSGSIZE (WSAEMSGSIZE). */
     SRTO_ROBOTWEAX_PMTU_STATS = 0x01000025,
     /** PRE int32_t: fixed default ROBOTWEAX_SRT_PEERAUTH_MODE_HYBRID_PSK (0)
-     * or explicit ROBOTWEAX_SRT_PEERAUTH_MODE_PASSWORDLESS (1). Available only
-     * when built with ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH; returns
-     * SRT_EINVOP otherwise. Validated at setup time in either setting order;
-     * never inferred from passphrase presence. */
+     * or explicit ROBOTWEAX_SRT_PEERAUTH_MODE_PASSWORDLESS (1). Validated at
+     * setup time in either setting order; never inferred from passphrase
+     * presence. */
     SRTO_ROBOTWEAX_PEERAUTH_MODE = 0x01000026,
     /** Read-only uint32_t inside srt_listen_callback: caller's unauthenticated
-     * M1 0x7f16 Flags claim. Available only when built with
-     * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH; returns SRT_EINVOP otherwise
-     * or outside the listen callback. */
+     * M1 0x7f16 Flags claim. Returns SRT_EINVOP outside the listen callback. */
     SRTO_ROBOTWEAX_PEERAUTH_OFFERED_FLAGS = 0x01000027,
     /** PRE bool (default false): opt-out of 0x7f05 ACP1 runtime-control
      * authentication for v0.4.0 peer-auth migration only. Requires HYBRID_PSK
      * and non-group socket; on listeners settable only on provisional children
-     * with a single pinned key and never inherited. Returns SRT_EINVOP when
-     * built without ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH. */
+     * with a single pinned key and never inherited. */
     SRTO_ROBOTWEAX_PEERAUTH_COMPAT_NO_ACP1 = 0x01000028,
     /** PRE int32_t, 1000..30000 ms (default 30000): caller-side pre-ACK commit
      * deadline for GROUP_BOUND (0x04) Broadcast/Backup peer-auth members.
      * Started upon completing M1..M3 and initial 0x7f05(KMREQ/KMRSP); expires
-     * fail-closed if no valid authenticated commit Full ACK arrives first.
-     * Returns SRT_EINVOP without ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH. */
+     * fail-closed if no valid authenticated commit Full ACK arrives first. */
     SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT = 0x01000029,
     /** Read-only ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1 snapshot on Backup
      * groups; no clear-on-read. Reports sender-side replay abandonment
@@ -369,9 +365,7 @@ typedef enum SRT_SOCKOPT {
     /** PRE int32_t, 0 (default: automatic, equal to the listener's effective
      * proof wait) or 1000..60000 ms (must be >= the listener's effective proof
      * wait at listen/admission time). Sets the minimum stale age before an
-     * unverified peer-auth setup becomes eligible for eviction. Available only
-     * when built with ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH; returns
-     * SRT_EINVOP otherwise. */
+     * unverified peer-auth setup becomes eligible for eviction. */
     SRTO_ROBOTWEAX_PEERAUTH_STALE_MS = 0x0100002d,
     /** PRE write-only ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1 external P-256 ECDSA
      * signer configuration, alternative to SRTO_ROBOTWEAX_PEERAUTH_KEY. No
@@ -380,9 +374,7 @@ typedef enum SRT_SOCKOPT {
      * public key, and a non-null sign callback (plus optional release callback
      * for user_data). Works on callers, listeners, group handles, and
      * provisional children inside srt_listen_callback. Setting this option
-     * replaces any prior SRTO_ROBOTWEAX_PEERAUTH_KEY and vice versa. Available
-     * only when built with ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH; returns
-     * SRT_EINVOP otherwise. */
+     * replaces any prior SRTO_ROBOTWEAX_PEERAUTH_KEY and vice versa. */
     SRTO_ROBOTWEAX_PEERAUTH_SIGNER = 0x0100002e,
     /** Test-only PRE write-only int32_t (-1 clears, 0..255 overrides the wire
      * M1 0x7f16 Flags byte emitted by a peer-auth caller, including values
@@ -415,40 +407,40 @@ typedef enum SRT_SOCKOPT {
      * Accepted on sockets and groups before connection/open and via
      * srt_config_add. */
     SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP = 0x01000032,
-    /** Experimental PEERAUTH v2-KEM cryptographic suite (PRE int32_t, default 0
+    /** Post-quantum PEERAUTH v2-KEM cryptographic suite (PRE int32_t, default 0
      * = off; 0x0002 = X25519+ML-KEM-768+SHA-384; 0x0003 = P-384+ML-KEM-1024+SHA-384).
      * Mutually exclusive with SRTO_RENDEZVOUS, SRTO_ROBOTWEAX_SESSIONAUTH, and
      * v1 SRTO_ROBOTWEAX_PEERAUTH_POLICY. Configure matching local credentials
      * and trusted peer pins before srt_connect or srt_listen. Missing or
      * mismatched credentials fail setup with SRT_ESECFAIL.
-     * Available only when built with
-     * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2; returns SRT_EINVOP otherwise. */
+     * Available when built with PQC support (ROBOTWEAX_SRT_ENABLE_PQC,
+     * requiring OpenSSL >= 3.5); returns SRT_EINVOP otherwise. */
     SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE = 0x01000033,
-    /** Experimental PEERAUTH v2-KEM local static credentials (PRE write-only
+    /** Post-quantum PEERAUTH v2-KEM local static credentials (PRE write-only
      * ROBOTWEAX_SRT_PEERAUTH_V2_CREDENTIALS_V1, or 0 bytes to clear). Supports
      * in-memory seeds or label-scoped hardware/PKCS#11 decapsulation callbacks
      * with an optional release callback invoked outside internal locks. Returns
-     * SRT_EINVOP without ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2. */
+     * SRT_EINVOP when built without PQC support (ROBOTWEAX_SRT_PQC). */
     SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS = 0x01000034,
-    /** Experimental PEERAUTH v2-KEM trusted peer pins (PRE write-only
+    /** Post-quantum PEERAUTH v2-KEM trusted peer pins (PRE write-only
      * ROBOTWEAX_SRT_PEERAUTH_V2_PIN_V1, a canonical sim-binding-set-2 binary
      * blob, or 0 bytes to clear). Enforces canonical public-key encoding and
-     * X25519 prime-order subgroup validation. Returns SRT_EINVOP without
-     * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2. */
+     * X25519 prime-order subgroup validation. Returns SRT_EINVOP when built
+     * without PQC support (ROBOTWEAX_SRT_PQC). */
     SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED = 0x01000035,
-    /** Experimental PEERAUTH v2-KEM data-direction policy bitmask (PRE int32_t,
+    /** Post-quantum PEERAUTH v2-KEM data-direction policy bitmask (PRE int32_t,
      * default ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX = 0x30; non-zero subset
-     * of {0x10 CALLER_TX, 0x20 LISTENER_TX}). Returns SRT_EINVOP without
-     * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2. */
+     * of {0x10 CALLER_TX, 0x20 LISTENER_TX}). Returns SRT_EINVOP when built
+     * without PQC support (ROBOTWEAX_SRT_PQC). */
     SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION = 0x01000036,
-    /** Experimental PEERAUTH v2-KEM listener IPv6 source quota prefix length
-     * (PRE int32_t, 32..128, default 64). Returns SRT_EINVOP without
-     * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2. */
+    /** Post-quantum PEERAUTH v2-KEM listener IPv6 source quota prefix length
+     * (PRE int32_t, 32..128, default 64). Returns SRT_EINVOP when built without
+     * PQC support (ROBOTWEAX_SRT_PQC). */
     SRTO_ROBOTWEAX_PEERAUTH_V2_IPV6_PREFIX_BITS = 0x01000037,
-    /** Experimental PEERAUTH v2-KEM explicit test opt-in allowing key_id_C ==
+    /** Post-quantum PEERAUTH v2-KEM explicit test opt-in allowing key_id_C ==
      * local_key_id (PRE bool, default false). Dual-role self-reflection loopback
      * remains blocked by active outbound nonce tracking. Returns SRT_EINVOP
-     * without ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2. */
+     * when built without PQC support (ROBOTWEAX_SRT_PQC). */
     SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY = 0x01000038,
     /** Verified 32-byte PEERAUTH v2-KEM peer key_id (POST read-only, 32 bytes).
      * Available only in SRTS_CONNECTED on a verified PEERAUTH v2 session;
@@ -457,19 +449,15 @@ typedef enum SRT_SOCKOPT {
     /** Session Key Exporter over a verified PEERAUTH v2-KEM session (POST
      * read-only in/out ROBOTWEAX_SRT_EXPORTER_V1 via srt_getsockflag). Fails
      * closed unless SRTS_CONNECTED with verified PEERAUTH v2 and valid
-     * label/context/output bounds. Returns SRT_EINVOP without
-     * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2. */
+     * label/context/output bounds. Returns SRT_EINVOP when built without PQC
+     * support (ROBOTWEAX_SRT_PQC). */
     SRTO_ROBOTWEAX_EXPORTER = 0x0100003a,
-#ifdef ENABLE_AEAD_API_PREVIEW
     SRTO_CRYPTOMODE = 62,
-#endif
 #ifdef ENABLE_MAXREXMITBW
     SRTO_MAXREXMITBW = 63,
     SRTO_E_SIZE = 64
-#elif defined(ENABLE_AEAD_API_PREVIEW)
-    SRTO_E_SIZE = 63
 #else
-    SRTO_E_SIZE = 62
+    SRTO_E_SIZE = 63
 #endif
 } SRT_SOCKOPT;
 
@@ -1175,9 +1163,7 @@ typedef enum SRT_REJECT_REASON {
     SRT_REJ_FILTER,
     SRT_REJ_GROUP,
     SRT_REJ_TIMEOUT,
-#ifdef ENABLE_AEAD_API_PREVIEW
     SRT_REJ_CRYPTO,
-#endif
     SRT_REJ_E_SIZE
 } SRT_REJECT_REASON;
 
@@ -2091,9 +2077,7 @@ SRT_API int robotweax_srt_connect_group_acquire(SRTSOCKET group,
     int endpoint_count);
 
 /* Public deferred listener admission API for authenticated GROUP_BOUND
- * Broadcast/Backup members (v1). Available when built with
- * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH; functions return
- * ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED otherwise. */
+ * Broadcast/Backup members (v1). */
 typedef struct ROBOTWEAX_SRT_GroupAdmissionWatchV1_
     ROBOTWEAX_SRT_GROUP_ADMISSION_WATCH_V1;
 typedef struct ROBOTWEAX_SRT_GroupPreparedMemberV1_

@@ -118,7 +118,6 @@ int main(int argc, char** argv)
                     == 0,
                 "rendezvous");
         }
-#ifdef ENABLE_AEAD_API_PREVIEW
         if (gcm) {
             const int mode = 2;
             require(
@@ -126,9 +125,6 @@ int main(int argc, char** argv)
                     == 0,
                 "GCM mode");
         }
-#else
-        require(!gcm, "GCM requires preview build");
-#endif
         addresses[index].sin_family = AF_INET;
         addresses[index].sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         require(srt_bind(socket, reinterpret_cast<sockaddr*>(&addresses[index]),

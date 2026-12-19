@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 
 #include "compat/connection.hpp"
 #include "compat/peer_authentication_handshake.hpp"
@@ -1964,4 +1963,3 @@ TEST(peer_auth_public_external_signer_broken_socket_and_unlocked_release)
     REQUIRE_EQ(second_signer.release_count.load(), 0);
 }
 
-#endif

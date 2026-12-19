@@ -147,16 +147,11 @@ inline bool valid_header(Header h, Role role, std::size_t size) noexcept
 }
 inline Validation<CallerProfile> validate(const CallerProfile& p) noexcept
 {
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    (void)p;
-    return {Status::unsupported, std::nullopt};
-#else
     if (!valid_header(p.header, Role::caller, sizeof(p))
         || !valid_common(p.common) || p.slots[0].caller != p.slots[1].caller
         || p.slots[0].listener != p.slots[1].listener)
         return {Status::invalid_shape, std::nullopt};
     return {Status::accepted_private, p};
-#endif
 }
 // trusted_owner is supplied by the library's listener registration owner, never
 // read back from the untrusted descriptor or derived from a numeric SRTSOCKET.
@@ -164,11 +159,6 @@ inline Validation<CallerProfile> validate(const CallerProfile& p) noexcept
 inline Validation<ListenerProfile> validate(
     const ListenerProfile& p, const OwnerId& trusted_owner) noexcept
 {
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    (void)p;
-    (void)trusted_owner;
-    return {Status::unsupported, std::nullopt};
-#else
     if (!valid_header(p.header, Role::listener, sizeof(p))
         || !valid_common(p.common)
         || (p.purpose != Purpose::create && p.purpose != Purpose::join)
@@ -184,7 +174,6 @@ inline Validation<ListenerProfile> validate(
             }))
             return {Status::invalid_shape, std::nullopt};
     return {Status::accepted_private, p};
-#endif
 }
 // G1 cannot grant AG1 admission, even after successful private shape validation.
 // Observer refusal is fail-closed, never a switch to an unobserved/ordinary group.

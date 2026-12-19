@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-
 #include "robotweax/srt/socket_options.hpp"
 
 #include <array>
@@ -84,4 +82,3 @@ void join_external_peer_auth_signers(ExternalSignerWorkers& retired) noexcept;
 
 } // namespace robotweax::srt::compat
 
-#endif

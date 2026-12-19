@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "peer_authentication.hpp"
 #include "robotweax/srt/socket_options.hpp"
 
@@ -91,7 +90,6 @@ public:
     [[nodiscard]] Error accept_key_control(bool response,
         std::span<const std::byte> input, std::span<std::byte> output,
         std::size_t& written, Time now) noexcept;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     [[nodiscard]] bool acp1_controls_enabled() const noexcept
     {
         return acp1_controls_;
@@ -100,7 +98,6 @@ public:
         std::span<std::byte> output, std::size_t& written, Time now) noexcept;
     [[nodiscard]] bool open_control(
         const PacketView& envelope, PacketView& packet, Time now) noexcept;
-#endif
 
     // Check a timer even when no input arrives. Any terminal error, cancellation
     // or destruction erases all owned secrets. The owner maps all proof failures
@@ -208,4 +205,3 @@ private:
 };
 
 } // namespace robotweax::srt::peer_authentication
-#endif

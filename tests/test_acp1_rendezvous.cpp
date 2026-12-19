@@ -17,7 +17,6 @@
 #include <thread>
 #include <vector>
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 using namespace robotweax::srt;
 namespace {
 HandshakeMessage sent(const HandshakeActions& actions)
@@ -248,10 +247,6 @@ TEST(acp1_rendezvous_public_rotates_ctr_gcm_ipv4_ipv6_sync_async)
     for (bool ipv6 : {false, true}) {
         for (bool asynchronous : {false, true}) {
             for (int mode : {1, 2}) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-                if (mode == 2)
-                    continue;
-#endif
                 const std::array handles {sockets.create(), sockets.create()};
                 std::array<sockaddr_storage, 2> addresses {};
                 std::array<int, 2> sizes {};
@@ -274,7 +269,6 @@ TEST(acp1_rendezvous_public_rotates_ctr_gcm_ipv4_ipv6_sync_async)
                     set(handles[i], SRTO_LATENCY, 0);
                     set(handles[i], SRTO_KMPREANNOUNCE, 1);
                     set(handles[i], SRTO_KMREFRESHRATE, 8);
-#ifdef ENABLE_AEAD_API_PREVIEW
                     if (mode != 2) {
                         REQUIRE_EQ(srt_setsockflag(handles[i], SRTO_CRYPTOMODE,
                                        &mode, sizeof(mode)),
@@ -282,7 +276,6 @@ TEST(acp1_rendezvous_public_rotates_ctr_gcm_ipv4_ipv6_sync_async)
                         continue;
                     }
                     set(handles[i], SRTO_CRYPTOMODE, mode);
-#endif
                     if (asynchronous)
                         set(handles[i], SRTO_RCVSYN, 0);
                     bind_loopback(handles[i], ipv6, addresses[i], sizes[i]);
@@ -530,10 +523,6 @@ TEST(acp1_rendezvous_file_stream_rotates_ctr_and_gcm)
 {
     Sockets sockets;
     for (int mode : {1, 2}) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         const std::array handles {sockets.create(), sockets.create()};
         std::array<sockaddr_storage, 2> addresses {};
         std::array<int, 2> sizes {};
@@ -548,7 +537,6 @@ TEST(acp1_rendezvous_file_stream_rotates_ctr_and_gcm)
             set(handles[i], SRTO_SNDTIMEO, 3000);
             set(handles[i], SRTO_KMPREANNOUNCE, 1);
             set(handles[i], SRTO_KMREFRESHRATE, 8);
-#ifdef ENABLE_AEAD_API_PREVIEW
             if (mode != 2) {
                 REQUIRE_EQ(srt_setsockflag(handles[i], SRTO_CRYPTOMODE, &mode,
                                sizeof(mode)),
@@ -556,7 +544,6 @@ TEST(acp1_rendezvous_file_stream_rotates_ctr_and_gcm)
                 continue;
             }
             set(handles[i], SRTO_CRYPTOMODE, mode);
-#endif
             constexpr std::string_view secret =
                 "acp1-rendezvous-stream-fixture";
             REQUIRE_EQ(srt_setsockflag(handles[i], SRTO_PASSPHRASE,
@@ -983,4 +970,3 @@ TEST(
         REQUIRE_EQ(right_error, static_cast<int>(SRT_ESECFAIL));
     }
 }
-#endif

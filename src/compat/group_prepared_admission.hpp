@@ -191,11 +191,9 @@ private:
     SRTSOCKET previous_;
 };
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 [[nodiscard]] std::shared_ptr<PreparedGroupMember> create_prepared_group_member(
     const ROBOTWEAX_SRT_GROUP_PREPARED_SNAPSHOT_V1& snapshot,
     std::uint32_t member_isn, PreparedGroupMember::Clock::time_point expiry,
     const std::shared_ptr<GroupAdmissionWatch>& watch) noexcept;
-#endif
 
 } // namespace robotweax::srt::compat

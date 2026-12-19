@@ -121,7 +121,6 @@ void measure_ctr_batch(CryptoProvider& provider, const char* name,
               << (durations[49] + durations[50]) / 2 << ',' << durations[94]
               << ',' << mean << '\n';
 }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 void measure_p256(CryptoProvider& provider, const char* name, unsigned round)
 {
     std::array<std::byte, 32> scalar {};
@@ -175,11 +174,9 @@ void measure_p256(CryptoProvider& provider, const char* name, unsigned round)
         check(provider.verify_p256_sha256(peer_pub, transcript, sig));
     });
 }
-#endif
 int main(int argc, char** argv)
 {
     try {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (argc == 2 && std::string_view(argv[1]) == "--p256") {
             std::cout << "provider,round,key_bytes,payload_bytes,operation,"
                          "samples,median_ns,p95_ns,mean_ns\n";
@@ -194,7 +191,6 @@ int main(int argc, char** argv)
             }
             return 0;
         }
-#endif
         if (argc == 2 && std::string_view(argv[1]) == "--ctr-candidate") {
             measure_ctr_candidate();
             return 0;

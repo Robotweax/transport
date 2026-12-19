@@ -225,10 +225,6 @@ TEST(npd_socket_policy_rejects_incompatible_settings_in_either_order)
 TEST(npd_socket_clear_ctr_fec_and_authenticated_round_trips)
 {
     for (int mode = 0; mode < 5; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode >= 3)
-            continue;
-#endif
         for (const char* filter : {"", "fec,cols:2,rows:1",
                  "fec,cols:2,rows:-2", "fec,cols:2,rows:2"}) {
             Sockets sockets;
@@ -260,10 +256,8 @@ TEST(npd_socket_clear_ctr_fec_and_authenticated_round_trips)
                     set(s, SRTO_KMPREANNOUNCE, 16);
                     if (mode == 2 || mode == 4)
                         set(s, SRTO_ROBOTWEAX_SESSIONAUTH, 1);
-#ifdef ENABLE_AEAD_API_PREVIEW
                     if (mode >= 3)
                         set(s, SRTO_CRYPTOMODE, 2);
-#endif
                 }
             }
             set(sockets.listener, SRTO_ROBOTWEAX_NPD_POLICY,
@@ -605,10 +599,6 @@ UdpIoResult drop_first(
 TEST(npd_socket_loss_recovers_full_payload_via_arq_and_each_fec_geometry)
 {
     for (int mode = 0; mode < 3; ++mode) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         for (const char* filter :
             {"", "fec,cols:2,rows:1,arq:never", "fec,cols:2,rows:-2,arq:never",
                 "fec,cols:2,rows:2,arq:never"}) {
@@ -628,10 +618,8 @@ TEST(npd_socket_loss_recovers_full_payload_via_arq_and_each_fec_geometry)
                     REQUIRE_EQ(srt_setsockflag(
                                    s, SRTO_PASSPHRASE, pass, sizeof(pass) - 1),
                         0);
-#ifdef ENABLE_AEAD_API_PREVIEW
                     if (mode == 2)
                         set(s, SRTO_CRYPTOMODE, 2);
-#endif
                 }
             }
             const auto address = listen(sockets.listener);
@@ -995,7 +983,6 @@ TEST(npd_private_statistics_abi_and_short_getter_are_bounded)
     REQUIRE_EQ(srt_setsockflag(sockets.caller, SRTO_ROBOTWEAX_NPD_STATS,
                    &initial, sizeof(initial)),
         SRT_ERROR);
-#ifdef ENABLE_AEAD_API_PREVIEW
     SocketOptions options;
     REQUIRE_EQ(options.reserve_npd_prefix(true), Error::none);
     REQUIRE_EQ(options.set_packet_filter("fec,cols:2,rows:1"), Error::none);
@@ -1009,5 +996,4 @@ TEST(npd_private_statistics_abi_and_short_getter_are_bounded)
     REQUIRE_EQ(
         options.set(SocketOption::maximum_segment_size, 106), Error::none);
     REQUIRE_EQ(options.maximum_payload_size(), 1U);
-#endif
 }
