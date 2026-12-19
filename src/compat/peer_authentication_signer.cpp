@@ -2,8 +2,6 @@
 #include "compat/ag1_lock_diagnostics.hpp"
 #include "compat/peer_authentication_signer.hpp"
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-
 #include "compat/process_owned.hpp"
 #include "compat/socket_registry.hpp"
 #include "compat/thread_name.hpp"
@@ -250,4 +248,3 @@ std::shared_ptr<ExternalSignTask> submit_external_peer_auth_sign(
 
 } // namespace robotweax::srt::compat
 
-#endif

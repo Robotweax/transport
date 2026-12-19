@@ -2,12 +2,10 @@
 #pragma once
 
 #include "compat/listener_connection_setup.hpp"
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "compat/peer_authentication_handshake.hpp"
 #include "compat/peer_authentication_signer.hpp"
 #include "compat/peer_setup_observation.hpp"
 #include "compat/runtime_work_executor.hpp"
-#endif
 #include "compat/runtime_scheduler.hpp"
 #include "compat/transport_runtime.hpp"
 
@@ -138,7 +136,6 @@ struct ListenerConnectionSetupActorResult {
         ListenerConnectionSetupDispatchStatus::invalid;
     bool has_peer_handshake = false;
     bool used_admitted_conclusion = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     PeerSetupObservation peer_observation {};
     std::array<PeerAuthenticationHandshake::Datagram, 2> peer_datagrams {};
     std::size_t peer_datagram_count = 0;
@@ -151,7 +148,6 @@ struct ListenerConnectionSetupActorResult {
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     std::optional<PeerAuthenticationHandshake::PreparedProof>
         live_ag1_prepared {};
-#endif
 #endif
 };
 
@@ -196,7 +192,6 @@ public:
     [[nodiscard]] bool reject(int rejection_reason) noexcept;
     void close() noexcept;
     void stop() noexcept;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     [[nodiscard]] bool peer_proof_verified() const noexcept
     {
         return peer_proof_verified_.load(std::memory_order_acquire);
@@ -205,7 +200,6 @@ public:
     {
         return peer_signing_in_flight_.load(std::memory_order_acquire);
     }
-#endif
 #ifdef ROBOTWEAX_SRT_AG1_R6_FIXTURES
     // Call before start(); the actor reads it without synchronization.
     void set_ag1_observations_for_testing(
@@ -233,7 +227,6 @@ private:
     [[nodiscard]] bool ended_without_failure() const noexcept;
     void run() noexcept;
     void initialize() noexcept;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     static void external_sign_ready(const std::shared_ptr<void>& context,
         const std::shared_ptr<ExternalSignTask>& task,
         const ExternalSignOutcome& outcome) noexcept;
@@ -244,7 +237,6 @@ private:
     void handle_peer_result(PeerAuthenticationHandshake::Result result,
         bool acknowledge_inbox, const ControlHeader* control = nullptr,
         std::size_t inbound_wire_bytes = 0) noexcept;
-#endif
     void drain_source() noexcept;
     void process_inbox() noexcept;
     void process_source_event(
@@ -269,7 +261,6 @@ private:
     [[nodiscard]] static bool terminal_outcome(
         ListenerConnectionSetupOutcome outcome) noexcept;
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     std::shared_ptr<PeerAuthenticationHandshake> peer_authentication_;
     std::shared_ptr<RuntimeWorkExecutor> peer_executor_;
     std::chrono::steady_clock::time_point peer_deadline_ {};
@@ -280,7 +271,6 @@ private:
     std::shared_ptr<ExternalSignTask> completed_sign_task_;
     std::optional<ExternalSignOutcome> completed_sign_;
     std::vector<DatagramEnvelope> early_data_;
-#endif
 #ifdef ROBOTWEAX_SRT_AG1_R6_FIXTURES
     std::shared_ptr<ag1::ReceiveObservations> ag1_observations_;
 #endif

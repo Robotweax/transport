@@ -305,14 +305,12 @@ TEST(service_filter_listener_selects_program_before_srt_numbering)
         static_cast<int>(sizeof(expected)));
     REQUIRE(std::equal(expected.begin(), expected.end(), output.begin()));
     static_assert(SRTO_ROBOTWEAX_SERVICE_STATS != SRTO_ROBOTWEAX_PEERAUTH_MODE);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     std::int32_t auth_mode = -1;
     int auth_size = static_cast<int>(sizeof(auth_mode));
     REQUIRE_EQ(srt_getsockflag(sender, SRTO_ROBOTWEAX_PEERAUTH_MODE, &auth_mode,
                    &auth_size),
         0);
     REQUIRE_EQ(auth_mode, ROBOTWEAX_SRT_PEERAUTH_MODE_HYBRID_PSK);
-#endif
     ROBOTWEAX_SRT_SERVICE_STATS stats {};
     auto snapshot = [&] {
         int bytes = static_cast<int>(sizeof(stats));

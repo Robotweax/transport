@@ -104,7 +104,6 @@ std::optional<PacketView> inspect_control_packet(
     const auto decoded = decode_packet(datagram);
     if (!decoded || decoded.packet.kind != PacketKind::control)
         return std::nullopt;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     if (decoded.packet.control.type == ControlType::user_defined
         && decoded.packet.control.subtype == authenticated_control_subtype
         && decoded.packet.payload.size()
@@ -118,7 +117,6 @@ std::optional<PacketView> inspect_control_packet(
             return inner.packet;
         }
     }
-#endif
     return decoded.packet;
 }
 class TrackingProvider final : public CryptoProvider {

@@ -1,3 +1,17 @@
+#if defined(ROBOTWEAX_SRT_EXPECT_AEAD_API_PREVIEW)                             \
+    && !defined(ENABLE_AEAD_API_PREVIEW)
+#error "the installed target did not propagate its AES-GCM API contract"
+#endif
+
+#if defined(ROBOTWEAX_SRT_EXPECT_PQC) && !defined(ROBOTWEAX_SRT_PQC)
+#error "the installed target did not propagate its PQC contract"
+#endif
+
+#if defined(ROBOTWEAX_SRT_EXPECT_PQC)                                          \
+    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
+#error "the installed target did not propagate the PEERAUTH_V2 compat macro"
+#endif
+
 #include <srt/access_control.h>
 #include <srt/srt.h>
 
@@ -26,25 +40,8 @@ _Static_assert(SRT_REJX_DOWN == 1503, "SRT_REJX_DOWN");
 _Static_assert(SRT_REJX_VERSION == 1505, "SRT_REJX_VERSION");
 _Static_assert(SRT_REJX_NOROOM == 1507, "SRT_REJX_NOROOM");
 
-#if defined(ROBOTWEAX_SRT_EXPECT_AEAD_API_PREVIEW)                             \
-    && !defined(ENABLE_AEAD_API_PREVIEW)
-#error "the installed target did not propagate its AES-GCM API contract"
-#endif
-
-#if defined(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_ACP1)                            \
-    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_ACP1)
-#error "the installed target did not propagate its ACP1 contract"
-#endif
-
-#if defined(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_PEERAUTH)                        \
-    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)
-#error "the installed target did not propagate its PEERAUTH contract"
-#endif
-
-#ifdef ENABLE_AEAD_API_PREVIEW
 _Static_assert(SRTO_CRYPTOMODE == 62, "AES-GCM socket option ABI");
 _Static_assert(SRT_REJ_CRYPTO == 17, "AES-GCM rejection ABI");
-#endif
 
 _Static_assert(
     sizeof(ROBOTWEAX_SRT_GROUP_PATHDATA_V1) == 44, "path metadata v1 stride");
@@ -129,7 +126,6 @@ int main(void)
         return 10;
     }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
     int crypto_mode = -1;
     int crypto_mode_size = (int)sizeof(crypto_mode);
     if (srt_getsockflag(
@@ -140,9 +136,7 @@ int main(void)
         (void)srt_cleanup();
         return 16;
     }
-#endif
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     bool acp1_required = true;
     int acp1_required_size = (int)sizeof(acp1_required);
     bool acp1_active = true;
@@ -159,9 +153,7 @@ int main(void)
         (void)srt_cleanup();
         return 14;
     }
-#endif
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     int32_t peerauth_policy = -1;
     int peerauth_policy_size = (int)sizeof(peerauth_policy);
     int32_t peerauth_mode = -1;
@@ -180,9 +172,7 @@ int main(void)
         (void)srt_cleanup();
         return 15;
     }
-#endif
 
-#ifdef ENABLE_AEAD_API_PREVIEW
     crypto_mode = 2;
     if (srt_setsockflag(
             socket, SRTO_CRYPTOMODE, &crypto_mode, (int)sizeof(crypto_mode))
@@ -201,7 +191,6 @@ int main(void)
         (void)srt_cleanup();
         return 4;
     }
-#endif
 
 #ifdef ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
     /* Check the installed target or pkg-config flags against the linked library. */

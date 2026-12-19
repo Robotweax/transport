@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 
 #include "robotweax/srt/crypto_provider.hpp"
 #include "robotweax/srt/error.hpp"

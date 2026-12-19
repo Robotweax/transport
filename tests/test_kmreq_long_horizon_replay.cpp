@@ -375,18 +375,10 @@ void configure_common_crypto(SRTSOCKET socket, std::string_view passphrase,
     REQUIRE_EQ(srt_setsockflag(socket, SRTO_PASSPHRASE, passphrase.data(),
                    static_cast<int>(passphrase.size())),
         0);
-#ifdef ENABLE_AEAD_API_PREVIEW
     set_int(socket, SRTO_CRYPTOMODE, crypto_mode);
-#else
-    (void)crypto_mode;
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     if (acp1_required) {
         set_bool(socket, SRTO_ROBOTWEAX_ACP1_REQUIRED, true);
     }
-#else
-    (void)acp1_required;
-#endif
     if (session_auth) {
         set_bool(socket, SRTO_ROBOTWEAX_SESSIONAUTH, true);
     }
@@ -437,11 +429,7 @@ struct ConnectedPair {
 
 std::vector<int> supported_crypto_modes()
 {
-#ifdef ENABLE_AEAD_API_PREVIEW
     return {1, 2}; // AES-CTR and AES-GCM
-#else
-    return {1}; // AES-CTR only
-#endif
 }
 
 void require_clean_km_stats(SRTSOCKET socket)
@@ -462,7 +450,6 @@ void require_clean_km_stats(SRTSOCKET socket)
     REQUIRE_EQ(stats.pktRcvUndecryptTotal, 0);
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 std::uint64_t injected_runtime_now(void* context) noexcept
 {
     return *static_cast<std::uint64_t*>(context);
@@ -490,7 +477,6 @@ std::vector<std::vector<std::byte>> take_captured(CapturedOutput& out)
     out.datagrams.clear();
     return copy;
 }
-#endif
 
 } // namespace
 
@@ -791,7 +777,6 @@ TEST(kmreq_long_horizon_legacy_ctr_and_gcm_bounded_and_recovery)
     }
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 TEST(acp1_kmreq_long_horizon_caller_listener_and_inner_rewrap)
 {
     // 1. Live-UDP ACP1 v3 Caller/Listener >= 40 rotations + stale 0x7f05 replay.
@@ -1344,4 +1329,3 @@ TEST(acp1_kmreq_long_horizon_group_rendezvous)
     left_obs.detach();
     right_obs.detach();
 }
-#endif

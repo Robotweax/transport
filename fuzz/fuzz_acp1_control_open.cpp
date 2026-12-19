@@ -119,11 +119,7 @@ bool populate_control_pool(EstablishedPair& pair) noexcept
 // GROUP_BOUND PEERAUTH + ACP1 pairs when PEERAUTH is enabled), so the pairs
 // derive and cache their keys and sealed control pools once while resetting
 // their replay state before every fuzz input.
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 constexpr std::size_t fuzz_pair_count = 6U;
-#else
-constexpr std::size_t fuzz_pair_count = 4U;
-#endif
 std::array<EstablishedPair, fuzz_pair_count>& established_pairs()
 {
     static std::array<EstablishedPair, fuzz_pair_count> pairs {};
@@ -160,7 +156,6 @@ std::array<EstablishedPair, fuzz_pair_count>& established_pairs()
                     == Error::none
                 && populate_control_pool(pair);
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         {
             std::array<std::byte, 32> key4 {}, key7 {}, key8 {};
             key4.fill(std::byte {0x44});
@@ -180,7 +175,6 @@ std::array<EstablishedPair, fuzz_pair_count>& established_pairs()
                     && populate_control_pool(pair);
             }
         }
-#endif
         return true;
     }();
     (void)initialized;

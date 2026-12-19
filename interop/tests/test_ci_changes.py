@@ -1207,7 +1207,7 @@ class CiChangeClassifierTests(unittest.TestCase):
             "src/compat/connection.cpp",
             "src/compat/message_io.cpp",
             "src/crypto.cpp",
-            "include/robotweax/srt/handshake.hpp",
+            "include/robotweax/srt/crypto_provider.hpp",
         ):
             with self.subTest(path=path):
                 result = ci_changes.classify([path])

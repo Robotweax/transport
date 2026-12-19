@@ -69,9 +69,7 @@ enum class SocketOption : std::uint16_t {
     message_api,
     transmission_type,
     congestion_controller,
-#ifdef ENABLE_AEAD_API_PREVIEW
     crypto_mode,
-#endif
 #ifdef ENABLE_MAXREXMITBW
     maximum_retransmission_bandwidth_bytes_per_second,
 #endif
@@ -83,19 +81,15 @@ enum class SocketOption : std::uint16_t {
     fec_policy,
     sender_tail_probe,
     maximum_bandwidth_include_ip_udp,
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     peer_authentication_policy,
     peer_authentication_mode,
     peer_authentication_compat_no_acp1,
-#endif
 };
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 enum class PeerAuthenticationMode : std::uint8_t {
     hybrid_psk = 0,
     passwordless = 1,
 };
-#endif
 
 struct SocketOptionResult {
     Error error = Error::none;
@@ -107,7 +101,6 @@ struct SocketOptionResult {
     }
 };
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 // Immutable external P-256 ECDSA signer handle. Stores only the validated
 // 64-byte public key, its 32-byte SHA-256 key identifier, and the caller's
 // signing/release callbacks; no private scalar ever enters Transport memory.
@@ -231,7 +224,6 @@ private:
     bool has_test_proof_identity_ = false;
 #endif
 };
-#endif
 
 class SocketOptions {
 public:
@@ -242,7 +234,6 @@ public:
 
     [[nodiscard]] Error set(SocketOption option, std::int64_t value) noexcept;
     [[nodiscard]] SocketOptionResult get(SocketOption option) const noexcept;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     [[nodiscard]] bool peer_authentication_required() const noexcept
     {
         return peer_authentication_required_;
@@ -387,7 +378,6 @@ public:
         return peer_authentication_credentials_.set_test_proof_identity(key);
     }
 #endif
-#endif
     [[nodiscard]] Error set_passphrase(
         std::string_view passphrase) noexcept;
     void forget_passphrase() noexcept;
@@ -438,20 +428,14 @@ public:
     [[nodiscard]] bool encryption_enabled() const noexcept
     {
         return passphrase_size_ != 0U || passphrase_forgotten_
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             || peer_authentication_passwordless()
-#endif
             ;
     }
     [[nodiscard]] bool requires_authenticated_data() const noexcept
     {
-#ifdef ENABLE_AEAD_API_PREVIEW
         return (control_profile()
                    || packet_filter_configuration_.sensor_profile())
             && crypto_mode_ == CryptoMode::aes_gcm;
-#else
-        return false;
-#endif
     }
     [[nodiscard]] bool session_authentication() const noexcept
     {
@@ -460,9 +444,7 @@ public:
     [[nodiscard]] bool effective_session_authentication() const noexcept
     {
         return session_authentication_
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             || peer_authentication_required_
-#endif
             ;
     }
     [[nodiscard]] bool experimental_acp1() const noexcept
@@ -553,12 +535,8 @@ public:
     maximum_payload_size_limit() const noexcept
     {
         return maximum_payload_size_limit(
-#ifdef ENABLE_AEAD_API_PREVIEW
             crypto_mode_ == CryptoMode::aes_gcm ? CryptoMode::aes_gcm
                                                 : CryptoMode::aes_ctr
-#else
-            CryptoMode::aes_ctr
-#endif
         );
     }
     [[nodiscard]] CryptoPayloadBudget payload_budget(
@@ -588,12 +566,8 @@ public:
         IpAddressFamily family) const noexcept
     {
         return maximum_payload_size_limit(family,
-#ifdef ENABLE_AEAD_API_PREVIEW
             crypto_mode_ == CryptoMode::aes_gcm ? CryptoMode::aes_gcm
                                                 : CryptoMode::aes_ctr
-#else
-            CryptoMode::aes_ctr
-#endif
         );
     }
     [[nodiscard]] CryptoPayloadBudget payload_budget(
@@ -636,12 +610,10 @@ private:
             && filter.arq == PacketFilterArqLevel::always && filter.rows >= 2;
     }
     void apply_sensor_profile_bundle() noexcept;
-#ifdef ENABLE_AEAD_API_PREVIEW
     [[nodiscard]] bool supports_aes_gcm_transport_bundle(
         TransmissionType transmission_type,
         CongestionController congestion_controller, bool tsbpd_mode,
         bool message_api) const noexcept;
-#endif
 
     std::uint64_t input_bandwidth_ = 0;
     std::uint64_t minimum_input_bandwidth_ = 0;
@@ -683,7 +655,6 @@ private:
         packet_filter_configuration_{};
     bool npd_prefix_reserved_ = false;
     bool enforced_encryption_ = true;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     PeerAuthenticationCredentials peer_authentication_credentials_;
     bool peer_authentication_required_ = false;
     PeerAuthenticationMode peer_authentication_mode_ =
@@ -691,7 +662,6 @@ private:
     bool peer_authentication_compat_no_acp1_ = false;
 #ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
     std::optional<std::uint8_t> peer_auth_test_m1_flags_override_;
-#endif
 #endif
     bool session_authentication_ = false;
     bool experimental_acp1_ = false;
@@ -707,9 +677,7 @@ private:
     TransmissionType transmission_type_ = TransmissionType::live;
     CongestionController congestion_controller_ =
         CongestionController::live;
-#ifdef ENABLE_AEAD_API_PREVIEW
     CryptoMode crypto_mode_ = CryptoMode::automatic;
-#endif
 };
 
 } // namespace robotweax::srt

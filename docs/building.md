@@ -76,18 +76,23 @@ For unqualified mobile cross-build experiments, see
 | `ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT` | `OFF` | Install opt-in `srt.pc` metadata for shared-library consumers such as FFmpeg |
 | `ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH` | `AUTO` | `AUTO` adds a relative library search path for custom prefixes. `ON` includes system prefixes. `OFF` disables the addition. Explicit `CMAKE_INSTALL_RPATH` values and CMake skip flags take precedence. |
 | `ROBOTWEAX_SRT_WINDOWS_TIMER_PERIOD` | `ON` | Windows only: hold a one millisecond timer period while sockets exist |
-| `ENABLE_AEAD_API_PREVIEW` | `ON` | Build the released Robotweax 0.2 AES-GCM extension API (new sockets use AUTO; set `OFF` for the minimal SRT 1.5.7 profile) |
-| `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1` | `${ENABLE_AEAD_API_PREVIEW}` (`ON`) | Build [ACP1 authenticated runtime controls](experimental-acp1.md) (`SRTO_ROBOTWEAX_ACP1_REQUIRED` defaults to false) |
-| `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH` | `ON` with ACP1 on OpenSSL or BCrypt, otherwise `OFF` | Build [pinned-key P-256 peer authentication](peer-authentication.md) (`SRTO_ROBOTWEAX_PEERAUTH_POLICY` defaults to `OFF`) |
+| `ROBOTWEAX_SRT_ENABLE_PQC` | `AUTO` | Build [post-quantum PEERAUTH v2-KEM, ACP1 v2, and session key exporter](experimental-peerauth-v2.md) (`AUTO` enables when OpenSSL >= 3.5 with ML-KEM/HKDF-SHA384 is available, `ON` requires it, `OFF` disables it; runtime opt-in via `SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE`, default `OFF`) |
 | `ROBOTWEAX_SRT_ENABLE_TEST_HOOKS` | `OFF` | Compile test-only public API fault-injection hooks into `librobotweax-srt` (`SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS`, `SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY`, and library reject codes `< 1000` in `srt_setrejectreason`). **Must remain `OFF` in all release and packaged builds.** |
 
 Native benchmarks and protocol tools use source-level C++ implementation
 interfaces. A shared-library build therefore requires those two options to be
 off. Build them in a separate static development tree when needed.
 
-These defaults apply to fresh 0.5.x builds. Use a new build directory to avoid
-carrying over cached options. Pass `-DENABLE_AEAD_API_PREVIEW=OFF` to build the
-minimal SRT 1.5.7 profile without AES-GCM, ACP1, or peer authentication.
+AES-GCM (`SRTO_CRYPTOMODE` / `SRT_REJ_CRYPTO`), [ACP1 authenticated runtime
+controls](experimental-acp1.md), and [pinned-key P-256 peer
+authentication](peer-authentication.md) are unconditionally compiled into every
+build (both `openssl` and Windows `bcrypt`), while remaining runtime opt-in and
+off by default on new sockets so default wire output is unchanged.
+`ENABLE_AEAD_API_PREVIEW` remains unconditionally exported by `<srt/srt.h>`,
+CMake, and `pkg-config` for Haivision SRT source compatibility. Passing `=OFF`
+for the removed `ENABLE_AEAD_API_PREVIEW`,
+`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1`, or
+`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH` options fails at configure time.
 
 Public examples are independently opt-in, use only the installed C API, and
 can link to static or shared builds. They are not installed by default. See

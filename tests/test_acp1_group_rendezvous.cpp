@@ -18,7 +18,6 @@
 #include <vector>
 using namespace robotweax::srt;
 using namespace robotweax::srt::compat;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 namespace {
 void set(SRTSOCKET s, SRT_SOCKOPT option, int value)
 {
@@ -117,12 +116,8 @@ struct Groups {
         set(s, SRTO_KMPREANNOUNCE, 1);
         if (ipv6)
             set(s, SRTO_IPV6ONLY, 1);
-#ifdef ENABLE_AEAD_API_PREVIEW
         if (gcm)
             set(s, SRTO_CRYPTOMODE, 2);
-#else
-        (void)gcm;
-#endif
     }
     Address address()
     {
@@ -253,10 +248,6 @@ TEST(acp1_group_rendezvous_ctr_gcm_ipv4_ipv6_sync_async)
         for (const bool gcm : {false, true})
             for (const bool ipv6 : {false, true})
                 for (const bool synchronous : {false, true}) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-                    if (gcm)
-                        continue;
-#endif
                     Groups peers(type, gcm, ipv6, true,
                         type == SRT_GTYPE_BACKUP, synchronous);
                     if (!gcm) {
@@ -309,10 +300,6 @@ TEST(acp1_group_rendezvous_late_join_replacement_rotation_and_origin)
 {
     for (const auto type : {SRT_GTYPE_BROADCAST, SRT_GTYPE_BACKUP})
         for (const bool gcm : {true}) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-            if (gcm)
-                continue;
-#endif
             Groups peers(type, gcm, false, true, type == SRT_GTYPE_BACKUP);
             const auto first = peers.join("path-a");
             transfer(peers.groups[0], peers.groups[1]);
@@ -783,4 +770,3 @@ TEST(acp1_group_rendezvous_public_rejects_wrong_secret_and_different_peer_group)
     transfer(peers.groups[0], old_right, 1, 4);
     transfer(old_right, peers.groups[0], 11, 4);
 }
-#endif

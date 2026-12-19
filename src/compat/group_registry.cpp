@@ -1120,7 +1120,6 @@ int GroupRegistry::get_io_option(
         }
     }
     if (option == SRTO_ROBOTWEAX_ACP1_ACTIVE) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
         std::vector<SRTSOCKET> handles;
         bool required = false;
         {
@@ -1130,11 +1129,9 @@ int GroupRegistry::get_io_option(
                 return SRT_ERROR;
             }
             required = record->member_native_options.experimental_acp1()
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                 || record->member_native_options
                        .peer_authentication_acp1_controls()
                 || record->group_bound_peer_auth
-#endif
                 ;
             try {
                 for (const auto& member : record->members)
@@ -1173,10 +1170,6 @@ int GroupRegistry::get_io_option(
         std::memcpy(value, &active, sizeof(active));
         *value_size = sizeof(active);
         return 0;
-#else
-        set_last_error(SRT_EINVOP);
-        return SRT_ERROR;
-#endif
     }
     if (option == SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY) {
         if (*value_size
@@ -1308,7 +1301,6 @@ int GroupRegistry::get_io_option(
         return 0;
     }
     if (option == SRTO_ROBOTWEAX_PEERAUTH_PEER) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         std::array<std::byte, 64> peer_key {};
         bool known = false;
         bool is_listener_mirror = false;
@@ -1367,10 +1359,6 @@ int GroupRegistry::get_io_option(
         std::memcpy(value, peer_key.data(), peer_key.size());
         *value_size = static_cast<int>(peer_key.size());
         return 0;
-#else
-        set_last_error(SRT_EINVOP);
-        return SRT_ERROR;
-#endif
     }
     if (option == SRTO_STATE)
         refresh_member_states(record);
@@ -1548,11 +1536,9 @@ int GroupRegistry::set_io_option(SRTSOCKET group, SRT_SOCKOPT option,
         set_last_error(SRT_EINVOP);
         return SRT_ERROR;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     // Drop any replaced external signer strictly outside option_mutex and
     // record->mutex so user release callbacks never run under internal locks.
     std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_signer;
-#endif
     SocketRecord configured {SocketRecord::Purpose::option_template};
     std::lock_guard option_lock(record->option_mutex);
     std::vector<std::pair<SRTSOCKET, std::shared_ptr<SocketRecord>>> members;
@@ -1719,7 +1705,6 @@ int GroupRegistry::set_io_option(SRTSOCKET group, SRT_SOCKOPT option,
             == SRT_ERROR) {
             return SRT_ERROR;
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (option == SRTO_ROBOTWEAX_PEERAUTH_SIGNER) {
             // PRE, group-owned. Commit while still holding the validation
             // lock so a concurrent close cannot turn registration into an
@@ -1729,7 +1714,6 @@ int GroupRegistry::set_io_option(SRTSOCKET group, SRT_SOCKOPT option,
             record->member_native_options = configured.native_options;
             return 0;
         }
-#endif
         if (configured.native_options.transmission_type()
                 != TransmissionType::live
             || configured.native_options.get(SocketOption::tsbpd_mode).value
@@ -1787,18 +1771,14 @@ int GroupRegistry::set_io_option(SRTSOCKET group, SRT_SOCKOPT option,
             set_last_error(SRT_EINVSOCK);
             return SRT_ERROR;
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         record->member_native_options.forget_peer_authentication_key(
             &displaced_signer);
-#endif
         record->member_public_options = configured.public_options;
         record->member_native_options = configured.native_options;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (option == SRTO_ROBOTWEAX_PEERAUTH_POLICY) {
             record->group_bound_peer_auth =
                 record->member_native_options.peer_authentication_required();
         }
-#endif
         const auto& options = record->member_public_options;
         if (record->dispatch != nullptr && record->dispatch->sender
             && record->dispatch->transmit != nullptr
@@ -2003,10 +1983,8 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
             // Socket fields can be ahead of or behind mirror migration.
             bond_scope = bonded->second;
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         const bool peer_auth_group_bound =
             extensions.has_value() && extensions->peer_auth_group_bound;
-#endif
         const auto same_mirror_scope = [&](const GroupRecord& record) {
             return !record.closed
                 && ((bond_scope != 0U && record.mirror_bond_scope == bond_scope)
@@ -2018,11 +1996,9 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
             if (!record.group_bound_peer_auth) {
                 return true;
             }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             if (record.peer_auth_key_id_bound) {
                 return true;
             }
-#endif
             return record.opened || record.accept_published
                 || record.ever_committed;
         };
@@ -2053,7 +2029,6 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
             // A peer-controlled group ID may not cross application
             // authorization domains or authenticated principals on the
             // same listener or bond.
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             if (record->group_bound_peer_auth != peer_auth_group_bound)
                 return false;
             if (peer_auth_group_bound && extensions->peer_auth_policy_set
@@ -2067,7 +2042,6 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
                     record->peer_auth_key_id.end(),
                     extensions->peer_auth_key_id.begin()))
                 return false;
-#endif
             if (record->member_native_options.experimental_acp1()
                     != listener_native_options.experimental_acp1()
                 || record->admission_domain != admission_domain
@@ -2097,7 +2071,6 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
             return true;
         }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         // Pass 2: if no authoritative mirror exists yet, share an unverified
         // GROUP_BOUND mirror only when every admission attribute (including
         // group type, domain, extensions, and advertised key ID) matches so an
@@ -2128,7 +2101,6 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
                 return true;
             }
         }
-#endif
 
         const SRTSOCKET candidate = next_group_handle_locked();
         if (candidate == SRT_INVALID_SOCK) {
@@ -2151,7 +2123,6 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
         prepared->admission_domain = admission_domain;
         prepared->member_public_options = listener_public_options;
         prepared->member_native_options = listener_native_options;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         prepared->member_native_options.forget_peer_authentication_key();
         (void)prepared->member_native_options.set_passphrase({});
         if (extensions.has_value() && extensions->peer_auth_policy_set) {
@@ -2167,7 +2138,6 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
             prepared->unverified_peer_auth_key_id =
                 extensions->peer_auth_key_id;
         }
-#endif
         prepared->peer_idle_timeout_milliseconds =
             listener_public_options.peer_idle_timeout_milliseconds;
         prepared->ip_time_to_live = listener_public_options.ip_time_to_live;
@@ -2397,10 +2367,8 @@ bool GroupRegistry::prepare_dispatch(SRTSOCKET listener,
         prepared->admission_domain = admission_domain;
         prepared->member_public_options = listener_public_options;
         prepared->member_native_options = listener_native_options;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         prepared->member_native_options.forget_peer_authentication_key();
         (void)prepared->member_native_options.set_passphrase({});
-#endif
         prepared->peer_idle_timeout_milliseconds =
             listener_public_options.peer_idle_timeout_milliseconds;
         prepared->ip_time_to_live = listener_public_options.ip_time_to_live;
@@ -2933,7 +2901,6 @@ void GroupRegistry::mark_opened(
     }
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 bool GroupRegistry::commit_group_bound_member(SRTSOCKET group,
     std::uint64_t group_generation, SRTSOCKET member_socket,
     std::uint64_t member_generation, std::uint32_t member_isn,
@@ -3182,7 +3149,6 @@ void GroupRegistry::record_caller_group_peer_key(SRTSOCKET group,
         record->peer_auth_peer.begin());
     record->peer_auth_peer_known = true;
 }
-#endif
 
 void GroupRegistry::update_member(SRTSOCKET group,
     std::uint64_t group_generation, SRTSOCKET socket,
@@ -3364,7 +3330,6 @@ void GroupRegistry::remove_member(SRTSOCKET group,
                     member->retransmitted_folded, member->telemetry_folded};
         }
         const auto previous = record->members.size();
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         GroupMemberSnapshot::GroupBoundCommitEffects removed_effects {};
         if (record->group_bound_peer_auth) {
             const auto member = find_member(*record, socket, member_generation);
@@ -3372,7 +3337,6 @@ void GroupRegistry::remove_member(SRTSOCKET group,
                 removed_effects = member->commit_effects;
             }
         }
-#endif
         record->members.erase(std::remove_if(
             record->members.begin(), record->members.end(),
             [socket, member_generation](const auto& candidate) {
@@ -3380,11 +3344,9 @@ void GroupRegistry::remove_member(SRTSOCKET group,
                     && candidate.generation == member_generation;
             }), record->members.end());
         changed = record->members.size() != previous;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (changed && record->group_bound_peer_auth) {
             revert_uncommitted_group_bound_effects(*record, removed_effects);
         }
-#endif
         if (!changed) {
             record->pending_members.erase(
                 std::remove_if(record->pending_members.begin(),
@@ -3545,9 +3507,7 @@ void GroupRegistry::close(SRTSOCKET group) noexcept
     if (record == nullptr) {
         return;
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_signer;
-#endif
     std::vector<GroupMemberSnapshot> members;
     std::vector<GroupMemberSnapshot> pending_members;
     std::shared_ptr<DatagramChannel> receive_channel;
@@ -3583,10 +3543,8 @@ void GroupRegistry::close(SRTSOCKET group) noexcept
         }
         record->receive_clock.reset();
         (void)record->member_native_options.set_passphrase({});
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         record->member_native_options.forget_peer_authentication_key(
             &displaced_signer);
-#endif
         record->member_native_options = {};
         members.swap(record->members);
         pending_members.swap(record->pending_members);
@@ -3670,11 +3628,9 @@ void GroupRegistry::clear() noexcept
         }
         if (coordinator)
             coordinator->close();
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         RuntimeCallbackScope callback_scope;
         std::shared_ptr<const PeerAuthenticationExternalSigner>
             displaced_signer;
-#endif
         std::lock_guard lock(record.mutex);
         record.closed = true;
         if (record.retained_receive != nullptr) {
@@ -3683,10 +3639,8 @@ void GroupRegistry::clear() noexcept
         }
         record.receive_clock.reset();
         (void)record.member_native_options.set_passphrase({});
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         record.member_native_options.forget_peer_authentication_key(
             &displaced_signer);
-#endif
         record.member_native_options = {};
         record.members.clear();
         record.pending_members.clear();

@@ -1,3 +1,17 @@
+#if defined(ROBOTWEAX_SRT_EXPECT_AEAD_API_PREVIEW)                             \
+    && !defined(ENABLE_AEAD_API_PREVIEW)
+#error "the installed target did not propagate its AES-GCM API contract"
+#endif
+
+#if defined(ROBOTWEAX_SRT_EXPECT_PQC) && !defined(ROBOTWEAX_SRT_PQC)
+#error "the installed target did not propagate its PQC contract"
+#endif
+
+#if defined(ROBOTWEAX_SRT_EXPECT_PQC)                                          \
+    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
+#error "the installed target did not propagate the PEERAUTH_V2 compat macro"
+#endif
+
 #include <srt/access_control.h>
 #include <srt/srt.h>
 
@@ -14,25 +28,8 @@ static_assert(srt_logging::LogLevel::debug == LOG_DEBUG);
 #include <cstdint>
 #include <stdexcept>
 
-#if defined(ROBOTWEAX_SRT_EXPECT_AEAD_API_PREVIEW)                             \
-    && !defined(ENABLE_AEAD_API_PREVIEW)
-#error "the installed target did not propagate its AES-GCM API contract"
-#endif
-
-#if defined(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_ACP1)                            \
-    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_ACP1)
-#error "the installed target did not propagate its ACP1 contract"
-#endif
-
-#if defined(ROBOTWEAX_SRT_EXPECT_EXPERIMENTAL_PEERAUTH)                        \
-    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)
-#error "the installed target did not propagate its PEERAUTH contract"
-#endif
-
-#ifdef ENABLE_AEAD_API_PREVIEW
 static_assert(SRTO_CRYPTOMODE == 62);
 static_assert(SRT_REJ_CRYPTO == 17);
-#endif
 
 namespace {
 
@@ -65,7 +62,6 @@ int main()
     if (socket == SRT_INVALID_SOCK) {
         return 1;
     }
-#ifdef ENABLE_AEAD_API_PREVIEW
     std::int32_t crypto_mode = 2;
     if (srt_setsockflag(socket, SRTO_CRYPTOMODE, &crypto_mode,
             static_cast<int>(sizeof(crypto_mode)))
@@ -95,7 +91,6 @@ int main()
         (void)srt_close(socket);
         return 3;
     }
-#endif
     return srt_close(socket) == SRT_ERROR ? 4 : 0;
 }
 

@@ -138,10 +138,8 @@ private:
     static constexpr std::chrono::seconds failed_proof_cooldown {10};
     std::array<FailedProofSourceEntry, failed_proof_tracker_capacity>
         failed_proof_sources_ {};
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     void set_front_unauthenticated_bytes_sent_for_testing(
         std::size_t bytes) noexcept;
-#endif
     bool closed_ = false;
     bool admission_paused_ = false;
     bool result_work_scheduled_ = false;

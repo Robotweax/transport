@@ -47,7 +47,6 @@ struct Sockets {
         return socket;
     }
 };
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 void set(SRTSOCKET socket, SRT_SOCKOPT option, int value)
 {
     REQUIRE_EQ(srt_setsockflag(socket, option, &value, sizeof(value)), 0);
@@ -161,7 +160,6 @@ bool open(SessionAuthentication& receiver, std::span<const std::byte> wire)
     PacketView inner;
     return receiver.open_control(decoded.packet, inner);
 }
-#endif
 }
 
 TEST(acp1_build_gate_and_private_option_contract)
@@ -169,24 +167,6 @@ TEST(acp1_build_gate_and_private_option_contract)
     Sockets sockets;
     const auto socket = sockets.create();
     const int enabled = 1;
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
-    REQUIRE_EQ(srt_setsockflag(socket, SRTO_ROBOTWEAX_ACP1_REQUIRED, &enabled,
-                   sizeof(enabled)),
-        SRT_ERROR);
-    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-    auto* config = srt_create_config();
-    REQUIRE(config != nullptr);
-    const auto added = srt_config_add(
-        config, SRTO_ROBOTWEAX_ACP1_REQUIRED, &enabled, sizeof(enabled));
-    srt_delete_config(config);
-    REQUIRE_EQ(added, SRT_ERROR);
-    bool active = true;
-    int size = sizeof(active);
-    REQUIRE_EQ(
-        srt_getsockflag(socket, SRTO_ROBOTWEAX_ACP1_ACTIVE, &active, &size),
-        SRT_ERROR);
-    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-#else
     REQUIRE(!flag(socket, SRTO_ROBOTWEAX_ACP1_REQUIRED));
     REQUIRE(!flag(socket, SRTO_ROBOTWEAX_ACP1_ACTIVE));
     REQUIRE_EQ(srt_setsockflag(socket, SRTO_ROBOTWEAX_ACP1_ACTIVE, &enabled,
@@ -225,7 +205,6 @@ TEST(acp1_build_gate_and_private_option_contract)
     REQUIRE(flag(group, SRTO_ROBOTWEAX_ACP1_REQUIRED));
     REQUIRE(!flag(group, SRTO_ROBOTWEAX_ACP1_ACTIVE));
     REQUIRE(!flag(socket, SRTO_ROBOTWEAX_ACP1_ACTIVE));
-#endif
 }
 
 TEST(acp1_group_rendezvous_explicit_profile_gate_and_prerequisites)
@@ -239,7 +218,6 @@ TEST(acp1_group_rendezvous_explicit_profile_gate_and_prerequisites)
         srt_setsockflag(group, SRTO_RENDEZVOUS, &enabled, sizeof(enabled)),
         SRT_ERROR);
     REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     set(group, SRTO_ROBOTWEAX_ACP1_REQUIRED, 1);
     set(group, SRTO_ROBOTWEAX_SESSIONAUTH, 1);
     set(group, SRTO_RENDEZVOUS, 1);
@@ -250,10 +228,8 @@ TEST(acp1_group_rendezvous_explicit_profile_gate_and_prerequisites)
         SRT_ERROR);
     REQUIRE(flag(group, SRTO_ROBOTWEAX_ACP1_REQUIRED));
     REQUIRE(!flag(group, SRTO_ROBOTWEAX_ACP1_ACTIVE));
-#endif
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 TEST(acp1_wire_known_answer_and_every_byte_tamper)
 {
     Provider provider;
@@ -2834,4 +2810,3 @@ TEST(acp1_groups_pending_member_isolated_until_promotion)
     compat::GroupRegistry::instance().remove_member(
         accepted_group, group_gen, staged_sock, staged_gen);
 }
-#endif

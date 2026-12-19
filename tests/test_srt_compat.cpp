@@ -955,7 +955,6 @@ static_assert(SRT_EPOLL_ERR == 0x8);
 static_assert(SRT_REJ_TIMEOUT == 16);
 static_assert(SRT_KM_S_BADCRYPTOMODE == 5);
 static_assert(SRT_KM_S_E_SIZE == 6);
-#ifdef ENABLE_AEAD_API_PREVIEW
 static_assert(SRTO_CRYPTOMODE == 62);
 #ifdef ENABLE_MAXREXMITBW
 static_assert(SRTO_E_SIZE == 64);
@@ -964,9 +963,6 @@ static_assert(SRTO_E_SIZE == 63);
 #endif
 static_assert(SRT_REJ_CRYPTO == 17);
 static_assert(SRT_REJ_E_SIZE == 18);
-#else
-static_assert(SRT_REJ_E_SIZE == 17);
-#endif
 static_assert(SRT_REJC_PREDEFINED == 1'000);
 static_assert(static_cast<std::uint32_t>(SRT_EPOLL_ET)
     == 0x8000'0000U);
@@ -3734,7 +3730,6 @@ TEST(srt_compat_tlpktdrop_and_boolean_options_accept_integer_abi)
     REQUIRE_EQ(srt_cleanup(), 0);
 }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
 TEST(srt_compat_crypto_mode_preview_matches_upstream_option_contract)
 {
     REQUIRE_EQ(srt_startup(), 0);
@@ -4301,7 +4296,6 @@ TEST(srt_compat_crypto_mode_reports_auto_on_unencrypted_connections)
         REQUIRE_EQ(srt_cleanup(), 0);
     }
 }
-#endif
 
 namespace {
 
@@ -4514,11 +4508,7 @@ TEST(srt_compat_listener_reports_key_state_under_optional_encryption)
     // reports SRTO_RCVKMSTATE NOSECRET (no passphrase) or BADSECRET (a
     // different passphrase). SRTO_KMSTATE follows the receiving direction on a
     // socket that is not marked with SRTO_SENDER.
-#ifdef ENABLE_AEAD_API_PREVIEW
     constexpr int scenario_count = 4;
-#else
-    constexpr int scenario_count = 2;
-#endif
     for (int scenario = 0; scenario < scenario_count; ++scenario) {
         const bool listener_has_passphrase = scenario != 0;
         const bool mode_mismatch = scenario >= 2;
@@ -4550,7 +4540,6 @@ TEST(srt_compat_listener_reports_key_state_under_optional_encryption)
                 0);
         }
 
-#ifdef ENABLE_AEAD_API_PREVIEW
         if (mode_mismatch) {
             const std::int32_t caller_mode = scenario == 2 ? 2 : 1;
             const std::int32_t listener_mode = scenario == 2 ? 1 : 2;
@@ -4562,7 +4551,6 @@ TEST(srt_compat_listener_reports_key_state_under_optional_encryption)
                     static_cast<int>(sizeof(listener_mode))),
                 0);
         }
-#endif
         sockaddr_in address {};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -5432,12 +5420,10 @@ TEST(srt_compat_encrypted_rendezvous_peers_exchange_a_message)
                        static_cast<int>(
                            sizeof(key_length))),
             0);
-#ifdef ENABLE_AEAD_API_PREVIEW
         const std::int32_t crypto_mode = 2;
         REQUIRE_EQ(srt_setsockflag(socket, SRTO_CRYPTOMODE, &crypto_mode,
                        static_cast<int>(sizeof(crypto_mode))),
             0);
-#endif
     }
     std::int32_t connection_timeout = 500;
     REQUIRE_EQ(srt_setsockflag(left,
@@ -5523,7 +5509,6 @@ TEST(srt_compat_encrypted_rendezvous_peers_exchange_a_message)
     REQUIRE_EQ(right_result.load(), 0);
     REQUIRE_EQ(srt_getsockstate(left), SRTS_CONNECTED);
     REQUIRE_EQ(srt_getsockstate(right), SRTS_CONNECTED);
-#ifdef ENABLE_AEAD_API_PREVIEW
     for (const SRTSOCKET socket : {left, right}) {
         std::int32_t crypto_mode = 0;
         int crypto_mode_size = static_cast<int>(sizeof(crypto_mode));
@@ -5532,7 +5517,6 @@ TEST(srt_compat_encrypted_rendezvous_peers_exchange_a_message)
             0);
         REQUIRE_EQ(crypto_mode, 2);
     }
-#endif
 
     std::int32_t connected_flow_window = 0;
     int connected_flow_window_size =
@@ -6828,7 +6812,6 @@ TEST(srt_compat_ipv6_caller_listener_names_and_payload_are_end_to_end)
                    &listener_mss,
                    static_cast<int>(sizeof(listener_mss))),
         0);
-#ifdef ENABLE_AEAD_API_PREVIEW
     constexpr char passphrase[] = "robotweax-ipv6-gcm-boundary";
     constexpr std::int32_t key_length = 16;
     constexpr std::int32_t crypto_mode = 2;
@@ -6841,7 +6824,6 @@ TEST(srt_compat_ipv6_caller_listener_names_and_payload_are_end_to_end)
     REQUIRE_EQ(srt_setsockflag(listener, SRTO_CRYPTOMODE, &crypto_mode,
                    static_cast<int>(sizeof(crypto_mode))),
         0);
-#endif
     if (srt_bind(listener,
             reinterpret_cast<const sockaddr*>(&bind_address),
             static_cast<int>(sizeof(bind_address))) == SRT_ERROR) {
@@ -6904,7 +6886,6 @@ TEST(srt_compat_ipv6_caller_listener_names_and_payload_are_end_to_end)
                    &caller_mss,
                    static_cast<int>(sizeof(caller_mss))),
         0);
-#ifdef ENABLE_AEAD_API_PREVIEW
     REQUIRE_EQ(srt_setsockflag(caller, SRTO_PASSPHRASE, passphrase,
                    static_cast<int>(sizeof(passphrase) - 1U)),
         0);
@@ -6914,7 +6895,6 @@ TEST(srt_compat_ipv6_caller_listener_names_and_payload_are_end_to_end)
     REQUIRE_EQ(srt_setsockflag(caller, SRTO_CRYPTOMODE, &crypto_mode,
                    static_cast<int>(sizeof(crypto_mode))),
         0);
-#endif
     const int connect_result = srt_connect(caller,
         reinterpret_cast<const sockaddr*>(&listener_name),
         static_cast<int>(sizeof(listener_name)));
@@ -6953,7 +6933,6 @@ TEST(srt_compat_ipv6_caller_listener_names_and_payload_are_end_to_end)
                        &maximum_payload,
                        &maximum_payload_size),
             0);
-#ifdef ENABLE_AEAD_API_PREVIEW
         REQUIRE_EQ(maximum_payload, 1'200);
         std::int32_t connected_crypto_mode = 0;
         int connected_crypto_mode_size =
@@ -6962,9 +6941,6 @@ TEST(srt_compat_ipv6_caller_listener_names_and_payload_are_end_to_end)
                        &connected_crypto_mode, &connected_crypto_mode_size),
             0);
         REQUIRE_EQ(connected_crypto_mode, crypto_mode);
-#else
-        REQUIRE_EQ(maximum_payload, 1'216);
-#endif
     }
 
     std::int32_t caller_ipv6_only = -1;
@@ -7007,7 +6983,6 @@ TEST(srt_compat_ipv6_caller_listener_names_and_payload_are_end_to_end)
     REQUIRE_EQ(caller_peer.sin6_port, listener_name.sin6_port);
 
     std::array<char, SRT_LIVE_DEF_PLSIZE> received {};
-#ifdef ENABLE_AEAD_API_PREVIEW
     std::array<char, 1'201> oversized_request {};
     REQUIRE_EQ(srt_send(caller, oversized_request.data(),
                    static_cast<int>(oversized_request.size())),
@@ -7017,9 +6992,6 @@ TEST(srt_compat_ipv6_caller_listener_names_and_payload_are_end_to_end)
     for (std::size_t index = 0; index < request.size(); ++index) {
         request[index] = static_cast<char>(index % 251U);
     }
-#else
-    constexpr auto request = std::to_array("robotweax ipv6 request");
-#endif
     REQUIRE_EQ(
         srt_send(caller, request.data(), static_cast<int>(request.size())),
         static_cast<int>(request.size()));
@@ -7052,12 +7024,8 @@ TEST(srt_compat_ipv6_caller_listener_names_and_payload_are_end_to_end)
     REQUIRE_EQ(accepted_statistics.byteMSS, listener_mss);
     REQUIRE_EQ(caller_statistics.pktSentUniqueTotal, 1);
     REQUIRE_EQ(accepted_statistics.pktRecvUniqueTotal, 1);
-#ifdef ENABLE_AEAD_API_PREVIEW
     constexpr std::size_t expected_tag_bytes =
         robotweax::srt::srt_gcm_authentication_tag_size;
-#else
-    constexpr std::size_t expected_tag_bytes = 0U;
-#endif
     REQUIRE_EQ(caller_statistics.byteSentUniqueTotal,
         request.size() + expected_tag_bytes
             + robotweax::srt::compat::ipv6_statistics_packet_header_bytes);
@@ -8419,15 +8387,10 @@ void exercise_session_authentication_connections(bool acp1)
     REQUIRE_EQ(runtime.startup_result, 0);
     for (bool asynchronous : {false, true}) {
         for (int mode : {1, 2}) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-            if (mode == 2)
-                continue;
-#endif
             const auto listener = srt_create_socket();
             const auto caller = srt_create_socket();
             REQUIRE(listener != SRT_INVALID_SOCK && caller != SRT_INVALID_SOCK);
             for (const auto socket : {listener, caller}) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
                 if (acp1) {
                     const bool required = true;
                     REQUIRE_EQ(
@@ -8442,9 +8405,6 @@ void exercise_session_authentication_connections(bool acp1)
                         0);
                     REQUIRE(!active);
                 }
-#else
-                (void)acp1;
-#endif
                 const bool enabled = true;
                 REQUIRE_EQ(srt_setsockflag(socket, SRTO_ROBOTWEAX_SESSIONAUTH,
                                &enabled, sizeof(enabled)),
@@ -8453,7 +8413,6 @@ void exercise_session_authentication_connections(bool acp1)
                 REQUIRE_EQ(srt_setsockflag(socket, SRTO_PASSPHRASE,
                                secret.data(), static_cast<int>(secret.size())),
                     0);
-#ifdef ENABLE_AEAD_API_PREVIEW
                 if (acp1 && mode != 2) {
                     REQUIRE_EQ(srt_setsockflag(socket, SRTO_CRYPTOMODE, &mode,
                                    sizeof(mode)),
@@ -8463,7 +8422,6 @@ void exercise_session_authentication_connections(bool acp1)
                 REQUIRE_EQ(srt_setsockflag(
                                socket, SRTO_CRYPTOMODE, &mode, sizeof(mode)),
                     0);
-#endif
                 const int preannounce = 1, refresh = 8, timeout = 3000,
                           latency = 0;
                 REQUIRE_EQ(srt_setsockflag(socket, SRTO_KMPREANNOUNCE,
@@ -8531,7 +8489,6 @@ void exercise_session_authentication_connections(bool acp1)
             REQUIRE_EQ(srt_epoll_release(poll), 0);
             const auto accepted = srt_accept(listener, nullptr, nullptr);
             REQUIRE(accepted != SRT_INVALID_SOCK);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
             for (const auto socket : {caller, accepted}) {
                 bool active = false;
                 int active_size = sizeof(active);
@@ -8546,7 +8503,6 @@ void exercise_session_authentication_connections(bool acp1)
                         SRT_ERROR);
                 }
             }
-#endif
             const bool disabled = false;
             REQUIRE_EQ(srt_setsockflag(caller, SRTO_ROBOTWEAX_SESSIONAUTH,
                            &disabled, sizeof(disabled)),
@@ -8575,12 +8531,10 @@ TEST(srt_compat_session_authentication_connects_and_rotates_in_both_directions)
 {
     exercise_session_authentication_connections(false);
 }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
 TEST(acp1_public_sockets_connect_and_rotate_ctr_gcm_sync_async)
 {
     exercise_session_authentication_connections(true);
 }
-#endif
 
 TEST(srt_compat_session_authentication_rejects_mode_mismatch_and_wrong_secret)
 {

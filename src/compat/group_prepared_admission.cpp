@@ -62,7 +62,6 @@ bool open_nonblocking_cloexec_pipe(int (&fds)[2]) noexcept
 }
 #endif
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 template <std::size_t N> bool all_zero(const uint8_t (&bytes)[N]) noexcept
 {
     return std::ranges::all_of(bytes, [](uint8_t byte) {
@@ -149,7 +148,6 @@ void publish_prepared_member(const PreparedGroupMember::Snapshot& snapshot,
         runtime->notify_group_bound_committed(SequenceNumber {committed_floor});
     }
 }
-#endif
 } // namespace
 
 PreparedGroupMember::PreparedGroupMember(const Snapshot& snapshot,
@@ -807,7 +805,6 @@ GroupAdmissionSelectionScope::~GroupAdmissionSelectionScope()
     selection_child = previous_;
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 std::shared_ptr<PreparedGroupMember> create_prepared_group_member(
     const ROBOTWEAX_SRT_GROUP_PREPARED_SNAPSHOT_V1& snapshot,
     std::uint32_t member_isn, PreparedGroupMember::Clock::time_point expiry,
@@ -821,7 +818,6 @@ std::shared_ptr<PreparedGroupMember> create_prepared_group_member(
     }
     return member;
 }
-#endif
 
 } // namespace robotweax::srt::compat
 
@@ -843,12 +839,6 @@ uint64_t robotweax_srt_group_admission_now_ns_v1(void)
 int32_t robotweax_srt_group_admission_watch_open_v1(SRTSOCKET listener,
     ROBOTWEAX_SRT_GROUP_ADMISSION_WATCH_V1** out, int32_t* poll_fd)
 {
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    (void)listener;
-    (void)out;
-    (void)poll_fd;
-    return ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED;
-#else
     using namespace robotweax::srt::compat;
     if (!out || !poll_fd) {
         return ROBOTWEAX_SRT_GROUP_ADMISSION_INVALID;
@@ -884,19 +874,12 @@ int32_t robotweax_srt_group_admission_watch_open_v1(SRTSOCKET listener,
     } catch (...) {
         return ROBOTWEAX_SRT_GROUP_ADMISSION_RESOURCE;
     }
-#endif
 }
 
 int32_t robotweax_srt_group_admission_select_v1(SRTSOCKET child,
     const ROBOTWEAX_SRT_GROUP_ADMISSION_SELECTION_V1* selection,
     uint32_t selection_size)
 {
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    (void)child;
-    (void)selection;
-    (void)selection_size;
-    return ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED;
-#else
     using namespace robotweax::srt::compat;
     if (!selection
         || selection_size != sizeof(ROBOTWEAX_SRT_GROUP_ADMISSION_SELECTION_V1)
@@ -938,7 +921,6 @@ int32_t robotweax_srt_group_admission_select_v1(SRTSOCKET child,
     }
     record->group_admission_selection = value;
     return ROBOTWEAX_SRT_GROUP_ADMISSION_OK;
-#endif
 }
 
 int32_t robotweax_srt_group_admission_take_prepared_v1(
@@ -946,13 +928,6 @@ int32_t robotweax_srt_group_admission_take_prepared_v1(
     ROBOTWEAX_SRT_GROUP_PREPARED_MEMBER_V1** out,
     ROBOTWEAX_SRT_GROUP_PREPARED_SNAPSHOT_V1* snapshot, uint32_t snapshot_size)
 {
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    (void)watch;
-    (void)out;
-    (void)snapshot;
-    (void)snapshot_size;
-    return ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED;
-#else
     if (!watch || !out || !snapshot
         || snapshot_size != sizeof(ROBOTWEAX_SRT_GROUP_PREPARED_SNAPSHOT_V1)) {
         return ROBOTWEAX_SRT_GROUP_ADMISSION_INVALID;
@@ -967,107 +942,71 @@ int32_t robotweax_srt_group_admission_take_prepared_v1(
         *out = handle.release();
     }
     return result;
-#endif
 }
 
 int32_t robotweax_srt_group_admission_commit_v1(
     ROBOTWEAX_SRT_GROUP_PREPARED_MEMBER_V1* member)
 {
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    (void)member;
-    return ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED;
-#else
     if (!member
         || robotweax::srt::compat::selection_child != SRT_INVALID_SOCK) {
         return ROBOTWEAX_SRT_GROUP_ADMISSION_INVALID;
     }
     return member->member->commit();
-#endif
 }
 
 int32_t robotweax_srt_group_admission_cancel_v1(
     ROBOTWEAX_SRT_GROUP_PREPARED_MEMBER_V1* member)
 {
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    (void)member;
-    return ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED;
-#else
     if (!member) {
         return ROBOTWEAX_SRT_GROUP_ADMISSION_INVALID;
     }
     const auto result = member->member->cancel();
     member->member->retire_socket();
     return result;
-#endif
 }
 
 void robotweax_srt_group_admission_release_v1(
     ROBOTWEAX_SRT_GROUP_PREPARED_MEMBER_V1* member)
 {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (member) {
         (void)robotweax_srt_group_admission_cancel_v1(member);
         delete member;
     }
-#else
-    (void)member;
-#endif
 }
 
 int32_t robotweax_srt_group_admission_take_ended_v1(
     ROBOTWEAX_SRT_GROUP_ADMISSION_WATCH_V1* watch,
     ROBOTWEAX_SRT_GROUP_MEMBER_ENDED_V1* out, uint32_t out_size)
 {
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    (void)watch;
-    (void)out;
-    (void)out_size;
-    return ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED;
-#else
     if (!watch || !out
         || out_size != sizeof(ROBOTWEAX_SRT_GROUP_MEMBER_ENDED_V1)) {
         return ROBOTWEAX_SRT_GROUP_ADMISSION_INVALID;
     }
     return watch->watch->take_ended(*out);
-#endif
 }
 
 int32_t robotweax_srt_group_admission_wait_v1(
     ROBOTWEAX_SRT_GROUP_ADMISSION_WATCH_V1* watch, int32_t timeout_ms)
 {
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    (void)watch;
-    (void)timeout_ms;
-    return ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED;
-#else
     if (!watch) {
         return ROBOTWEAX_SRT_GROUP_ADMISSION_INVALID;
     }
     return watch->watch->wait_for(timeout_ms);
-#endif
 }
 
 void robotweax_srt_group_admission_watch_close_v1(
     ROBOTWEAX_SRT_GROUP_ADMISSION_WATCH_V1* watch)
 {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (watch) {
         watch->watch->close();
     }
-#else
-    (void)watch;
-#endif
 }
 
 void robotweax_srt_group_admission_watch_release_v1(
     ROBOTWEAX_SRT_GROUP_ADMISSION_WATCH_V1* watch)
 {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     robotweax_srt_group_admission_watch_close_v1(watch);
     delete watch;
-#else
-    (void)watch;
-#endif
 }
 
 } // extern "C"

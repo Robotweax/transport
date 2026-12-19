@@ -3,14 +3,12 @@
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
 #include "compat/ag1_live_member_api.hpp"
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 #include "compat/group_prepared_admission.hpp"
 #include "compat/handshake_flight_assembler.hpp"
 #include "compat/peer_authentication_signer.hpp"
 #include "compat/peer_credentials.hpp"
 #include "peer_authentication.hpp"
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 #include "compat/peer_authentication_v2_transport.hpp"
 #endif
 #include "compat/hybrid/hybrid_setup.hpp"
@@ -66,12 +64,8 @@ using Clock = std::chrono::steady_clock;
 [[nodiscard]] bool configured_aes_gcm(
     [[maybe_unused]] const SocketOptions& native) noexcept
 {
-#ifdef ENABLE_AEAD_API_PREVIEW
     return native.get(SocketOption::crypto_mode).value
         == static_cast<std::int64_t>(CryptoMode::aes_gcm);
-#else
-    return false;
-#endif
 }
 
 void log_listener_rejection(SocketRecord& listener, IpEndpoint peer,
@@ -169,14 +163,10 @@ struct ActionResult {
 [[nodiscard]] int crypto_rejection_reason(
     const CryptoSession& crypto, int fallback) noexcept
 {
-#ifdef ENABLE_AEAD_API_PREVIEW
     if (crypto.sender_state() == CryptoState::bad_crypto_mode
         || crypto.receiver_state() == CryptoState::bad_crypto_mode) {
         return SRT_REJ_CRYPTO;
     }
-#else
-    (void)crypto;
-#endif
     return fallback;
 }
 
@@ -252,7 +242,6 @@ struct ListenerGroupAdmission {
     bool path_identifier_required = false;
     bool standby_rtt_required = false;
     bool acp1_pending = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     bool peer_auth_group_bound = false;
     std::array<std::byte, 32> peer_auth_key_id {};
     bool peer_auth_policy_set = false;
@@ -260,7 +249,6 @@ struct ListenerGroupAdmission {
     PeerAuthenticationMode peer_auth_mode = PeerAuthenticationMode::hybrid_psk;
     bool deferred = false;
     bool group_bound_committed = false;
-#endif
     std::uint64_t member_generation = 0;
     bool first_member = false;
     bool committed = false;
@@ -336,13 +324,11 @@ struct ListenerGroupAdmission {
                        GroupRegistry::MirrorExtensions {
                            .path_identifier = path_identifier_required,
                            .standby_rtt = standby_rtt_required,
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                            .peer_auth_group_bound = peer_auth_group_bound,
                            .peer_auth_key_id = peer_auth_key_id,
                            .peer_auth_policy_set = peer_auth_policy_set,
                            .peer_auth_required = peer_auth_required,
                            .peer_auth_mode = peer_auth_mode,
-#endif
                        })) {
             return false;
         } else {
@@ -357,9 +343,7 @@ struct ListenerGroupAdmission {
             // mirror's generation. A refused row leaves nothing to remove.
             std::uint64_t group_generation = 0;
             const bool deferred_member = acp1_pending
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                 || deferred || peer_auth_group_bound
-#endif
                 ;
             if (write_ip_endpoint(endpoint,
                     reinterpret_cast<sockaddr*>(&peer_address),
@@ -378,9 +362,7 @@ struct ListenerGroupAdmission {
         // non-deferred GROUP_BOUND and standalone ACP1 members reserve an
         // accept slot only after cryptographic confirmation succeeds.
         const bool publish_via_accept = first_member && !acp1_pending
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             && !deferred && !peer_auth_group_bound
-#endif
             ;
         if (publish_via_accept) {
             const auto status = accept_reservation.acquire();
@@ -445,11 +427,7 @@ struct ListenerGroupAdmission {
         if (!deferred_stage) {
             publish_group_member_state(*member);
             const bool group_bound =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                 peer_auth_group_bound;
-#else
-                false;
-#endif
             if (!first_member && !group_bound && !acp1_pending) {
                 publish_listener_group_update(listener);
             }
@@ -478,14 +456,12 @@ struct ListenerGroupAdmission {
         }
         accept_reservation.release();
         if (member != nullptr && member_generation != 0U) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             if (group_bound_committed) {
                 GroupRegistry::instance().rollback_group_bound_member_commit(
                     mirror.group, mirror.generation, member_handle,
                     member_generation);
                 group_bound_committed = false;
             }
-#endif
             {
                 std::lock_guard lock(member->mutex);
                 if (member->group_id == mirror.group
@@ -538,7 +514,6 @@ void send_setup_shutdown(DatagramChannel* channel, const IpEndpoint& peer,
     }
     std::span<const std::byte> bytes =
         std::span {datagram}.first(encoded.bytes_written);
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
     std::array<std::byte, DatagramEnvelope::maximum_size> protected_control;
     if (crypto != nullptr && crypto->session_authentication() != nullptr
         && crypto->session_authentication()->acp1_controls_active()) {
@@ -550,9 +525,6 @@ void send_setup_shutdown(DatagramChannel* channel, const IpEndpoint& peer,
         }
         bytes = std::span {protected_control}.first(written);
     }
-#else
-    (void)crypto;
-#endif
     (void)channel->send_datagram(bytes, peer);
 }
 
@@ -729,11 +701,9 @@ struct SendActionResult {
     ,
     hybrid::ConclusionCapture* conclusions = nullptr
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     ,
     bool (*allow_send)(std::size_t, void*) noexcept = nullptr,
     void* allow_send_context = nullptr
-#endif
     ) noexcept
 {
     std::array<std::byte, 1500> datagram{};
@@ -746,7 +716,6 @@ struct SendActionResult {
     if (!encoded) {
         return {.status = SendActionStatus::failed};
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (allow_send != nullptr
         && !allow_send(encoded.bytes_written, allow_send_context)) {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
@@ -755,7 +724,6 @@ struct SendActionResult {
 #endif
         return {.status = SendActionStatus::suppressed};
     }
-#endif
     const auto sent = channel.send_datagram(
         std::span{datagram}.first(encoded.bytes_written), peer);
     if (!sent) {
@@ -842,11 +810,9 @@ struct CallerHandshakeSendContext {
     ,
     hybrid::ConclusionCapture* conclusions = nullptr
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     ,
     bool (*allow_send)(std::size_t, void*) noexcept = nullptr,
     void* allow_send_context = nullptr
-#endif
     ) noexcept
 {
     ActionResult result;
@@ -860,10 +826,8 @@ struct CallerHandshakeSendContext {
                     ,
                     conclusions
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                     ,
                     allow_send, allow_send_context
-#endif
                 );
             switch (sent.status) {
             case SendActionStatus::sent:
@@ -1422,7 +1386,6 @@ void set_key_material_state_response(
     message.has_key_material_extension = true;
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 [[nodiscard]] bool verify_peer_publication_policy(const SocketOptions& options,
     std::span<const std::byte> peer_key,
     std::optional<std::uint8_t> agreed_flags, bool listener_provisional_child,
@@ -1454,7 +1417,6 @@ void set_key_material_state_response(
     }
     return false;
 }
-#endif
 
 struct GroupBoundRuntimeConfig {
     bool enabled = false;
@@ -1462,10 +1424,8 @@ struct GroupBoundRuntimeConfig {
     std::int32_t commit_timeout_milliseconds = 30'000;
     SRTSOCKET member_id = SRT_INVALID_SOCK;
     std::uint64_t member_generation = 0;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     std::shared_ptr<PreparedGroupMember> prepared_member {};
     KeyMaterialBuffer initial_peer_key_request {};
-#endif
 };
 
 [[nodiscard]] int attach_runtime(
@@ -1504,8 +1464,6 @@ struct GroupBoundRuntimeConfig {
                 || !socket.crypto->session_authentication()->ready())) {
             return fail(SRT_ESECFAIL);
         }
-#if defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)                               \
-    && defined(ROBOTWEAX_SRT_EXPERIMENTAL_ACP1)
         const bool is_live_ag1_runtime =
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
             live_ag1.has_value();
@@ -1521,7 +1479,6 @@ struct GroupBoundRuntimeConfig {
                     ->acp1_controls_active())) {
             return fail(SRT_ESECFAIL);
         }
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
         if (live_ag1
             && runtime_options.set(SocketOption::session_authentication, 1)
@@ -1633,10 +1590,8 @@ struct GroupBoundRuntimeConfig {
                 group_bound.commit_timeout_milliseconds,
             .group_member_id = group_bound.member_id,
             .group_member_generation = group_bound.member_generation,
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             .prepared_group_member = std::move(group_bound.prepared_member),
             .initial_peer_key_request = group_bound.initial_peer_key_request,
-#endif
         });
     } catch (const std::bad_alloc&) {
         return fail(SRT_ENOBUF);
@@ -1859,7 +1814,7 @@ int listen_socket(std::shared_ptr<SocketRecord> socket, int backlog,
     if (socket == nullptr) {
         return fail(SRT_EINVSOCK);
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     {
         bool is_v2 = false;
         {
@@ -1901,7 +1856,6 @@ int listen_socket(std::shared_ptr<SocketRecord> socket, int backlog,
             || (socket->live_ag1_listener_watch && !socket->listen_callback))
             return fail(SRT_EINVOP);
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket->public_options.peer_auth_stale_milliseconds > 0) {
             const auto min_stale_ms =
                 PeerAuthenticationHandshake::listener_proof_wait(
@@ -1922,7 +1876,6 @@ int listen_socket(std::shared_ptr<SocketRecord> socket, int backlog,
                        false)
                     != Error::none))
             return fail(SRT_ESECFAIL);
-#endif
         if (socket->native_options.experimental_acp1()
             && (!socket->native_options.session_authentication()
                 || !socket->native_options.encryption_enabled()
@@ -2185,10 +2138,8 @@ struct CallerSetup {
     bool shared_handshake_key = false;
     bool data_sender = false;
     std::int32_t timeout_milliseconds = 0;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     bool group_bound_peer_auth = false;
     std::int32_t group_commit_timeout_milliseconds = 30'000;
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     std::optional<SocketRecord::LiveAg1CallerSelection> live_ag1;
 #endif
@@ -2346,7 +2297,6 @@ create_setup_inbox() noexcept
 [[nodiscard]] bool enqueue_setup_handshake(
     DatagramInbox& inbox, const HandshakeEnvelope& envelope) noexcept
 {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (envelope.message.has_peer_authentication) {
         std::array<std::byte, DatagramEnvelope::maximum_size> bytes {};
         const auto encoded = encode_peer_authentication_datagram(
@@ -2357,7 +2307,6 @@ create_setup_inbox() noexcept
             && inbox.push(
                 std::span {bytes}.first(encoded.bytes_written), envelope.peer);
     }
-#endif
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
     if (envelope.raw_size && envelope.raw_size <= envelope.raw_datagram.size())
         return inbox.push(
@@ -3035,12 +2984,10 @@ public:
         , setup_(std::move(setup))
         , rejection_completion_(connect_start)
     {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         peer_connect_start_ = connect_start;
         peer_mode_ = setup_.options.peer_authentication_required();
         if (peer_mode_)
             peer_executor_ = acquire_runtime_work_executor();
-#endif
     }
 
     [[nodiscard]] CallerHandshakeDispatchStatus start() noexcept
@@ -3105,9 +3052,7 @@ public:
                 return;
             }
             close_requested_ = true;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             cancel_external_sign_locked();
-#endif
         }
         request_run();
     }
@@ -3147,7 +3092,6 @@ private:
     RuntimeScheduler::SubmitStatus submit(
         std::shared_ptr<AsyncCallerHandshakeActor> owner) noexcept
     {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (peer_mode_) {
             const auto status = peer_executor_
                 ? peer_executor_->submit(
@@ -3159,7 +3103,6 @@ private:
                 ? RuntimeScheduler::SubmitStatus::full
                 : RuntimeScheduler::SubmitStatus::stopped;
         }
-#endif
         return scheduler_->submit(setup_.configuration.local_socket_id,
             {.function = run_task, .context = std::move(owner)});
     }
@@ -3242,14 +3185,11 @@ private:
         }
         for (;;) {
             bool close_requested = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             std::optional<ExternalSignOutcome> sign_outcome;
-#endif
             {
                 std::lock_guard lock(state_mutex_);
                 pending_ = false;
                 close_requested = close_requested_;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                 if (!close_requested && initialized_
                     && completed_sign_.has_value()) {
                     sign_outcome = std::move(completed_sign_);
@@ -3257,7 +3197,6 @@ private:
                     completed_sign_task_.reset();
                     active_sign_.reset();
                 }
-#endif
             }
             if (close_requested) {
                 if (establishment_.has_value()) {
@@ -3266,7 +3205,6 @@ private:
                 finish(fail_connect(*socket_, SRT_ESCLOSED, 0));
             } else if (!initialized_) {
                 initialize();
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             } else if (sign_outcome.has_value()) {
                 const auto failure =
                     sign_outcome->status == ExternalSignStatus::ok
@@ -3277,7 +3215,6 @@ private:
                 (void)handle_peer_result(
                     peer_handshake_->complete_external_sign(
                         failure, sign_outcome->signature, Clock::now()));
-#endif
             } else {
                 drain_events();
             }
@@ -3327,11 +3264,9 @@ private:
         origin_ = socket_timestamp_origin(*socket_, connection_start);
         overall_deadline_ = connection_start
             + std::chrono::milliseconds {setup_.timeout_milliseconds};
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (peer_mode_)
             overall_deadline_ = peer_connect_start_
                 + std::chrono::milliseconds {setup_.timeout_milliseconds};
-#endif
         send_context_ = {
             .channel = setup_.channel.get(),
             .peer = peer_,
@@ -3342,7 +3277,6 @@ private:
                 : nullptr,
 #endif
         };
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (peer_mode_) {
             try {
                 peer_handshake_ = std::make_unique<PeerAuthenticationHandshake>(
@@ -3371,7 +3305,6 @@ private:
                 return;
             }
         } else
-#endif
             establishment_.emplace(*socket_, peer_, setup_, inbox_, origin_,
                 send_caller_handshake_action, &send_context_, true);
         try {
@@ -3393,7 +3326,6 @@ private:
             return;
         }
         initialized_ = true;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (peer_mode_) {
             const auto result =
                 peer_handshake_->start(Clock::now(), overall_deadline_);
@@ -3402,7 +3334,6 @@ private:
             (void)handle_peer_result(result);
             return;
         }
-#endif
 
         const CallerHandshakeEventResult result = dispatch({
             .kind = CallerHandshakeEventKind::start,
@@ -3432,7 +3363,6 @@ private:
     [[nodiscard]] bool process_event(
         const CallerHandshakeSourceEvent& event) noexcept
     {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (peer_mode_) {
             switch (event.kind) {
             case CallerHandshakeSourceEventKind::failure:
@@ -3465,7 +3395,6 @@ private:
                 return false;
             }
         }
-#endif
         switch (event.kind) {
         case CallerHandshakeSourceEventKind::failure:
             finish_dispatch_failure(event.failure);
@@ -3551,7 +3480,6 @@ private:
         if (!same_endpoint(envelope.peer, peer_)) {
             return true;
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (peer_mode_) {
             const auto bytes = std::span {envelope.bytes}.first(envelope.size);
             const auto packet = decode_packet(bytes);
@@ -3589,7 +3517,6 @@ private:
             }
             return handle_peer_result(result);
         }
-#endif
         const auto decoded = decode_handshake_datagram(
             std::span {envelope.bytes}.first(envelope.size));
         if (!decoded) {
@@ -3649,7 +3576,6 @@ private:
         return true;
     }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     static void external_sign_ready(const std::shared_ptr<void>& context,
         const std::shared_ptr<ExternalSignTask>& task,
         const ExternalSignOutcome& outcome) noexcept
@@ -3942,7 +3868,6 @@ private:
         publish_connected_state(*socket_, SRTS_CONNECTED);
         return 0;
     }
-#endif
 
     void finish_dispatch_failure(CallerHandshakeDispatchStatus status) noexcept
     {
@@ -4009,11 +3934,8 @@ private:
                 return;
             }
             finishing_ = true;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             cancel_external_sign_locked();
-#endif
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (peer_handshake_)
             peer_handshake_->abort();
         if (peer_mode_ && result != 0) {
@@ -4041,7 +3963,6 @@ private:
         if (peer_mode_)
             (void)setup_.options.set_passphrase({});
         peer_early_data_.clear();
-#endif
         rejection_completion_.cancel();
         const int error_code = result == 0 ? SRT_SUCCESS : last_error().code;
         if (result != 0 && establishment_)
@@ -4125,7 +4046,6 @@ private:
         complete_callback_retirement(handle);
     }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     bool peer_mode_ = false;
     Clock::time_point peer_connect_start_ {};
     std::shared_ptr<RuntimeWorkExecutor> peer_executor_;
@@ -4138,7 +4058,6 @@ private:
     PacketTimestamp peer_timestamp_ {};
     // Pair M2's timestamp with its arrival, not final key confirmation.
     std::uint64_t peer_arrival_microseconds_ = 0;
-#endif
     std::shared_ptr<RuntimeScheduler> scheduler_;
     std::shared_ptr<SocketRecord> socket_;
     IpEndpoint peer_ {};
@@ -4571,9 +4490,7 @@ public:
                 const bool local_distinct_keys =
                     !setup_.options.experimental_acp1()
                     && !setup_.options.session_authentication()
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                     && !setup_.options.peer_authentication_required()
-#endif
                     && (setup_.configuration.extension_parameters.flags
                            & static_cast<std::uint32_t>(HandshakeExtensionFlag::
                                    distinct_encryption_keys))
@@ -4632,9 +4549,7 @@ public:
                 const bool local_distinct_keys =
                     !setup_.options.experimental_acp1()
                     && !setup_.options.session_authentication()
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                     && !setup_.options.peer_authentication_required()
-#endif
                     && (setup_.configuration.extension_parameters.flags
                            & static_cast<std::uint32_t>(HandshakeExtensionFlag::
                                    distinct_encryption_keys))
@@ -5783,7 +5698,7 @@ int connect_socket(
     if (socket == nullptr) {
         return fail(SRT_EINVSOCK);
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     {
         bool is_v2 = false;
         {
@@ -5820,7 +5735,6 @@ int connect_socket(
         if (socket->peer_auth_v2_requested()) {
             return fail(SRT_EINVOP);
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket->native_options.peer_authentication_required()) {
             const bool is_live_ag1 =
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
@@ -5847,7 +5761,6 @@ int connect_socket(
                 != Error::none)
                 return fail(SRT_ESECFAIL);
         }
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
         if (socket->live_ag1_caller
             && (socket->group_id != SRT_INVALID_SOCK
@@ -6046,9 +5959,7 @@ int connect_socket(
             if (socket->public_options.shared_handshake_key
                 || socket->native_options.session_authentication()
                 || socket->native_options.experimental_acp1()
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                 || socket->native_options.peer_authentication_required()
-#endif
             ) {
                 setup.configuration.extension_parameters.flags &=
                     ~static_cast<std::uint32_t>(
@@ -6239,9 +6150,7 @@ int connect_socket(
             || socket->group_type == ROBOTWEAX_SRT_GTYPE_MULTICAST
             || socket->native_options.session_authentication()
             || socket->native_options.experimental_acp1()
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             || socket->native_options.peer_authentication_required()
-#endif
         ) {
             setup.configuration.extension_parameters.flags &=
                 ~static_cast<std::uint32_t>(
@@ -6254,7 +6163,6 @@ int connect_socket(
             && !ag1::key_refresh_rate_allows_lifetime(socket->native_options))
             return fail(SRT_EINVPARAM);
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         setup.group_bound_peer_auth =
             socket->native_options.peer_authentication_required()
             && socket->group_id != SRT_INVALID_SOCK
@@ -6264,7 +6172,6 @@ int connect_socket(
             ;
         setup.group_commit_timeout_milliseconds =
             socket->public_options.group_commit_timeout_milliseconds;
-#endif
         setup.options = socket->native_options;
         setup.enforced_encryption =
             socket->native_options.enforced_encryption();
@@ -6280,9 +6187,7 @@ int connect_socket(
     ReadinessSignal::notify();
 
     bool peer_enabled = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     peer_enabled = setup.options.peer_authentication_required();
-#endif
     if (!peer_enabled && setup.options.encryption_enabled()) {
         try {
             auto crypto_configuration = setup.options.crypto_configuration();
@@ -6403,7 +6308,6 @@ struct ListenerRuntime::SetupContext {
     std::shared_ptr<DatagramInbox> setup_inbox;
     std::shared_ptr<ListenerConnectionSetupActor> actor;
     std::shared_ptr<ListenerSetupOperation> operation;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     static constexpr std::size_t maximum_unauthenticated_offer_credits = 3U;
     static constexpr std::size_t terminal_rejection_reserve_bytes =
         packet_header_size + handshake_size;
@@ -6435,7 +6339,6 @@ struct ListenerRuntime::SetupContext {
     {
         unauthenticated_bytes_sent += bytes;
     }
-#endif
     IpEndpoint normalized_source {};
     Clock::time_point created_at {};
     Clock::time_point m2_sent_at {};
@@ -6468,8 +6371,7 @@ struct ListenerRuntime::SetupContext {
 #endif
 };
 
-#if defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)                               \
-    && defined(ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS)
+#ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
 void ListenerRuntime::set_front_unauthenticated_bytes_sent_for_testing(
     std::size_t bytes) noexcept
 {
@@ -6590,16 +6492,11 @@ ListenerRuntime::evaluate_concurrent_admission_locked(
     decision.source_penalized = is_penalized_source_locked(normalized, now);
 
     const auto is_proof_verified = [](const ActiveSetup& active) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         return active.context != nullptr
             && (active.context->peer_proof_verified.load(
                     std::memory_order_acquire)
                 || (active.actor != nullptr
                     && active.actor->peer_proof_verified()));
-#else
-        (void)active;
-        return false;
-#endif
     };
 
     bool has_serial = false;
@@ -6654,12 +6551,8 @@ ListenerRuntime::evaluate_concurrent_admission_locked(
             // age. M2 retransmissions and duplicate M1s do not advance this
             // anchor.
             const bool signing_in_flight =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                 active.actor != nullptr
                 && active.actor->peer_signing_in_flight();
-#else
-                false;
-#endif
             const Clock::time_point anchor =
                 entry->m2_sent ? entry->m2_sent_at : entry->created_at;
             if (!signing_in_flight && now >= anchor
@@ -6835,13 +6728,11 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     std::shared_ptr<ag1::PreparedWatch> live_ag1_watch;
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     std::optional<peer_authentication::Ag1Binding> ag1_binding;
     auto ag1_mode = peer_authentication::Admission::Ag1Mode::proof_only_join;
     std::shared_ptr<GroupAdmissionWatch> group_admission_watch;
     std::optional<ROBOTWEAX_SRT_GROUP_ADMISSION_SELECTION_V1>
         group_admission_selection;
-#endif
     {
         std::lock_guard lock(listener->mutex);
         if (listener->state == SRTS_CLOSED) {
@@ -6877,9 +6768,7 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         private_profile_callback =
             private_profile_callback || live_ag1_watch != nullptr;
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         group_admission_watch = listener->group_admission_watch;
-#endif
     }
     if (private_profile_callback && !listen_callback)
         return fail_accept(SRT_ECONNREJ);
@@ -6926,13 +6815,9 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
     };
 
     const bool peer_auth_offer =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         admission.conclusion.message.has_peer_authentication
         && (native_options.peer_authentication_configured()
             || private_profile_callback);
-#else
-        false;
-#endif
     const bool defer_accept_reservation = peer_auth_offer
         || (admission.conclusion.message.has_session_authentication
             && native_options.session_authentication());
@@ -7023,14 +6908,10 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
     bool source_penalized = false;
     if (peer_auth_offer) {
         const std::size_t per_source_limit =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             static_cast<std::size_t>(std::clamp<std::int32_t>(
                 public_options.peer_auth_max_setup_per_ip, 1,
                 static_cast<std::int32_t>(
                     maximum_concurrent_peer_auth_setups)));
-#else
-            maximum_concurrent_peer_auth_setups_per_source;
-#endif
         std::lock_guard lock(mutex_);
         if (closed_) {
             return fail_accept(SRT_ESCLOSED);
@@ -7097,7 +6978,6 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
     setup_context->accepted_handle = accepted_handle;
     setup_context->caller_socket_id = caller_socket_id;
     setup_context->selected_protocol = selected_protocol;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     setup_context->validated_cookie = admission.validated_cookie;
     const std::size_t conclusion_wire_bytes =
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
@@ -7111,7 +6991,6 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                         .size
                 : packet_header_size + handshake_size);
     setup_context->unauthenticated_bytes_received = conclusion_wire_bytes;
-#endif
     ListenerGroupAdmission& group_admission = setup_context->group_admission;
     group_admission.accept_reservation = std::move(accept_reservation);
     group_admission.listener = static_cast<SRTSOCKET>(listener_socket_id);
@@ -7149,7 +7028,6 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         accepted->public_options.stream_id =
             has_stream_id ? conclusion.stream_id : StreamId {};
         accepted->native_options = native_options;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         // COMPAT_NO_ACP1 is provisional-child-only on listeners and never inherited.
         accepted->native_options.clear_peer_authentication_compat_no_acp1();
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
@@ -7159,7 +7037,6 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         accepted->private_profile_callback = private_profile_callback;
         if (private_profile_callback)
             accepted->native_options.clear_peer_authentication();
-#endif
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
         accepted->hybrid_startup_options = startup_options;
 #endif
@@ -7193,7 +7070,6 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         {
             std::lock_guard lock(accepted->mutex);
             accepted->listen_callback_active = true;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             peer_authentication::Record offered;
             accepted->has_incoming_peer_authentication =
                 conclusion.has_peer_authentication
@@ -7207,7 +7083,6 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
             } else {
                 accepted->incoming_peer_authentication_flags = 0;
             }
-#endif
             if (!private_profile_callback) {
                 accepted->incoming_peer_handshake = {};
                 accepted->incoming_peer_identity =
@@ -7247,10 +7122,8 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
             ag1::LiveSelectionScope live_selection(
                 live_ag1_watch ? accepted_handle : SRT_INVALID_SOCK);
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             GroupAdmissionSelectionScope group_selection_scope(
                 group_admission_watch ? accepted_handle : SRT_INVALID_SOCK);
-#endif
             callback_result = listen_callback(listen_callback_opaque,
                 accepted_handle, static_cast<int>(conclusion.packet.version),
                 reinterpret_cast<const sockaddr*>(&peer_address),
@@ -7315,7 +7188,6 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                 }
             }
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             if (private_profile_callback) {
                 const auto& selected = accepted->selected_child_profile;
                 const bool live_selected =
@@ -7345,7 +7217,6 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
             accepted->incoming_peer_authentication = {};
             accepted->incoming_peer_authentication_flags = 0;
             group_admission_selection = accepted->group_admission_selection;
-#endif
             accepted->incoming_peer_handshake = {};
             accepted->incoming_peer_identity = {};
             accepted->incoming_group_type = SRT_GTYPE_UNDEFINED;
@@ -7376,7 +7247,6 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
         timeout_milliseconds = public_options.connection_timeout_milliseconds;
     }
     bool peer_enabled = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     bool is_group_bound = false;
     bool deferred_group_bound = false;
     peer_enabled = native_options.peer_authentication_required();
@@ -7472,7 +7342,6 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
     if (!policy_rejected && peer_enabled && !crypto_budget_charged
         && !charge_crypto_budget(source_penalized))
         return close_with_error(SRT_EASYNCRCV);
-#endif
     group_admission.enabled = public_options.group_connect;
     group_admission.dispatch_enabled = public_options.multicast_group_set;
     // The option is fixed before listen and refused inside the callback, so
@@ -7936,7 +7805,6 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
     configuration.hsv5.session_authentication_confirmation =
         session_confirmation;
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (!policy_rejected && peer_enabled) {
         configuration.hsv5.require_session_authentication = false;
         configuration.hsv5.multicast_dispatch_provider = nullptr;
@@ -7988,11 +7856,8 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
             displaced_retained.reset();
         }
     }
-#endif
     const bool concurrent_auth_setup =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         setup_context->peer_authentication != nullptr ||
-#endif
         (!policy_rejected && configuration.hsv5.require_session_authentication);
     if (concurrent_auth_setup) {
         // Never hold an accept-queue slot while awaiting caller proof or
@@ -8134,7 +7999,6 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                 setup_context->created_at = origin;
                 setup_context->m2_sent_at = origin;
                 setup_context->m2_sent = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                 const auto proof_wait =
                     PeerAuthenticationHandshake::listener_proof_wait(
                         std::chrono::milliseconds {timeout_milliseconds});
@@ -8145,22 +8009,13 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                     : proof_wait;
                 setup_context->stale_eviction_age =
                     std::max(proof_wait, configured_stale);
-#else
-                setup_context->stale_eviction_age =
-                    std::chrono::milliseconds {std::clamp<std::int64_t>(
-                        timeout_milliseconds / 2, 1'000, 3'000)};
-#endif
                 setup_context->peer_auth_concurrent = true;
 
                 const std::size_t per_source_limit =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                     static_cast<std::size_t>(std::clamp<std::int32_t>(
                         public_options.peer_auth_max_setup_per_ip, 1,
                         static_cast<std::int32_t>(
                             maximum_concurrent_peer_auth_setups)));
-#else
-                    maximum_concurrent_peer_auth_setups_per_source;
-#endif
                 const auto decision = evaluate_concurrent_admission_locked(
                     normalized_source, initial.peer, caller_socket_id,
                     per_source_limit, origin);
@@ -8762,7 +8617,6 @@ bool ListenerRuntime::process_setup_result(
         return finish_setup_context(context, false, SRT_ESCLOSED);
     }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     bool proof_verified = false;
     {
         std::lock_guard lock(mutex_);
@@ -8868,7 +8722,6 @@ bool ListenerRuntime::process_setup_result(
             return finish_setup_context(
                 context, false, SRT_ESOCKFAIL, sent.system_error);
     }
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     if (result.live_ag1_prepared) {
         if (!context->live_ag1_selection)
@@ -9020,11 +8873,9 @@ bool ListenerRuntime::process_setup_result(
             }
         } else if ((!result.runtime.has_peer_group_membership
                        || context->group_admission.first_member)
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             && context->peer_authentication == nullptr
             && !context->group_admission.deferred
             && !context->peer_auth_group_bound
-#endif
         ) {
             const auto status =
                 context->group_admission.accept_reservation.acquire();
@@ -9059,7 +8910,6 @@ bool ListenerRuntime::process_setup_result(
             return finish_setup_context(context, false, SRT_ESCLOSED);
         }
         GroupBoundRuntimeConfig group_bound_cfg {};
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         std::optional<std::uint32_t> immediate_group_commit_floor;
         std::shared_ptr<PreparedGroupMember> deferred_prepared_member;
         if (context->peer_authentication) {
@@ -9247,7 +9097,6 @@ bool ListenerRuntime::process_setup_result(
                 context->actor->stop();
             }
         }
-#endif
         const HandshakeAction* replay_response = nullptr;
         for (std::size_t index = 0; index < result.setup.hsv5_actions.size;
             ++index) {
@@ -9272,7 +9121,6 @@ bool ListenerRuntime::process_setup_result(
             return finish_setup_context(context, false,
                 static_cast<SRT_ERRNO>(error.code), error.system_error);
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (context->peer_authentication) {
             if (deferred_prepared_member) {
                 context->group_admission.detach_for_deferred();
@@ -9310,7 +9158,6 @@ bool ListenerRuntime::process_setup_result(
             }
             return finish_setup_context(context, true);
         }
-#endif
         publish_connected_state(*context->accepted, SRTS_CONNECTED);
         if (result.runtime.has_peer_group_membership
             && !context->group_admission.activate()) {
@@ -9403,7 +9250,6 @@ bool ListenerRuntime::process_setup_result(
         return finish_setup_context(context, true);
     }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     const bool gate_action_budget =
         (context->peer_authentication != nullptr || context->policy_rejected)
         && !proof_verified && !result.peer_bad_secret;
@@ -9416,7 +9262,6 @@ bool ListenerRuntime::process_setup_result(
         setup->note_unauthenticated_sent(bytes);
         return true;
     };
-#endif
     const ActionResult actions = apply_actions(
         *context->channel, context->initial.peer, context->caller_socket_id,
         result.setup.hsv5_actions, context->origin, ignored_retry_deadline
@@ -9424,11 +9269,9 @@ bool ListenerRuntime::process_setup_result(
         ,
         &context->conclusions
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         ,
         gate_action_budget ? allow_action_send : nullptr,
         gate_action_budget ? context.get() : nullptr
-#endif
     );
     if (actions.outcome == ActionOutcome::io_error) {
         return finish_setup_context(
@@ -9478,10 +9321,8 @@ bool ListenerRuntime::finish_setup_context(
         }
         context->actor->stop();
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (!connected && context->peer_authentication)
         context->peer_authentication->abort();
-#endif
     if (context->accepted != nullptr) {
         std::lock_guard lock(context->accepted->mutex);
         if (context->accepted->connect_handshake_operation
@@ -9545,11 +9386,9 @@ bool ListenerRuntime::finish_setup_context(
         return true; // Committed live members use only the private watch.
     }
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (context->group_admission.deferred) {
         return true; // Deferred GROUP_BOUND members publish only via their watch.
     }
-#endif
 
     IpEndpoint peer;
     SRTSOCKET public_handle = context->accepted_handle;
@@ -9563,11 +9402,7 @@ bool ListenerRuntime::finish_setup_context(
     const bool is_group_member =
         context->group_admission.mirror.group != SRT_INVALID_SOCK;
     const bool is_deferred_group =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         context->group_admission.deferred;
-#else
-        false;
-#endif
     if (is_group_member && !is_deferred_group) {
         if (!static_cast<bool>(context->group_admission.accept_reservation)) {
             const auto status =
@@ -9644,10 +9479,8 @@ void ListenerRuntime::abandon_setup_context(
         context->actor->close();
         context->actor->stop();
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     if (context->peer_authentication)
         context->peer_authentication->abort();
-#endif
     if (context->accepted != nullptr) {
         std::lock_guard lock(context->accepted->mutex);
         if (context->accepted->connect_handshake_operation
@@ -9791,7 +9624,7 @@ SRTSOCKET accept_socket(
     }
 
     std::shared_ptr<ListenerRuntime> runtime;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     std::shared_ptr<PeerAuthV2ListenerRuntime> v2_runtime;
 #endif
     bool blocking = true;
@@ -9808,7 +9641,7 @@ SRTSOCKET accept_socket(
             return fail_accept(SRT_ENOLISTEN);
         }
         runtime = listener->listener_runtime;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         v2_runtime = listener->peer_auth_v2_listener_runtime;
 #endif
         blocking = listener->public_options.receive_synchronous;
@@ -9819,7 +9652,7 @@ SRTSOCKET accept_socket(
         return fail_accept(SRT_EINVPARAM);
     }
     if (runtime == nullptr
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         && v2_runtime == nullptr
 #endif
     ) {
@@ -9828,7 +9661,7 @@ SRTSOCKET accept_socket(
 
     IpEndpoint peer;
     const SRTSOCKET accepted =
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         v2_runtime != nullptr ? v2_runtime->pop(blocking, peer) :
 #endif
                               runtime->pop(blocking, peer);

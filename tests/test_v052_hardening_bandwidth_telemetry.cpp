@@ -400,7 +400,6 @@ TEST(reg_l01_bw02_ctr_vs_gcm_mbps_parity_and_ipudp_option)
     REQUIRE(ctr_ipv6_ipudp.sender_stats.mbpsSendRate <= 10.08);
     REQUIRE(ctr_ipv6_ipudp.data_packets < ctr_ipv6_default.data_packets);
 
-#ifdef ENABLE_AEAD_API_PREVIEW
     // AES-GCM includes the 16-byte authentication tag in wire-byte accounting
     // on both sender and receiver, aligning CTR and GCM mbpsSendRate / RecvRate.
     const auto gcm_default = run_bw02_deterministic(
@@ -432,7 +431,6 @@ TEST(reg_l01_bw02_ctr_vs_gcm_mbps_parity_and_ipudp_option)
     REQUIRE(std::fabs(gcm_ipudp.sender_stats.mbpsSendRate
                 - ctr_ipudp.sender_stats.mbpsSendRate)
         < 0.05);
-#endif
 }
 
 TEST(reg_l01_post_2s_stall_reopen_burst_and_late_wake_telemetry)
@@ -814,14 +812,10 @@ TEST(reg_l01_public_api_options_validation_and_loopback_stats)
             REQUIRE_EQ(srt_setsockflag(sock, SRTO_PBKEYLEN, &pbkeylen,
                            static_cast<int>(sizeof(pbkeylen))),
                 0);
-#ifdef ENABLE_AEAD_API_PREVIEW
             const std::int32_t mode = use_gcm ? 2 : 1;
             REQUIRE_EQ(srt_setsockflag(sock, SRTO_CRYPTOMODE, &mode,
                            static_cast<int>(sizeof(mode))),
                 0);
-#else
-            (void)use_gcm;
-#endif
         }
         REQUIRE_EQ(srt_setsockflag(listener, SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP,
                        &enable_ipudp, static_cast<int>(sizeof(enable_ipudp))),
@@ -922,9 +916,7 @@ TEST(reg_l01_public_api_options_validation_and_loopback_stats)
     };
 
     run_loopback(false);
-#ifdef ENABLE_AEAD_API_PREVIEW
     run_loopback(true);
-#endif
 }
 
 TEST(reg_l01_group_aggregate_transport_telemetry)

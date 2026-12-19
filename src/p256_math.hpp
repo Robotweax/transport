@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 // Constant-time NIST P-256 (secp256r1) scalar/point validation and fixed-base
 // public-key derivation (Q = d * G) in pure C++20. Used by the Windows BCrypt
 // provider to populate and validate complete BCRYPT_ECCPRIVATE_BLOB /
@@ -371,4 +370,3 @@ inline void erase_point(ProjectivePoint& point) noexcept
 }
 
 } // namespace robotweax::srt::p256_math
-#endif

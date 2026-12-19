@@ -203,7 +203,6 @@ effective_maximum_gcm_failed_opens_per_key() noexcept
     return maximum_gcm_failed_opens_per_key;
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 [[nodiscard]] inline std::uint32_t
 effective_peer_auth_minimum_refresh_rate() noexcept
 {
@@ -246,6 +245,5 @@ effective_maximum_peer_auth_kek_wraps_per_direction() noexcept
 #endif
     return maximum_peer_auth_kek_wraps_per_direction;
 }
-#endif
 
 } // namespace robotweax::srt

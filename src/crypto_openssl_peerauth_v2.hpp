@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 // Private OpenSSL >= 3.5 provider implementation, included only when
-// ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON.
+// ROBOTWEAX_SRT_ENABLE_PQC=ON.
 
 #include "robotweax/srt/crypto_provider.hpp"
 

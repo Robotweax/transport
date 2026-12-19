@@ -12,7 +12,7 @@
 #ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
 #include "peer_authentication_test_hooks.hpp"
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 #include "compat/peer_authentication_v2_transport.hpp"
 #endif
 
@@ -1659,7 +1659,7 @@ int send_message(
         return fail(SRT_EINVALMSGAPI);
     }
     std::shared_ptr<ConnectionRuntime> runtime;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     std::shared_ptr<PeerAuthV2ConnectionRuntime> v2_runtime;
 #endif
     bool blocking = true;
@@ -1685,14 +1685,14 @@ int send_message(
         }
         if (socket->state != SRTS_CONNECTED
             || (socket->runtime == nullptr
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
                 && socket->peer_auth_v2_runtime == nullptr
 #endif
                 )) {
             return fail(SRT_ENOCONN);
         }
         runtime = socket->runtime;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         v2_runtime = socket->peer_auth_v2_runtime;
 #endif
         open_time = socket->open_time_microseconds;
@@ -1748,7 +1748,7 @@ int send_message(
         bytes = std::span {filtered}.first(*retained);
     }
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     if (v2_runtime != nullptr) {
         if (local_control.msgttl >= 0 && v2_runtime->session() != nullptr
             && !v2_runtime->session()->tx_rotation().late_drop_active) {
@@ -1790,7 +1790,7 @@ int receive_message(
     }
 
     std::shared_ptr<ConnectionRuntime> runtime;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     std::shared_ptr<PeerAuthV2ConnectionRuntime> v2_runtime;
 #endif
     bool blocking = true;
@@ -1812,7 +1812,7 @@ int receive_message(
         // Let the runtime drain it before exposing message ECONNLOST or
         // stream EOF to the application.
         const bool has_runtime = socket->runtime != nullptr
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
             || socket->peer_auth_v2_runtime != nullptr
 #endif
             ;
@@ -1824,7 +1824,7 @@ int receive_message(
             return fail(SRT_ENOCONN);
         }
         runtime = socket->runtime;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         v2_runtime = socket->peer_auth_v2_runtime;
 #endif
         blocking = socket->public_options.receive_synchronous;
@@ -1844,7 +1844,7 @@ int receive_message(
 
     auto bytes = std::as_writable_bytes(std::span{
         buffer, static_cast<std::size_t>(length)});
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     if (v2_runtime != nullptr) {
         const auto result = message_api
             ? v2_runtime->receive_message(bytes, blocking, timeout_milliseconds)

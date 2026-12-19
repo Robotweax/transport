@@ -5,7 +5,7 @@
 #include "compat/error_state.hpp"
 #include "compat/readiness.hpp"
 #include "compat/socket_io.hpp"
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 #include "compat/peer_authentication_v2_transport.hpp"
 #endif
 
@@ -123,10 +123,7 @@ template <typename Value>
     return option == SRTO_ROBOTWEAX_NPD_POLICY || option == SRTO_FC
         || option == SRTO_RENDEZVOUS || option == SRTO_CONNTIMEO
         || option == SRTO_PEERIDLETIMEO || option == SRTO_PASSPHRASE
-        || option == SRTO_PBKEYLEN
-#ifdef ENABLE_AEAD_API_PREVIEW
-        || option == SRTO_CRYPTOMODE
-#endif
+        || option == SRTO_PBKEYLEN || option == SRTO_CRYPTOMODE
         || option == SRTO_KMREFRESHRATE || option == SRTO_KMPREANNOUNCE
         || option == SRTO_ENFORCEDENCRYPTION
         || option == SRTO_ROBOTWEAX_STANDBYRTT_REQUIRED
@@ -136,7 +133,6 @@ template <typename Value>
         || option == SRTO_ROBOTWEAX_PATHID
         || option == SRTO_ROBOTWEAX_IDENTITY_ADVERTISEMENT
         || option == SRTO_ROBOTWEAX_SHARED_HANDSHAKE_KEY
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         // Without the build option these report SRT_EINVOP in every state.
         || option == SRTO_ROBOTWEAX_PEERAUTH_POLICY
         || option == SRTO_ROBOTWEAX_PEERAUTH_KEY
@@ -151,8 +147,7 @@ template <typename Value>
         || option == SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS
         || option == SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY
 #endif
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         // Without the build option these report SRT_EINVOP in every state.
         || option == SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE
         || option == SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS
@@ -209,7 +204,6 @@ template <typename Value>
 {
     return bytes / srt_buffer_unit_bytes(maximum_segment_size);
 }
-
 
 } // namespace
 
@@ -292,7 +286,7 @@ int get_socket_option(
 #endif
         || option == SRTO_RCVDATA) {
         std::shared_ptr<ConnectionRuntime> runtime;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         std::shared_ptr<PeerAuthV2ConnectionRuntime> v2_runtime;
 #endif
         {
@@ -302,7 +296,7 @@ int get_socket_option(
                 return SRT_ERROR;
             }
             runtime = socket.runtime;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
             v2_runtime = socket.peer_auth_v2_runtime;
 #endif
         }
@@ -324,7 +318,7 @@ int get_socket_option(
             return write_value(value, value_size,
                 static_cast<std::int32_t>(readiness.events));
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (v2_runtime != nullptr) {
             return write_value(value, value_size,
                 option == SRTO_SNDDATA ? v2_runtime->snd_data_packets()
@@ -466,9 +460,8 @@ int get_socket_option(
             value, value_size, static_cast<std::int32_t>(socket.state));
     case SRTO_TSBPDMODE:
         return write_value(value, value_size, options.tsbpd_mode);
-#ifdef ENABLE_AEAD_API_PREVIEW
     case SRTO_CRYPTOMODE: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (socket.peer_auth_v2_session != nullptr
             && socket.peer_auth_v2_session->publication_gate().connected()) {
             return write_value(value, value_size,
@@ -481,7 +474,6 @@ int get_socket_option(
                   socket.native_options.get(SocketOption::crypto_mode).value);
         return write_value(value, value_size, static_cast<std::int32_t>(mode));
     }
-#endif
     case SRTO_LATENCY:
     case SRTO_RCVLATENCY:
         return write_value(value, value_size,
@@ -675,7 +667,7 @@ int get_socket_option(
             value, value_size,
             socket.native_options.packet_filter());
     case SRTO_PBKEYLEN: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (socket.peer_auth_v2_session != nullptr
             && socket.peer_auth_v2_session->publication_gate().connected()) {
             return write_value(value, value_size, std::int32_t {32});
@@ -699,7 +691,7 @@ int get_socket_option(
                 ? socket.runtime->sender_crypto_state()
                 : socket.runtime->receiver_crypto_state();
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         else if (socket.peer_auth_v2_session != nullptr
             && socket.peer_auth_v2_session->publication_gate().connected()) {
             const auto& gate = socket.peer_auth_v2_session->publication_gate();
@@ -715,7 +707,7 @@ int get_socket_option(
         CryptoState state = socket.runtime != nullptr
             ? socket.runtime->sender_crypto_state()
             : CryptoState::unsecured;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (socket.runtime == nullptr && socket.peer_auth_v2_session != nullptr
             && socket.peer_auth_v2_session->publication_gate().connected()
             && socket.peer_auth_v2_session->publication_gate().tx_enabled()) {
@@ -729,7 +721,7 @@ int get_socket_option(
         CryptoState state = socket.runtime != nullptr
             ? socket.runtime->receiver_crypto_state()
             : CryptoState::unsecured;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (socket.runtime == nullptr && socket.peer_auth_v2_session != nullptr
             && socket.peer_auth_v2_session->publication_gate().connected()
             && socket.peer_auth_v2_session->publication_gate().rx_enabled()) {
@@ -805,14 +797,9 @@ int get_socket_option(
         return 0;
     }
     case SRTO_ROBOTWEAX_PEERAUTH_POLICY:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         return write_value(value, value_size,
             std::int32_t(socket.native_options.peer_authentication_required()));
-#else
-        return unsupported_option();
-#endif
     case SRTO_ROBOTWEAX_PEERAUTH_TRUSTED:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     {
         const auto keys = socket.native_options.peer_authentication_trusted();
         if (*value_size < static_cast<int>(keys.size()))
@@ -822,69 +809,40 @@ int get_socket_option(
         *value_size = static_cast<int>(keys.size());
         return 0;
     }
-#else
-        return unsupported_option();
-#endif
     case SRTO_ROBOTWEAX_PEERAUTH_OFFERED:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket.state == SRTS_CONNECTING && socket.listen_callback_active
             && socket.has_incoming_peer_authentication)
             return write_value(
                 value, value_size, socket.incoming_peer_authentication);
-#endif
         return unsupported_option();
     case SRTO_ROBOTWEAX_PEERAUTH_PEER:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket.has_authenticated_peer
             && (socket.state == SRTS_CONNECTED || socket.state == SRTS_BROKEN
                 || socket.state == SRTS_CLOSING))
             return write_value(value, value_size, socket.authenticated_peer);
-#endif
         return unsupported_option();
     case SRTO_ROBOTWEAX_PEERAUTH_MAX_SETUP_PER_IP:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         return write_value(
             value, value_size, options.peer_auth_max_setup_per_ip);
-#else
-        return unsupported_option();
-#endif
     case SRTO_ROBOTWEAX_PEERAUTH_STALE_MS:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         return write_value(
             value, value_size, options.peer_auth_stale_milliseconds);
-#else
-        return unsupported_option();
-#endif
     case SRTO_ROBOTWEAX_PEERAUTH_MODE:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         return write_value(value, value_size,
             static_cast<std::int32_t>(
                 socket.native_options.peer_authentication_mode()));
-#else
-        return unsupported_option();
-#endif
     case SRTO_ROBOTWEAX_PEERAUTH_OFFERED_FLAGS:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket.state == SRTS_CONNECTING && socket.listen_callback_active
             && socket.has_incoming_peer_authentication)
             return write_value(
                 value, value_size, socket.incoming_peer_authentication_flags);
-#endif
         return unsupported_option();
     case SRTO_ROBOTWEAX_PEERAUTH_COMPAT_NO_ACP1:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         return write_value(value, value_size,
             socket.native_options.peer_authentication_compat_no_acp1());
-#else
-        return unsupported_option();
-#endif
     case SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         return write_value(
             value, value_size, options.group_commit_timeout_milliseconds);
-#else
-        return unsupported_option();
-#endif
     case SRTO_ROBOTWEAX_PEERAUTH_KEY:
     case SRTO_ROBOTWEAX_PEERAUTH_SIGNER:
     case SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS:
@@ -893,35 +851,35 @@ int get_socket_option(
     case SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED:
         return unsupported_option();
     case SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         return write_value(
             value, value_size, socket.peer_auth_v2_options.suite_id);
 #else
         return unsupported_option();
 #endif
     case SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         return write_value(
             value, value_size, socket.peer_auth_v2_options.direction_mask);
 #else
         return unsupported_option();
 #endif
     case SRTO_ROBOTWEAX_PEERAUTH_V2_IPV6_PREFIX_BITS:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         return write_value(
             value, value_size, socket.peer_auth_v2_options.ipv6_prefix_bits);
 #else
         return unsupported_option();
 #endif
     case SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         return write_value(
             value, value_size, socket.peer_auth_v2_options.allow_self_key);
 #else
         return unsupported_option();
 #endif
     case SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if ((socket.state != SRTS_CONNECTED && !socket.listen_callback_active)
             || socket.peer_auth_v2_session == nullptr
             || !socket.peer_auth_v2_session->publication_gate().connected()) {
@@ -939,7 +897,7 @@ int get_socket_option(
 #endif
     }
     case SRTO_ROBOTWEAX_EXPORTER: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (*value_size < static_cast<int>(sizeof(ROBOTWEAX_SRT_EXPORTER_V1))) {
             return invalid_parameter();
         }
@@ -991,21 +949,16 @@ int get_socket_option(
 #endif
     }
     case SRTO_ROBOTWEAX_ACP1_REQUIRED:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
         return write_value(
             value, value_size, socket.native_options.experimental_acp1());
-#else
-        return unsupported_option();
-#endif
     case SRTO_ROBOTWEAX_ACP1_ACTIVE:
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
         return write_value(value, value_size,
             (socket.state == SRTS_CONNECTED && socket.runtime != nullptr
                 && !socket.runtime->terminal() && socket.crypto != nullptr
                 && socket.crypto->session_authentication() != nullptr
                 && socket.crypto->session_authentication()
                     ->acp1_controls_active())
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
                 || (socket.state == SRTS_CONNECTED
                     && socket.peer_auth_v2_session != nullptr
                     && socket.peer_auth_v2_session->publication_gate()
@@ -1014,9 +967,6 @@ int get_socket_option(
                         || !socket.peer_auth_v2_runtime->terminal()))
 #endif
         );
-#else
-        return unsupported_option();
-#endif
     case SRTO_ROBOTWEAX_SESSIONAUTH:
         return write_value(
             value, value_size, socket.native_options.session_authentication());
@@ -1038,12 +988,9 @@ int get_socket_option(
 }
 
 static int set_socket_option_value(
-    SocketRecord& socket, SRT_SOCKOPT option, const void* value, int value_size
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    ,
+    SocketRecord& socket, SRT_SOCKOPT option, const void* value, int value_size,
     std::shared_ptr<const PeerAuthenticationExternalSigner>* displaced_signer
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     ,
     std::shared_ptr<const peer_authentication_v2::PeerCredentialsV2>*
         displaced_v2_credentials
@@ -1182,7 +1129,7 @@ static int set_socket_option_value(
         if (!read_value(value, value_size, parsed) || parsed < 32) {
             return invalid_parameter();
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (socket.peer_auth_v2_options.suite_id
                 != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
             && static_cast<std::uint32_t>(parsed)
@@ -1405,7 +1352,6 @@ static int set_socket_option_value(
         options.tsbpd_mode = parsed;
         return 0;
     }
-#ifdef ENABLE_AEAD_API_PREVIEW
     case SRTO_CRYPTOMODE: {
         std::int32_t parsed = 0;
         if (!read_value(value, value_size, parsed)) {
@@ -1419,7 +1365,6 @@ static int set_socket_option_value(
             socket.native_options.maximum_payload_size());
         return 0;
     }
-#endif
     case SRTO_LATENCY:
     case SRTO_RCVLATENCY: {
         std::int32_t parsed = 0;
@@ -1840,7 +1785,7 @@ static int set_socket_option_value(
             && !(socket.group_id != SRT_INVALID_SOCK
                 && socket.native_options.experimental_acp1()))
             return invalid_parameter();
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (parsed
             && socket.peer_auth_v2_options.suite_id
                 != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF) {
@@ -1861,11 +1806,9 @@ static int set_socket_option_value(
             && (!read_boolean(value, value_size, npd_conflict) || npd_conflict))
             return invalid_parameter();
         bool parsed = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket.native_options.peer_authentication_compat_no_acp1()
             && (!read_boolean(value, value_size, parsed) || parsed))
             return invalid_parameter();
-#endif
         if (!read_boolean(value, value_size, parsed)
             || (parsed
                 && (is_experimental_congestion_controller(
@@ -1881,7 +1824,7 @@ static int set_socket_option_value(
             return invalid_parameter();
         }
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (parsed
             && socket.peer_auth_v2_options.suite_id
                 != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF) {
@@ -1917,7 +1860,7 @@ static int set_socket_option_value(
             || parsed < 0) {
             return invalid_parameter();
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (option == SRTO_KMREFRESHRATE
             && socket.peer_auth_v2_options.suite_id
                 != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
@@ -1963,10 +1906,8 @@ static int set_socket_option_value(
             || !read_boolean(value, value_size, parsed)
             || (parsed
                 && (options.rendezvous
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                     || socket.native_options.peer_authentication_required()
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
                     || socket.peer_auth_v2_options.suite_id
                         != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
 #endif
@@ -1982,10 +1923,8 @@ static int set_socket_option_value(
             || (parsed
                 && (options.rendezvous
                     || socket.native_options.experimental_acp1()
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                     || socket.native_options.peer_authentication_required()
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
                     || socket.peer_auth_v2_options.suite_id
                         != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
 #endif
@@ -2001,10 +1940,8 @@ static int set_socket_option_value(
         IpEndpoint endpoint;
         if (socket.listen_callback_active || socket.group_id != SRT_INVALID_SOCK
             || options.rendezvous || socket.native_options.experimental_acp1()
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             || socket.native_options.peer_authentication_required()
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
             || socket.peer_auth_v2_options.suite_id
                 != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
 #endif
@@ -2025,10 +1962,8 @@ static int set_socket_option_value(
         const bool group = option == SRTO_ROBOTWEAX_MCAST_GROUP;
         if (group
             && (options.npd_policy != ROBOTWEAX_SRT_EXTENSION_OFF
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                 || socket.native_options.peer_authentication_required()
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
                 || socket.peer_auth_v2_options.suite_id
                     != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
 #endif
@@ -2210,7 +2145,6 @@ static int set_socket_option_value(
     case SRTO_ROBOTWEAX_PEERAUTH_POLICY:
     case SRTO_ROBOTWEAX_PEERAUTH_KEY:
     case SRTO_ROBOTWEAX_PEERAUTH_TRUSTED: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket.state == SRTS_BROKEN || socket.state == SRTS_CLOSING
             || socket.state == SRTS_CLOSED)
             return unsupported_option();
@@ -2225,7 +2159,7 @@ static int set_socket_option_value(
             if (!read_value(value, value_size, parsed)
                 || (parsed != 0 && multicast_conflict))
                 return invalid_parameter();
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
             if (parsed != 0
                 && socket.peer_auth_v2_options.suite_id
                     != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF) {
@@ -2249,12 +2183,8 @@ static int set_socket_option_value(
         return error == Error::none       ? 0
             : error == Error::unsupported ? unsupported_option()
                                           : invalid_parameter();
-#else
-        return unsupported_option();
-#endif
     }
     case SRTO_ROBOTWEAX_PEERAUTH_SIGNER: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket.state == SRTS_BROKEN || socket.state == SRTS_CLOSING
             || socket.state == SRTS_CLOSED)
             return unsupported_option();
@@ -2280,13 +2210,9 @@ static int set_socket_option_value(
         return error == Error::none       ? 0
             : error == Error::unsupported ? unsupported_option()
                                           : invalid_parameter();
-#else
-        return unsupported_option();
-#endif
     }
     case SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS: {
-#if defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)                               \
-    && defined(ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS)
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
         if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
             return unsupported_option();
         std::int32_t parsed = 0;
@@ -2306,8 +2232,7 @@ static int set_socket_option_value(
 #endif
     }
     case SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY: {
-#if defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)                               \
-    && defined(ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS)
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
         if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
             return unsupported_option();
         if (value == nullptr && value_size != 0)
@@ -2330,7 +2255,6 @@ static int set_socket_option_value(
     case SRTO_ROBOTWEAX_PEERAUTH_PEER:
         return unsupported_option();
     case SRTO_ROBOTWEAX_PEERAUTH_MODE: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
             return unsupported_option();
         std::int32_t parsed = 0;
@@ -2343,12 +2267,8 @@ static int set_socket_option_value(
             return invalid_parameter();
         return set_native(socket.native_options,
             SocketOption::peer_authentication_mode, parsed);
-#else
-        return unsupported_option();
-#endif
     }
     case SRTO_ROBOTWEAX_PEERAUTH_COMPAT_NO_ACP1: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
             return unsupported_option();
         bool parsed = false;
@@ -2360,12 +2280,8 @@ static int set_socket_option_value(
             return invalid_parameter();
         return set_native(socket.native_options,
             SocketOption::peer_authentication_compat_no_acp1, parsed ? 1 : 0);
-#else
-        return unsupported_option();
-#endif
     }
     case SRTO_ROBOTWEAX_GROUP_COMMIT_TIMEOUT: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
             return unsupported_option();
         std::int32_t parsed = 0;
@@ -2375,12 +2291,8 @@ static int set_socket_option_value(
             return invalid_parameter();
         options.group_commit_timeout_milliseconds = parsed;
         return 0;
-#else
-        return unsupported_option();
-#endif
     }
     case SRTO_ROBOTWEAX_PEERAUTH_MAX_SETUP_PER_IP: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED) {
             return unsupported_option();
         }
@@ -2391,12 +2303,8 @@ static int set_socket_option_value(
         }
         options.peer_auth_max_setup_per_ip = parsed;
         return 0;
-#else
-        return unsupported_option();
-#endif
     }
     case SRTO_ROBOTWEAX_PEERAUTH_STALE_MS: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED) {
             return unsupported_option();
         }
@@ -2407,12 +2315,8 @@ static int set_socket_option_value(
         }
         options.peer_auth_stale_milliseconds = parsed;
         return 0;
-#else
-        return unsupported_option();
-#endif
     }
     case SRTO_ROBOTWEAX_ACP1_REQUIRED: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
         bool parsed = false;
         if (!read_boolean(value, value_size, parsed))
             return invalid_parameter();
@@ -2428,9 +2332,6 @@ static int set_socket_option_value(
             return invalid_parameter();
         return set_native(socket.native_options,
             SocketOption::experimental_acp1, parsed ? 1 : 0);
-#else
-        return unsupported_option();
-#endif
     }
     case SRTO_ROBOTWEAX_SESSIONAUTH:
     case SRTO_ENFORCEDENCRYPTION: {
@@ -2438,7 +2339,7 @@ static int set_socket_option_value(
         if (!read_boolean(value, value_size, parsed)) {
             return invalid_parameter();
         }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (option == SRTO_ROBOTWEAX_SESSIONAUTH && parsed
             && socket.peer_auth_v2_options.suite_id
                 != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF) {
@@ -2487,7 +2388,7 @@ static int set_socket_option_value(
             SocketOption::maximum_bandwidth_include_ip_udp, parsed ? 1 : 0);
     }
     case SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (socket.state == SRTS_BROKEN || socket.state == SRTS_CLOSING
             || socket.state == SRTS_CLOSED) {
             return unsupported_option();
@@ -2507,9 +2408,7 @@ static int set_socket_option_value(
                 || options.multicast_group_set || options.multicast_independent
                 || options.multicast_source_set || options.multicast_coordinated
                 || socket.native_options.session_authentication()
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
                 || socket.native_options.peer_authentication_required()
-#endif
             ) {
                 return unsupported_option();
             }
@@ -2535,7 +2434,7 @@ static int set_socket_option_value(
 #endif
     }
     case SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (socket.state == SRTS_BROKEN || socket.state == SRTS_CLOSING
             || socket.state == SRTS_CLOSED) {
             return unsupported_option();
@@ -2622,7 +2521,7 @@ static int set_socket_option_value(
 #endif
     }
     case SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         if (socket.state == SRTS_BROKEN || socket.state == SRTS_CLOSING
             || socket.state == SRTS_CLOSED) {
             return unsupported_option();
@@ -2744,7 +2643,7 @@ static int set_socket_option_value(
 #endif
     }
     case SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         std::int32_t parsed = 0;
         if (!read_value(value, value_size, parsed)
             || (parsed & ~ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX) != 0
@@ -2758,7 +2657,7 @@ static int set_socket_option_value(
 #endif
     }
     case SRTO_ROBOTWEAX_PEERAUTH_V2_IPV6_PREFIX_BITS: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         std::int32_t parsed = 0;
         if (!read_value(value, value_size, parsed)
             || parsed < static_cast<std::int32_t>(
@@ -2774,7 +2673,7 @@ static int set_socket_option_value(
 #endif
     }
     case SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY: {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
         bool parsed = false;
         if (!read_boolean(value, value_size, parsed)) {
             return invalid_parameter();
@@ -2815,28 +2714,22 @@ static int set_socket_option_value(
 int set_socket_option(SocketRecord& socket, SRT_SOCKOPT option,
     const void* value, int value_size) noexcept
 {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     // Destroy any replaced external signer strictly outside option_mutex and
     // socket.mutex so user release callbacks never run under internal locks.
     std::shared_ptr<const PeerAuthenticationExternalSigner> displaced_signer;
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     std::shared_ptr<const peer_authentication_v2::PeerCredentialsV2>
         displaced_v2_credentials;
 #endif
     {
         std::lock_guard option_lock(socket.option_mutex);
-        const int result =
-            set_socket_option_value(socket, option, value, value_size
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-                ,
-                &displaced_signer
+        const int result = set_socket_option_value(
+            socket, option, value, value_size, &displaced_signer
+#ifdef ROBOTWEAX_SRT_PQC
+            ,
+            &displaced_v2_credentials
 #endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
-                ,
-                &displaced_v2_credentials
-#endif
-            );
+        );
         if (result != 0) {
             return result;
         }
@@ -2856,7 +2749,7 @@ int set_socket_option(SocketRecord& socket, SRT_SOCKOPT option,
             runtime->apply_options(options);
         }
     }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
     if (displaced_v2_credentials != nullptr) {
         RuntimeCallbackScope callback_scope;
         displaced_v2_credentials.reset();

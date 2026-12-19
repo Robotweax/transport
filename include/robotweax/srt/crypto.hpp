@@ -50,7 +50,6 @@ inline constexpr std::uint64_t maximum_sequences_per_key =
 inline constexpr std::uint64_t maximum_gcm_failed_opens_per_key =
     std::uint64_t {1} << 24U;
 inline constexpr std::size_t maximum_exhausted_receive_key_digests = 1'024U;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 // Minimum SRTO_KMREFRESHRATE enforced on every unicast PEERAUTH socket at
 // setup (2^16 packet sequence positions).
 inline constexpr std::uint32_t minimum_peer_auth_key_refresh_rate =
@@ -68,7 +67,6 @@ inline constexpr std::uint64_t maximum_group_bound_pre_ack_positions =
 // invoking AES-KW). Keeps worst-case AES-ECB calls <= 48 * 2^24 per direction.
 inline constexpr std::uint64_t maximum_peer_auth_kek_wraps_per_direction =
     std::uint64_t {1} << 24U;
-#endif
 inline constexpr std::uint32_t default_key_preannouncement = 4'096;
 inline constexpr std::uint16_t key_material_request_subtype = 3;
 inline constexpr std::uint16_t key_material_response_subtype = 4;
@@ -390,14 +388,12 @@ struct CryptoConfiguration {
     // Use the handshake key for both directions, as the reference
     // implementation does, instead of announcing a separate transmit key.
     bool shared_handshake_key = false;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     // Enables AES-GCM refresh/preannouncement validation with an empty
     // passphrase for explicit PASSWORDLESS peer authentication.
     bool peer_authentication_passwordless = false;
     // Enforces M2 GROUP_BOUND (0x04) refresh bounds [2^20, 2^24] and
     // pre-ACK single-key sequence ceiling (<= 2^25).
     bool peer_authentication_group_bound = false;
-#endif
 };
 
 struct KeyMaterialBuffer {
@@ -527,11 +523,9 @@ private:
     SequenceNumber frontier_sequence_ {};
 };
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 namespace peer_authentication {
 class Exchange;
 }
-#endif
 class CryptoSession {
 public:
     explicit CryptoSession(
@@ -544,7 +538,6 @@ public:
     CryptoSession(CryptoSession&&) = delete;
     CryptoSession& operator=(CryptoSession&&) = delete;
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     // Import only a completed private exchange into a fresh session. Generates
     // independent runtime transmit material; authenticated KM confirmation is
     // still required before the socket owner may publish the connection.
@@ -580,7 +573,6 @@ public:
     {
         return rx_kek_unwraps_;
     }
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     // One traffic key for the life of the session. No successor key is
     // prepared, and sending stops after `positions` consumed sequence
@@ -860,9 +852,7 @@ public:
     [[nodiscard]] bool enabled() const noexcept
     {
         return passphrase_size_ != 0U || erased_while_enabled_
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
             || peer_authentication_ || peer_authentication_passwordless_
-#endif
             ;
     }
     [[nodiscard]] bool directional_key_pending() const noexcept
@@ -1070,7 +1060,6 @@ private:
     [[nodiscard]] bool record_exhausted_receive_key(
         const KeySlot& slot) noexcept;
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
     // Defined only by tests; the library ships no definition.
     friend struct CryptoSessionTestAccess;
     bool peer_authentication_ = false;
@@ -1079,7 +1068,6 @@ private:
     bool pre_ack_deferral_active_ = false;
     std::uint64_t tx_kek_wraps_ = 0;
     std::uint64_t rx_kek_unwraps_ = 0;
-#endif
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
     std::uint64_t single_key_limit_ = 0;
 #endif

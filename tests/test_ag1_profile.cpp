@@ -31,7 +31,6 @@ ListenerProfile listener()
     p.pins[1][0] = std::byte {4};
     return p;
 }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 void refused(const CallerProfile& c, const ListenerProfile& l)
 {
     auto a = validate(c);
@@ -41,9 +40,7 @@ void refused(const CallerProfile& c, const ListenerProfile& l)
     REQUIRE_EQ(b.status, Status::invalid_shape);
     REQUIRE(!b.owned);
 }
-#endif
 }
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 TEST(g1_T01a_wrong_version_refuses_both_shapes)
 {
     auto c = caller();
@@ -196,66 +193,4 @@ TEST(g1_profile_observer_refusal_never_enables_group)
     REQUIRE(!may_start_authenticated_group(false));
     REQUIRE(!may_start_authenticated_group(true));
 }
-#else
-TEST(g1_disabled_private_profile_requests_are_unsupported)
-{
-    REQUIRE_EQ(validate(caller()).status, Status::unsupported);
-    REQUIRE_EQ(validate(listener(), owner()).status, Status::unsupported);
-    REQUIRE(!may_start_authenticated_group(false));
-    REQUIRE(!may_start_authenticated_group(true));
-}
-#endif
 
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-TEST(g1_T11a_disabled_public_auth_configuration_refuses_without_mutation)
-{
-    REQUIRE_EQ(srt_startup(), 0);
-    struct Cleanup {
-        ~Cleanup()
-        {
-            (void)srt_cleanup();
-        }
-    } cleanup;
-    const auto socket = srt_create_socket();
-    REQUIRE(socket != SRT_INVALID_SOCK);
-    struct Close {
-        SRTSOCKET s;
-        ~Close()
-        {
-            (void)srt_close(s);
-        }
-    } close {socket};
-    const auto initial = srt_getsockstate(socket);
-    std::array<std::byte, 64> bytes {};
-    bytes[31] = std::byte {2};
-    const int enabled = 1;
-    REQUIRE_EQ(srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_POLICY, &enabled,
-                   sizeof(enabled)),
-        SRT_ERROR);
-    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-    REQUIRE_EQ(
-        srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_KEY, bytes.data(), 32),
-        SRT_ERROR);
-    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-    REQUIRE_EQ(srt_setsockflag(
-                   socket, SRTO_ROBOTWEAX_PEERAUTH_TRUSTED, bytes.data(), 64),
-        SRT_ERROR);
-    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-    int policy = 91, size = sizeof(policy);
-    REQUIRE_EQ(
-        srt_getsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_POLICY, &policy, &size),
-        SRT_ERROR);
-    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-    REQUIRE_EQ(policy, 91);
-    REQUIRE_EQ(srt_getsockstate(socket), initial);
-    auto c = caller();
-    auto l = listener();
-    auto rc = validate(c);
-    auto rl = validate(l, owner());
-    REQUIRE_EQ(rc.status, Status::unsupported);
-    REQUIRE(!rc.owned);
-    REQUIRE_EQ(rl.status, Status::unsupported);
-    REQUIRE(!rl.owned);
-    REQUIRE(!may_start_authenticated_group(true));
-}
-#endif

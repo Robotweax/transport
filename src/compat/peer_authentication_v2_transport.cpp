@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 
 #include "compat/peer_authentication_v2_transport.hpp"
 
@@ -250,9 +250,7 @@ void write_u32_be(
         || pub.multicast_independent || pub.multicast_source_set
         || pub.multicast_coordinated
         || socket.native_options.session_authentication()
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
         || socket.native_options.peer_authentication_required()
-#endif
     ) {
         return fail(SRT_EINVOP);
     }
@@ -2800,4 +2798,4 @@ int connect_peer_auth_v2_socket(std::shared_ptr<SocketRecord> socket,
 
 } // namespace robotweax::srt::compat
 
-#endif // ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#endif // ROBOTWEAX_SRT_PQC

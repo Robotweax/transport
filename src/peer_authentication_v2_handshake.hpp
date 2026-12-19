@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 
 #include "peer_authentication_v2.hpp"
 #include "robotweax/srt/crypto_provider.hpp"
@@ -922,4 +922,4 @@ private:
 
 } // namespace robotweax::srt::peer_authentication_v2
 
-#endif // ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#endif // ROBOTWEAX_SRT_PQC

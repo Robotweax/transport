@@ -77,11 +77,7 @@ void configure(SRTSOCKET socket, bool authenticated, int mode,
     REQUIRE_EQ(srt_setsockflag(socket, SRTO_PASSPHRASE, secret.data(),
                    static_cast<int>(secret.size())),
         0);
-#ifdef ENABLE_AEAD_API_PREVIEW
     REQUIRE_EQ(set(socket, SRTO_CRYPTOMODE, std::int32_t {mode}), 0);
-#else
-    REQUIRE_EQ(mode, 1);
-#endif
 }
 struct Admission {
     // Rejection, closure and a final missing-secret configuration must not leak
@@ -211,10 +207,6 @@ TEST(srt_compat_session_auth_admission_mixes_profiles_and_rotates_on_one_port)
 {
     Runtime runtime;
     for (int mode : {1, 2}) {
-#ifndef ENABLE_AEAD_API_PREVIEW
-        if (mode == 2)
-            continue;
-#endif
         for (bool inherited : {false, true}) {
             Admission admission;
             Listener listener(admission, inherited, mode);

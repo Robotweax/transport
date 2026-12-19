@@ -66,32 +66,69 @@ option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_UDP_SEGMENTATION
     "Linux only: send equal-length DATA runs with UDP_SEGMENT (experimental)" OFF)
 set(ROBOTWEAX_SRT_CRYPTO_BACKEND "openssl" CACHE STRING "Crypto backend: openssl or bcrypt (Windows, supported opt-in on x64)")
 set_property(CACHE ROBOTWEAX_SRT_CRYPTO_BACKEND PROPERTY STRINGS openssl bcrypt)
-option(ENABLE_AEAD_API_PREVIEW
-    "Enable the version-pinned AES-GCM extension API (runtime opt-in via SRTO_CRYPTOMODE)" ON)
-set(ROBOTWEAX_SRT_ACP1_DEFAULT ${ENABLE_AEAD_API_PREVIEW})
-option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1
-    "Build authenticated runtime controls (ACP1; runtime opt-in, default OFF)"
-    ${ROBOTWEAX_SRT_ACP1_DEFAULT})
-set(ROBOTWEAX_SRT_PEERAUTH_DEFAULT OFF)
-if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1
-        AND (ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl"
-            OR ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "bcrypt"))
-    set(ROBOTWEAX_SRT_PEERAUTH_DEFAULT ON)
+if(DEFINED ENABLE_AEAD_API_PREVIEW AND NOT ENABLE_AEAD_API_PREVIEW)
+    message(FATAL_ERROR
+        "ENABLE_AEAD_API_PREVIEW=OFF is no longer supported: AES-GCM "
+        "(SRTO_CRYPTOMODE / SRT_REJ_CRYPTO) is unconditionally compiled in "
+        "(still runtime opt-in on sockets). Omit ENABLE_AEAD_API_PREVIEW or "
+        "pass ON.")
 endif()
-option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH
-    "Build pinned-key caller/listener peer authentication (PEERAUTH; runtime opt-in, default OFF)"
-    ${ROBOTWEAX_SRT_PEERAUTH_DEFAULT})
-option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2
-    "Enable experimental PEERAUTH v2-KEM, ACP1 v2, and session key exporter (requires OpenSSL >= 3.5)"
-    OFF)
+if(DEFINED ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1)
+    if(NOT ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1)
+        message(FATAL_ERROR
+            "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=OFF is no longer "
+            "supported: ACP1 is unconditionally compiled in (still runtime "
+            "opt-in and off by default on sockets). Remove the flag.")
+    endif()
+    message(DEPRECATION
+        "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1 is no longer needed; ACP1 "
+        "is unconditionally compiled in.")
+endif()
+if(DEFINED ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
+    if(NOT ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
+        message(FATAL_ERROR
+            "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=OFF is no longer "
+            "supported: peer authentication is unconditionally compiled in "
+            "(still runtime opt-in and off by default on sockets). Remove "
+            "the flag.")
+    endif()
+    message(DEPRECATION
+        "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH is no longer needed; "
+        "peer authentication is unconditionally compiled in.")
+endif()
+set(ROBOTWEAX_SRT_ENABLE_PQC "AUTO" CACHE STRING
+    "Post-quantum PEERAUTH v2-KEM, ACP1 v2, and session key exporter: AUTO (enable when OpenSSL >= 3.5 with ML-KEM/ML-DSA is available), ON, or OFF")
+set_property(CACHE ROBOTWEAX_SRT_ENABLE_PQC PROPERTY STRINGS AUTO ON OFF)
+string(TOUPPER "${ROBOTWEAX_SRT_ENABLE_PQC}" _robotweax_srt_pqc_mode)
+if(NOT _robotweax_srt_pqc_mode MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR
+        "ROBOTWEAX_SRT_ENABLE_PQC must be AUTO, ON, or OFF (got '${ROBOTWEAX_SRT_ENABLE_PQC}')")
+endif()
+if(DEFINED ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+    message(DEPRECATION
+        "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2 is deprecated; "
+        "use ROBOTWEAX_SRT_ENABLE_PQC=ON|OFF|AUTO instead.")
+    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+        set(_robotweax_srt_legacy_pqc_mode "ON")
+    else()
+        set(_robotweax_srt_legacy_pqc_mode "OFF")
+    endif()
+    if(_robotweax_srt_pqc_mode STREQUAL "AUTO")
+        set(_robotweax_srt_pqc_mode "${_robotweax_srt_legacy_pqc_mode}")
+    elseif(NOT _robotweax_srt_pqc_mode STREQUAL _robotweax_srt_legacy_pqc_mode)
+        message(FATAL_ERROR
+            "Conflicting ROBOTWEAX_SRT_ENABLE_PQC=${_robotweax_srt_pqc_mode} and "
+            "deprecated ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=${ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2}")
+    endif()
+endif()
 option(ROBOTWEAX_SRT_ENABLE_TEST_HOOKS
     "Compile test-only public API fault-injection hooks into librobotweax-srt (MUST remain OFF in release builds)"
     OFF)
 option(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1
     "Build the private AG1 proof profile for synthetic verification" OFF)
 if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1 AND
-    (NOT ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH OR NOT (ROBOTWEAX_SRT_BUILD_TESTS OR ROBOTWEAX_SRT_BUILD_FUZZERS)))
-    message(FATAL_ERROR "Private AG1-P1 requires peer authentication and tests or fuzzers")
+    NOT (ROBOTWEAX_SRT_BUILD_TESTS OR ROBOTWEAX_SRT_BUILD_FUZZERS))
+    message(FATAL_ERROR "Private AG1-P1 requires tests or fuzzers")
 endif()
 option(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE
     "Build the private live AG1 member work (synthetic verification)" OFF)
@@ -112,14 +149,8 @@ option(ROBOTWEAX_SRT_WINDOWS_TIMER_PERIOD
     "On Windows, hold a one millisecond timer period while the runtime scheduler exists" ON)
 option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL
     "Build staged hybrid control authentication components (no socket activation)" OFF)
-if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL AND NOT ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1)
-    message(FATAL_ERROR "Experimental hybrid control requires experimental ACP1 explicitly enabled")
-endif()
 option(ROBOTWEAX_SRT_ENABLE_AG1_LOCK_DIAGNOSTICS
     "Enable test-only AG1 lock-depth assertions (not performance qualification)" OFF)
-if(ROBOTWEAX_SRT_ENABLE_AG1_LOCK_DIAGNOSTICS AND NOT ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
-    message(FATAL_ERROR "AG1 lock diagnostics require experimental PEERAUTH")
-endif()
 option(ROBOTWEAX_SRT_BUILD_EXTENSION_PROTOTYPES
     "Build private controller components and contract tests (no socket integration)" OFF)
 option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_CONTROLLERS
@@ -138,31 +169,10 @@ option(ENABLE_MAXREXMITBW "Enable optional retransmission bandwidth limit" OFF)
 option(ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
     "Include the optional sender-side MPEG-TS Service Filter" ON)
 
-if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1 AND NOT ENABLE_AEAD_API_PREVIEW)
-    message(FATAL_ERROR "Experimental ACP1 requires ENABLE_AEAD_API_PREVIEW=ON")
-endif()
-
-if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH AND NOT ENABLE_AEAD_API_PREVIEW)
-    message(FATAL_ERROR "Experimental peer authentication requires ENABLE_AEAD_API_PREVIEW=ON")
-endif()
-
-if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH AND NOT ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1)
-    message(FATAL_ERROR "Experimental peer authentication requires ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON")
-endif()
-
-if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
-    if(NOT ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
-        message(FATAL_ERROR
-            "Experimental PEERAUTH v2-KEM requires ROBOTWEAX_SRT_CRYPTO_BACKEND=openssl (OpenSSL >= 3.5)")
-    endif()
-    if(NOT ENABLE_AEAD_API_PREVIEW)
-        message(FATAL_ERROR
-            "Experimental PEERAUTH v2-KEM requires ENABLE_AEAD_API_PREVIEW=ON")
-    endif()
-    if(NOT ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1)
-        message(FATAL_ERROR
-            "Experimental PEERAUTH v2-KEM requires ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON")
-    endif()
+if(_robotweax_srt_pqc_mode STREQUAL "ON"
+        AND NOT ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
+    message(FATAL_ERROR
+        "ROBOTWEAX_SRT_ENABLE_PQC=ON requires ROBOTWEAX_SRT_CRYPTO_BACKEND=openssl (OpenSSL >= 3.5)")
 endif()
 
 if(ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT AND NOT BUILD_SHARED_LIBS)
@@ -181,9 +191,10 @@ if(BUILD_SHARED_LIBS AND
         "shared artifact deliberately exports only the public C ABI.")
 endif()
 
+set(ROBOTWEAX_SRT_PQC_ENABLED OFF)
 if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
     set(ROBOTWEAX_SRT_CRYPTO_BACKEND_ID 1)
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+    if(_robotweax_srt_pqc_mode STREQUAL "ON")
         set(ROBOTWEAX_SRT_OPENSSL_MIN_VERSION "3.5")
     else()
         set(ROBOTWEAX_SRT_OPENSSL_MIN_VERSION "3.0")
@@ -191,36 +202,33 @@ if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
     find_package(OpenSSL ${ROBOTWEAX_SRT_OPENSSL_MIN_VERSION} REQUIRED COMPONENTS Crypto)
     set(ROBOTWEAX_SRT_CRYPTO_SOURCE src/crypto_openssl.cpp)
     set(ROBOTWEAX_SRT_CRYPTO_LIBRARY OpenSSL::Crypto)
-    set(ROBOTWEAX_SRT_PC_CRYPTO_REQUIRES "libcrypto >= ${ROBOTWEAX_SRT_OPENSSL_MIN_VERSION}")
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
-        include(CheckCXXSourceCompiles)
-        include(CMakePushCheckState)
-        cmake_push_check_state(RESET)
-        set(CMAKE_REQUIRED_LIBRARIES OpenSSL::Crypto)
-        check_cxx_source_compiles("#include <openssl/ec.h>
-            #include <openssl/evp.h>
-            #ifdef OPENSSL_NO_EC
-            #error OpenSSL elliptic curve support is required
-            #endif
-            int main() {
-                auto* group = EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1);
-                EC_GROUP_free(group);
-                auto* ctx = EVP_PKEY_CTX_new_from_name(nullptr, \"EC\", nullptr);
-                EVP_PKEY_CTX_free(ctx);
-                return 0;
-            }" ROBOTWEAX_SRT_OPENSSL_PEERAUTH_SUPPORTED)
-        cmake_pop_check_state()
-        if(NOT ROBOTWEAX_SRT_OPENSSL_PEERAUTH_SUPPORTED)
-            message(FATAL_ERROR "Experimental peer authentication requires OpenSSL P-256 support")
-        endif()
+    include(CheckCXXSourceCompiles)
+    include(CMakePushCheckState)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_LIBRARIES OpenSSL::Crypto)
+    check_cxx_source_compiles("#include <openssl/ec.h>
+        #include <openssl/evp.h>
+        #ifdef OPENSSL_NO_EC
+        #error OpenSSL elliptic curve support is required
+        #endif
+        int main() {
+            auto* group = EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1);
+            EC_GROUP_free(group);
+            auto* ctx = EVP_PKEY_CTX_new_from_name(nullptr, \"EC\", nullptr);
+            EVP_PKEY_CTX_free(ctx);
+            return 0;
+        }" ROBOTWEAX_SRT_OPENSSL_PEERAUTH_SUPPORTED)
+    cmake_pop_check_state()
+    if(NOT ROBOTWEAX_SRT_OPENSSL_PEERAUTH_SUPPORTED)
+        message(FATAL_ERROR "Peer authentication requires OpenSSL P-256 support")
     endif()
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
-        include(CheckCXXSourceCompiles)
+    if(_robotweax_srt_pqc_mode STREQUAL "ON"
+            OR (_robotweax_srt_pqc_mode STREQUAL "AUTO"
+                AND OPENSSL_VERSION VERSION_GREATER_EQUAL "3.5"))
         include(CheckCXXSourceRuns)
-        include(CMakePushCheckState)
         cmake_push_check_state(RESET)
         set(CMAKE_REQUIRED_LIBRARIES OpenSSL::Crypto)
-        set(_robotweax_srt_peerauth_v2_probe "
+        set(_robotweax_srt_pqc_probe "
             #include <openssl/core_names.h>
             #include <openssl/ec.h>
             #include <openssl/evp.h>
@@ -263,18 +271,28 @@ if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
             }")
         if(CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
             # Without an emulator we can only check the target headers and linkage.
-            check_cxx_source_compiles("${_robotweax_srt_peerauth_v2_probe}"
-                ROBOTWEAX_SRT_OPENSSL_PEERAUTH_V2_HKDF_SHA384_SUPPORTED)
+            check_cxx_source_compiles("${_robotweax_srt_pqc_probe}"
+                ROBOTWEAX_SRT_OPENSSL_PQC_SUPPORTED)
         else()
-            check_cxx_source_runs("${_robotweax_srt_peerauth_v2_probe}"
-                ROBOTWEAX_SRT_OPENSSL_PEERAUTH_V2_HKDF_SHA384_SUPPORTED)
+            check_cxx_source_runs("${_robotweax_srt_pqc_probe}"
+                ROBOTWEAX_SRT_OPENSSL_PQC_SUPPORTED)
         endif()
         cmake_pop_check_state()
-        if(NOT ROBOTWEAX_SRT_OPENSSL_PEERAUTH_V2_HKDF_SHA384_SUPPORTED)
+        if(ROBOTWEAX_SRT_OPENSSL_PQC_SUPPORTED)
+            set(ROBOTWEAX_SRT_PQC_ENABLED ON)
+            set(ROBOTWEAX_SRT_OPENSSL_MIN_VERSION "3.5")
+        elseif(_robotweax_srt_pqc_mode STREQUAL "ON")
             message(FATAL_ERROR
-                "Experimental PEERAUTH v2-KEM requires OpenSSL >= 3.5 with ML-KEM-768, ML-KEM-1024, X25519, P-384, and HKDF-SHA384 support")
+                "ROBOTWEAX_SRT_ENABLE_PQC=ON requires OpenSSL >= 3.5 with ML-KEM-768, ML-KEM-1024, X25519, P-384, and HKDF-SHA384 support")
+        else()
+            message(STATUS
+                "Robotweax Transport: OpenSSL ${OPENSSL_VERSION} lacks ML-KEM/HKDF-SHA384 runtime support; building without PQC (PEERAUTH v2-KEM)")
         endif()
+    elseif(_robotweax_srt_pqc_mode STREQUAL "AUTO")
+        message(STATUS
+            "Robotweax Transport: OpenSSL ${OPENSSL_VERSION} < 3.5; building without PQC (PEERAUTH v2-KEM)")
     endif()
+    set(ROBOTWEAX_SRT_PC_CRYPTO_REQUIRES "libcrypto >= ${ROBOTWEAX_SRT_OPENSSL_MIN_VERSION}")
 elseif(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
     message(FATAL_ERROR
         "ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls was removed ahead of the March 2027 "
@@ -287,30 +305,34 @@ elseif(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "bcrypt" AND WIN32)
     set(ROBOTWEAX_SRT_CRYPTO_SOURCE src/crypto_bcrypt.cpp)
     set(ROBOTWEAX_SRT_CRYPTO_LIBRARY bcrypt)
     set(ROBOTWEAX_SRT_PC_CRYPTO_REQUIRES "")
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
-        include(CheckCXXSourceCompiles)
-        include(CMakePushCheckState)
-        cmake_push_check_state(RESET)
-        set(CMAKE_REQUIRED_LIBRARIES bcrypt)
-        check_cxx_source_compiles("#include <windows.h>
-            #include <bcrypt.h>
-            int main() {
-                BCRYPT_ALG_HANDLE alg = nullptr;
-                (void)BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDH_P256_ALGORITHM, nullptr, 0);
-                (void)BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0);
-                BCRYPT_ECCKEY_BLOB blob {BCRYPT_ECDH_PRIVATE_P256_MAGIC, 32U};
-                (void)blob;
-                (void)BCRYPT_KDF_RAW_SECRET;
-                return 0;
-            }" ROBOTWEAX_SRT_BCRYPT_PEERAUTH_SUPPORTED)
-        cmake_pop_check_state()
-        if(NOT ROBOTWEAX_SRT_BCRYPT_PEERAUTH_SUPPORTED)
-            message(FATAL_ERROR "Experimental peer authentication requires Windows BCrypt P-256 support")
-        endif()
+    if(_robotweax_srt_pqc_mode STREQUAL "AUTO")
+        message(STATUS
+            "Robotweax Transport: Windows BCrypt backend does not yet support PQC (PEERAUTH v2-KEM); building without PQC")
+    endif()
+    include(CheckCXXSourceCompiles)
+    include(CMakePushCheckState)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_LIBRARIES bcrypt)
+    check_cxx_source_compiles("#include <windows.h>
+        #include <bcrypt.h>
+        int main() {
+            BCRYPT_ALG_HANDLE alg = nullptr;
+            (void)BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDH_P256_ALGORITHM, nullptr, 0);
+            (void)BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0);
+            BCRYPT_ECCKEY_BLOB blob {BCRYPT_ECDH_PRIVATE_P256_MAGIC, 32U};
+            (void)blob;
+            (void)BCRYPT_KDF_RAW_SECRET;
+            return 0;
+        }" ROBOTWEAX_SRT_BCRYPT_PEERAUTH_SUPPORTED)
+    cmake_pop_check_state()
+    if(NOT ROBOTWEAX_SRT_BCRYPT_PEERAUTH_SUPPORTED)
+        message(FATAL_ERROR "Peer authentication requires Windows BCrypt P-256 support")
     endif()
 else()
     message(FATAL_ERROR "Unsupported crypto backend/platform: ${ROBOTWEAX_SRT_CRYPTO_BACKEND}; bcrypt requires Windows")
 endif()
+set(ROBOTWEAX_SRT_PQC_RESOLVED "${ROBOTWEAX_SRT_PQC_ENABLED}" CACHE INTERNAL
+    "Effective PQC (PEERAUTH v2-KEM) build state")
 find_package(Threads REQUIRED)
 
 get_property(ROBOTWEAX_SRT_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
@@ -450,18 +472,16 @@ if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_FILTERS)
         PRIVATE ROBOTWEAX_SRT_EXPERIMENTAL_FILTERS
         INTERFACE $<BUILD_INTERFACE:ROBOTWEAX_SRT_EXPERIMENTAL_FILTERS>)
 endif()
-if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
-    target_sources(robotweax_srt PRIVATE src/peer_authentication.cpp
-        src/peer_authentication_object_id.cpp
-        src/peer_authentication_admission.cpp
-        src/compat/peer_authentication_handshake.cpp
-        src/compat/peer_authentication_signer.cpp
-        src/compat/ag1_channel_lease.cpp
-        src/compat/ag1_observer.cpp
-        src/compat/ag1_configuration.cpp)
-    target_compile_definitions(robotweax_srt PUBLIC ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH)
-endif()
-if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+target_sources(robotweax_srt PRIVATE
+    src/peer_authentication.cpp
+    src/peer_authentication_object_id.cpp
+    src/peer_authentication_admission.cpp
+    src/compat/peer_authentication_handshake.cpp
+    src/compat/peer_authentication_signer.cpp
+    src/compat/ag1_channel_lease.cpp
+    src/compat/ag1_observer.cpp
+    src/compat/ag1_configuration.cpp)
+if(ROBOTWEAX_SRT_PQC_ENABLED)
     target_sources(robotweax_srt PRIVATE
         src/peer_authentication_v2.cpp
         src/peer_authentication_v2_codec.cpp
@@ -469,7 +489,9 @@ if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
         src/peer_authentication_v2_handshake.cpp
         src/peer_authentication_v2_runtime.cpp
         src/compat/peer_authentication_v2_transport.cpp)
-    target_compile_definitions(robotweax_srt PUBLIC ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
+    target_compile_definitions(robotweax_srt PUBLIC
+        ROBOTWEAX_SRT_PQC
+        ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
 endif()
 if(ROBOTWEAX_SRT_ENABLE_AG1_LOCK_DIAGNOSTICS)
     target_compile_definitions(robotweax_srt
@@ -587,9 +609,6 @@ if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_UDP_SEGMENTATION)
         PRIVATE ROBOTWEAX_SRT_EXPERIMENTAL_UDP_SEGMENTATION
         INTERFACE $<BUILD_INTERFACE:ROBOTWEAX_SRT_EXPERIMENTAL_UDP_SEGMENTATION>)
 endif()
-if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1)
-    target_compile_definitions(robotweax_srt PUBLIC ROBOTWEAX_SRT_EXPERIMENTAL_ACP1)
-endif()
 if(ROBOTWEAX_SRT_ENABLE_TEST_HOOKS)
     message(WARNING
         "ROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON: test-only fault-injection hooks "
@@ -601,10 +620,10 @@ endif()
 if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL)
     target_compile_definitions(robotweax_srt PUBLIC ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL)
 endif()
-if(ENABLE_AEAD_API_PREVIEW)
-    target_compile_definitions(robotweax_srt
-        PUBLIC ENABLE_AEAD_API_PREVIEW)
-endif()
+# Keep ENABLE_AEAD_API_PREVIEW unconditionally exported for Haivision SRT and
+# downstream consumer source compatibility.
+target_compile_definitions(robotweax_srt
+    PUBLIC ENABLE_AEAD_API_PREVIEW)
 if(BUILD_SHARED_LIBS)
     target_compile_definitions(robotweax_srt
         PUBLIC ROBOTWEAX_SRT_SHARED SRT_DYNAMIC
@@ -995,85 +1014,83 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
     target_compile_definitions(robotweax_srt_tests PRIVATE
         ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
         ROBOTWEAX_SRT_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
-        # Allocation interposition is confined to the privacy fixture; ordinary
-        # ownership tests retain the native allocator/sanitizer interception.
-        add_executable(robotweax_srt_ag1_privacy_tests
-            tests/test_main.cpp tests/test_ag1_privacy.cpp tests/ag1_allocation_probe.cpp)
-        target_compile_features(robotweax_srt_ag1_privacy_tests PRIVATE cxx_std_20)
-        target_include_directories(robotweax_srt_ag1_privacy_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-        target_link_libraries(robotweax_srt_ag1_privacy_tests PRIVATE RobotweaxSRT::srt Threads::Threads)
-        add_test(NAME robotweax_srt_ag1_privacy_tests COMMAND robotweax_srt_ag1_privacy_tests)
-        set_tests_properties(robotweax_srt_ag1_privacy_tests PROPERTIES TIMEOUT 15 LABELS "ag1;privacy")
-        # Missing private object-label allocation: fixture-only static-link override.
-        if(NOT BUILD_SHARED_LIBS)
-            add_executable(robotweax_srt_ag1_missing_id_tests tests/test_main.cpp tests/test_ag1_missing_id.cpp)
-            target_compile_features(robotweax_srt_ag1_missing_id_tests PRIVATE cxx_std_20)
-            target_include_directories(robotweax_srt_ag1_missing_id_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-            target_link_libraries(robotweax_srt_ag1_missing_id_tests PRIVATE RobotweaxSRT::srt Threads::Threads)
-            add_test(NAME robotweax_srt_ag1_missing_id_tests COMMAND robotweax_srt_ag1_missing_id_tests)
-            set_tests_properties(robotweax_srt_ag1_missing_id_tests PROPERTIES TIMEOUT 15 LABELS "ag1;observer")
-        endif()
-        add_executable(robotweax_srt_ag1_observer_tests tests/test_main.cpp tests/test_ag1_observer.cpp)
-        target_compile_features(robotweax_srt_ag1_observer_tests PRIVATE cxx_std_20)
-        target_include_directories(robotweax_srt_ag1_observer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-        target_link_libraries(robotweax_srt_ag1_observer_tests PRIVATE RobotweaxSRT::srt Threads::Threads)
-        add_test(NAME robotweax_srt_ag1_observer_tests COMMAND robotweax_srt_ag1_observer_tests)
-        set_tests_properties(robotweax_srt_ag1_observer_tests PROPERTIES TIMEOUT 15 LABELS "ag1;observer")
-        add_executable(robotweax_srt_ag1_seam_tests
-            tests/test_main.cpp tests/test_ag1_submission_gate.cpp
-            tests/test_ag1_channel_lease.cpp tests/test_ag1_lock_diagnostics.cpp)
-        target_compile_features(robotweax_srt_ag1_seam_tests PRIVATE cxx_std_20)
-        target_include_directories(robotweax_srt_ag1_seam_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-        target_link_libraries(robotweax_srt_ag1_seam_tests PRIVATE RobotweaxSRT::srt Threads::Threads)
-        add_test(NAME robotweax_srt_ag1_seam_tests COMMAND robotweax_srt_ag1_seam_tests)
-        set_tests_properties(robotweax_srt_ag1_seam_tests PROPERTIES TIMEOUT 15 LABELS "ag1;seam")
-        if(UNIX)
-            # A separately compiled UDP object redirects only this fixture's
-            # sendto boundary. Production library objects and hooks are unchanged.
-            add_library(robotweax_srt_ag1_udp_fixture OBJECT src/udp.cpp)
-            target_link_libraries(robotweax_srt_ag1_udp_fixture PRIVATE RobotweaxSRT::srt)
-            target_compile_definitions(robotweax_srt_ag1_udp_fixture PRIVATE sendto=ag1_test_sendto)
-            add_executable(robotweax_srt_ag1_would_block_tests
-                tests/test_main.cpp tests/test_ag1_would_block.cpp
-                $<TARGET_OBJECTS:robotweax_srt_ag1_udp_fixture>)
-            target_compile_features(robotweax_srt_ag1_would_block_tests PRIVATE cxx_std_20)
-            target_include_directories(robotweax_srt_ag1_would_block_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-            target_link_libraries(robotweax_srt_ag1_would_block_tests PRIVATE RobotweaxSRT::srt Threads::Threads)
-            add_test(NAME robotweax_srt_ag1_would_block_tests COMMAND robotweax_srt_ag1_would_block_tests)
-            set_tests_properties(robotweax_srt_ag1_would_block_tests PROPERTIES TIMEOUT 15 LABELS "ag1;seam;injected")
-        endif()
-        target_sources(robotweax_srt_tests PRIVATE tests/test_peer_authentication.cpp
-            tests/test_peer_authentication_p256.cpp
-            tests/test_peer_authentication_exchange.cpp
-            tests/test_m2_gate1_crypto_replay.cpp
-            tests/test_m2_group_bound_handshake.cpp
-            tests/test_m4_peerauth_flood_hardening.cpp
-            tests/test_peerauth_flood_backlog_rejects.cpp
-            tests/test_peerauth_external_signer_reporting.cpp
-            tests/test_peerauth_order_free_and_test_hooks.cpp)
-        if(CMAKE_DL_LIBS)
-            target_link_libraries(robotweax_srt_tests PRIVATE ${CMAKE_DL_LIBS})
-        endif()
-        # These objects satisfy the test executable's references before the
-        # linker looks in the static library. The installed archive always
-        # uses the fixed refresh floor and excludes test-only hooks, even when
-        # built alongside the tests.
-        target_sources(robotweax_srt_tests PRIVATE
-            src/crypto.cpp src/peer_authentication.cpp src/compat/connection.cpp)
-        if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE)
-            target_sources(robotweax_srt_tests PRIVATE
-                tests/test_ag1_live_prepared.cpp tests/test_ag1_live_member_api.cpp)
-            target_compile_definitions(robotweax_srt_tests PRIVATE ROBOTWEAX_SRT_PRIVATE_AG1_LIVE)
-        endif()
-        if(ROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES)
-            target_compile_definitions(robotweax_srt_tests PRIVATE ROBOTWEAX_SRT_AG1_R6_FIXTURES)
-        endif()
-        if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1)
-            target_compile_definitions(robotweax_srt_tests PRIVATE ROBOTWEAX_SRT_PRIVATE_AG1_P1)
-        endif()
+    # Allocation interposition is confined to the privacy fixture; ordinary
+    # ownership tests retain the native allocator/sanitizer interception.
+    add_executable(robotweax_srt_ag1_privacy_tests
+        tests/test_main.cpp tests/test_ag1_privacy.cpp tests/ag1_allocation_probe.cpp)
+    target_compile_features(robotweax_srt_ag1_privacy_tests PRIVATE cxx_std_20)
+    target_include_directories(robotweax_srt_ag1_privacy_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(robotweax_srt_ag1_privacy_tests PRIVATE RobotweaxSRT::srt Threads::Threads)
+    add_test(NAME robotweax_srt_ag1_privacy_tests COMMAND robotweax_srt_ag1_privacy_tests)
+    set_tests_properties(robotweax_srt_ag1_privacy_tests PROPERTIES TIMEOUT 15 LABELS "ag1;privacy")
+    # Missing private object-label allocation: fixture-only static-link override.
+    if(NOT BUILD_SHARED_LIBS)
+        add_executable(robotweax_srt_ag1_missing_id_tests tests/test_main.cpp tests/test_ag1_missing_id.cpp)
+        target_compile_features(robotweax_srt_ag1_missing_id_tests PRIVATE cxx_std_20)
+        target_include_directories(robotweax_srt_ag1_missing_id_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(robotweax_srt_ag1_missing_id_tests PRIVATE RobotweaxSRT::srt Threads::Threads)
+        add_test(NAME robotweax_srt_ag1_missing_id_tests COMMAND robotweax_srt_ag1_missing_id_tests)
+        set_tests_properties(robotweax_srt_ag1_missing_id_tests PROPERTIES TIMEOUT 15 LABELS "ag1;observer")
     endif()
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+    add_executable(robotweax_srt_ag1_observer_tests tests/test_main.cpp tests/test_ag1_observer.cpp)
+    target_compile_features(robotweax_srt_ag1_observer_tests PRIVATE cxx_std_20)
+    target_include_directories(robotweax_srt_ag1_observer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(robotweax_srt_ag1_observer_tests PRIVATE RobotweaxSRT::srt Threads::Threads)
+    add_test(NAME robotweax_srt_ag1_observer_tests COMMAND robotweax_srt_ag1_observer_tests)
+    set_tests_properties(robotweax_srt_ag1_observer_tests PROPERTIES TIMEOUT 15 LABELS "ag1;observer")
+    add_executable(robotweax_srt_ag1_seam_tests
+        tests/test_main.cpp tests/test_ag1_submission_gate.cpp
+        tests/test_ag1_channel_lease.cpp tests/test_ag1_lock_diagnostics.cpp)
+    target_compile_features(robotweax_srt_ag1_seam_tests PRIVATE cxx_std_20)
+    target_include_directories(robotweax_srt_ag1_seam_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(robotweax_srt_ag1_seam_tests PRIVATE RobotweaxSRT::srt Threads::Threads)
+    add_test(NAME robotweax_srt_ag1_seam_tests COMMAND robotweax_srt_ag1_seam_tests)
+    set_tests_properties(robotweax_srt_ag1_seam_tests PROPERTIES TIMEOUT 15 LABELS "ag1;seam")
+    if(UNIX)
+        # A separately compiled UDP object redirects only this fixture's
+        # sendto boundary. Production library objects and hooks are unchanged.
+        add_library(robotweax_srt_ag1_udp_fixture OBJECT src/udp.cpp)
+        target_link_libraries(robotweax_srt_ag1_udp_fixture PRIVATE RobotweaxSRT::srt)
+        target_compile_definitions(robotweax_srt_ag1_udp_fixture PRIVATE sendto=ag1_test_sendto)
+        add_executable(robotweax_srt_ag1_would_block_tests
+            tests/test_main.cpp tests/test_ag1_would_block.cpp
+            $<TARGET_OBJECTS:robotweax_srt_ag1_udp_fixture>)
+        target_compile_features(robotweax_srt_ag1_would_block_tests PRIVATE cxx_std_20)
+        target_include_directories(robotweax_srt_ag1_would_block_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(robotweax_srt_ag1_would_block_tests PRIVATE RobotweaxSRT::srt Threads::Threads)
+        add_test(NAME robotweax_srt_ag1_would_block_tests COMMAND robotweax_srt_ag1_would_block_tests)
+        set_tests_properties(robotweax_srt_ag1_would_block_tests PROPERTIES TIMEOUT 15 LABELS "ag1;seam;injected")
+    endif()
+    target_sources(robotweax_srt_tests PRIVATE tests/test_peer_authentication.cpp
+        tests/test_peer_authentication_p256.cpp
+        tests/test_peer_authentication_exchange.cpp
+        tests/test_m2_gate1_crypto_replay.cpp
+        tests/test_m2_group_bound_handshake.cpp
+        tests/test_m4_peerauth_flood_hardening.cpp
+        tests/test_peerauth_flood_backlog_rejects.cpp
+        tests/test_peerauth_external_signer_reporting.cpp
+        tests/test_peerauth_order_free_and_test_hooks.cpp)
+    if(CMAKE_DL_LIBS)
+        target_link_libraries(robotweax_srt_tests PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    # These objects satisfy the test executable's references before the
+    # linker looks in the static library. The installed archive always
+    # uses the fixed refresh floor and excludes test-only hooks, even when
+    # built alongside the tests.
+    target_sources(robotweax_srt_tests PRIVATE
+        src/crypto.cpp src/peer_authentication.cpp src/compat/connection.cpp)
+    if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE)
+        target_sources(robotweax_srt_tests PRIVATE
+            tests/test_ag1_live_prepared.cpp tests/test_ag1_live_member_api.cpp)
+        target_compile_definitions(robotweax_srt_tests PRIVATE ROBOTWEAX_SRT_PRIVATE_AG1_LIVE)
+    endif()
+    if(ROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES)
+        target_compile_definitions(robotweax_srt_tests PRIVATE ROBOTWEAX_SRT_AG1_R6_FIXTURES)
+    endif()
+    if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1)
+        target_compile_definitions(robotweax_srt_tests PRIVATE ROBOTWEAX_SRT_PRIVATE_AG1_P1)
+    endif()
+    if(ROBOTWEAX_SRT_PQC_ENABLED)
         add_executable(robotweax_srt_peer_auth_v2_kat_tests
             tests/test_main.cpp
             tests/test_peerauth_v2_kat.cpp)
@@ -1133,6 +1150,9 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         # Isolate replacement allocation operators from the regular handshake tests.
         target_sources(robotweax_srt_peer_auth_v2_allocation_tests PRIVATE
             tests/ag1_allocation_probe.cpp)
+        if(WIN32)
+            target_link_libraries(robotweax_srt_peer_auth_v2_live_tests PRIVATE ws2_32)
+        endif()
     endif()
     target_compile_definitions(robotweax_srt_tests PRIVATE
         ROBOTWEAX_SRT_MAX_GROUP_MEMBERS=${ROBOTWEAX_SRT_MAX_GROUP_MEMBERS}
@@ -1140,10 +1160,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
     target_link_libraries(robotweax_srt_tests
         PRIVATE RobotweaxSRT::srt Threads::Threads)
     if(WIN32)
-        target_link_libraries(robotweax_srt_tests PRIVATE advapi32)
-        if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
-            target_link_libraries(robotweax_srt_tests PRIVATE psapi)
-        endif()
+        target_link_libraries(robotweax_srt_tests PRIVATE advapi32 psapi)
     endif()
     target_include_directories(robotweax_srt_tests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -1400,94 +1417,90 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         COMMAND robotweax_srt_tests --include acp1_group_rendezvous)
     set_tests_properties(robotweax_srt_acp1_group_rendezvous_tests
         PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;acp1")
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1)
-        add_test(NAME robotweax_srt_acp1_rendezvous_tests
-            COMMAND robotweax_srt_tests --include acp1_rendezvous)
-        set_tests_properties(robotweax_srt_acp1_rendezvous_tests
-            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;acp1")
-        add_test(NAME robotweax_srt_acp1_groups_tests
-            COMMAND robotweax_srt_tests --include acp1_groups)
-        set_tests_properties(robotweax_srt_acp1_groups_tests
-            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;acp1")
-        add_test(NAME robotweax_srt_acp1_kmreq_long_horizon_tests
-            COMMAND robotweax_srt_tests --include acp1_kmreq_long_horizon)
-        set_tests_properties(robotweax_srt_acp1_kmreq_long_horizon_tests
-            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;acp1;key-management")
+    add_test(NAME robotweax_srt_acp1_rendezvous_tests
+        COMMAND robotweax_srt_tests --include acp1_rendezvous)
+    set_tests_properties(robotweax_srt_acp1_rendezvous_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;acp1")
+    add_test(NAME robotweax_srt_acp1_groups_tests
+        COMMAND robotweax_srt_tests --include acp1_groups)
+    set_tests_properties(robotweax_srt_acp1_groups_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;acp1")
+    add_test(NAME robotweax_srt_acp1_kmreq_long_horizon_tests
+        COMMAND robotweax_srt_tests --include acp1_kmreq_long_horizon)
+    set_tests_properties(robotweax_srt_acp1_kmreq_long_horizon_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;acp1;key-management")
+    add_test(NAME robotweax_srt_peer_auth_unit_tests
+        COMMAND robotweax_srt_tests --include peer_auth_
+            --exclude peer_auth_public_ peer_auth_transport_
+            peer_auth_admission_ peer_auth_kmreq_ peer_auth_flood_
+            peer_auth_fairness_)
+    set_tests_properties(robotweax_srt_peer_auth_unit_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
+    add_test(NAME robotweax_srt_peer_auth_flood_tests
+        COMMAND robotweax_srt_tests --include peer_auth_flood_)
+    set_tests_properties(robotweax_srt_peer_auth_flood_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
+    add_test(NAME robotweax_srt_peer_auth_fairness_24_tests
+        COMMAND robotweax_srt_tests --include peer_auth_fairness_24_)
+    set_tests_properties(robotweax_srt_peer_auth_fairness_24_tests
+        PROPERTIES TIMEOUT 180 LABELS "encryption;experimental;peerauth")
+    add_test(NAME robotweax_srt_peer_auth_fairness_40_tests
+        COMMAND robotweax_srt_tests --include peer_auth_fairness_40_)
+    set_tests_properties(robotweax_srt_peer_auth_fairness_40_tests
+        PROPERTIES TIMEOUT 120 LABELS "encryption;experimental;peerauth")
+    add_test(NAME robotweax_srt_peer_auth_m2_gate1_tests
+        COMMAND robotweax_srt_tests --include m2_gate1_)
+    set_tests_properties(robotweax_srt_peer_auth_m2_gate1_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
+    add_test(NAME robotweax_srt_peer_auth_m2_group_tests
+        COMMAND robotweax_srt_tests --include m2_group_bound_)
+    set_tests_properties(robotweax_srt_peer_auth_m2_group_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
+    add_test(NAME robotweax_srt_peer_auth_public_tests
+        COMMAND robotweax_srt_tests --include peer_auth_public_)
+    set_tests_properties(robotweax_srt_peer_auth_public_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
+    add_test(NAME robotweax_srt_peer_auth_transport_tests
+        COMMAND robotweax_srt_tests --include peer_auth_transport_)
+    set_tests_properties(robotweax_srt_peer_auth_transport_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
+    add_test(NAME robotweax_srt_peer_auth_admission_tests
+        COMMAND robotweax_srt_tests --include peer_auth_admission_)
+    set_tests_properties(robotweax_srt_peer_auth_admission_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
+    add_test(NAME robotweax_srt_peer_auth_kmreq_long_horizon_tests
+        COMMAND robotweax_srt_tests --include peer_auth_kmreq_)
+    set_tests_properties(robotweax_srt_peer_auth_kmreq_long_horizon_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth;key-management")
+    add_test(NAME robotweax_srt_parallel_listener_setup_tests
+        COMMAND robotweax_srt_tests --include parallel_listener_setup_)
+    set_tests_properties(robotweax_srt_parallel_listener_setup_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
+    add_test(NAME robotweax_srt_peer_auth_g1_tests
+        COMMAND robotweax_srt_tests --include g1_ --exclude ag1_)
+    set_tests_properties(robotweax_srt_peer_auth_g1_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth;ag1")
+    add_test(NAME robotweax_srt_peer_auth_g2_tests
+        COMMAND robotweax_srt_tests --include g2_)
+    set_tests_properties(robotweax_srt_peer_auth_g2_tests
+        PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth;ag1")
+    if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1)
+        add_test(NAME robotweax_srt_ag1_child_profile_tests
+            COMMAND robotweax_srt_tests --include ag1_child_profile_)
+        set_tests_properties(robotweax_srt_ag1_child_profile_tests
+            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth;ag1")
     endif()
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
-        add_test(NAME robotweax_srt_peer_auth_unit_tests
-            COMMAND robotweax_srt_tests --include peer_auth_
-                --exclude peer_auth_public_ peer_auth_transport_
-                peer_auth_admission_ peer_auth_kmreq_ peer_auth_flood_
-                peer_auth_fairness_)
-        set_tests_properties(robotweax_srt_peer_auth_unit_tests
-            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
-        add_test(NAME robotweax_srt_peer_auth_flood_tests
-            COMMAND robotweax_srt_tests --include peer_auth_flood_)
-        set_tests_properties(robotweax_srt_peer_auth_flood_tests
-            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
-        add_test(NAME robotweax_srt_peer_auth_fairness_24_tests
-            COMMAND robotweax_srt_tests --include peer_auth_fairness_24_)
-        set_tests_properties(robotweax_srt_peer_auth_fairness_24_tests
-            PROPERTIES TIMEOUT 180 LABELS "encryption;experimental;peerauth")
-        add_test(NAME robotweax_srt_peer_auth_fairness_40_tests
-            COMMAND robotweax_srt_tests --include peer_auth_fairness_40_)
-        set_tests_properties(robotweax_srt_peer_auth_fairness_40_tests
-            PROPERTIES TIMEOUT 120 LABELS "encryption;experimental;peerauth")
-        add_test(NAME robotweax_srt_peer_auth_m2_gate1_tests
-            COMMAND robotweax_srt_tests --include m2_gate1_)
-        set_tests_properties(robotweax_srt_peer_auth_m2_gate1_tests
-            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
-        add_test(NAME robotweax_srt_peer_auth_m2_group_tests
-            COMMAND robotweax_srt_tests --include m2_group_bound_)
-        set_tests_properties(robotweax_srt_peer_auth_m2_group_tests
-            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
-        add_test(NAME robotweax_srt_peer_auth_public_tests
-            COMMAND robotweax_srt_tests --include peer_auth_public_)
-        set_tests_properties(robotweax_srt_peer_auth_public_tests
-            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
-        add_test(NAME robotweax_srt_peer_auth_transport_tests
-            COMMAND robotweax_srt_tests --include peer_auth_transport_)
-        set_tests_properties(robotweax_srt_peer_auth_transport_tests
-            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
-        add_test(NAME robotweax_srt_peer_auth_admission_tests
-            COMMAND robotweax_srt_tests --include peer_auth_admission_)
-        set_tests_properties(robotweax_srt_peer_auth_admission_tests
-            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
-        add_test(NAME robotweax_srt_peer_auth_kmreq_long_horizon_tests
-            COMMAND robotweax_srt_tests --include peer_auth_kmreq_)
-        set_tests_properties(robotweax_srt_peer_auth_kmreq_long_horizon_tests
-            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth;key-management")
-        add_test(NAME robotweax_srt_parallel_listener_setup_tests
-            COMMAND robotweax_srt_tests --include parallel_listener_setup_)
-        set_tests_properties(robotweax_srt_parallel_listener_setup_tests
-            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth")
-        add_test(NAME robotweax_srt_peer_auth_g1_tests
-            COMMAND robotweax_srt_tests --include g1_ --exclude ag1_)
-        set_tests_properties(robotweax_srt_peer_auth_g1_tests
+    if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE)
+        add_test(NAME robotweax_srt_ag1_live_tests
+            COMMAND robotweax_srt_tests --include ag1_
+                --exclude g2_ag1_ ag1_child_profile_ ag1_key_lifetime_)
+        set_tests_properties(robotweax_srt_ag1_live_tests
             PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth;ag1")
-        add_test(NAME robotweax_srt_peer_auth_g2_tests
-            COMMAND robotweax_srt_tests --include g2_)
-        set_tests_properties(robotweax_srt_peer_auth_g2_tests
-            PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth;ag1")
-        if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1)
-            add_test(NAME robotweax_srt_ag1_child_profile_tests
-                COMMAND robotweax_srt_tests --include ag1_child_profile_)
-            set_tests_properties(robotweax_srt_ag1_child_profile_tests
+        if(ROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES)
+            add_test(NAME robotweax_srt_ag1_key_lifetime_tests
+                COMMAND robotweax_srt_tests --include ag1_key_lifetime_)
+            set_tests_properties(robotweax_srt_ag1_key_lifetime_tests
                 PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth;ag1")
-        endif()
-        if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE)
-            add_test(NAME robotweax_srt_ag1_live_tests
-                COMMAND robotweax_srt_tests --include ag1_
-                    --exclude g2_ag1_ ag1_child_profile_ ag1_key_lifetime_)
-            set_tests_properties(robotweax_srt_ag1_live_tests
-                PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth;ag1")
-            if(ROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES)
-                add_test(NAME robotweax_srt_ag1_key_lifetime_tests
-                    COMMAND robotweax_srt_tests --include ag1_key_lifetime_)
-                set_tests_properties(robotweax_srt_ag1_key_lifetime_tests
-                    PROPERTIES TIMEOUT 60 LABELS "encryption;experimental;peerauth;ag1")
-            endif()
         endif()
     endif()
     # Native standby profiles each retain their own bounded 7s measurement
@@ -1512,13 +1525,11 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             --include standby_rtt_native_runtime_one_sided_opt_in_rejects_without_downgrade)
     set_tests_properties(robotweax_srt_standby_rtt_one_sided_opt_in_rejects_without_downgrade_tests
         PROPERTIES TIMEOUT 30 LABELS "network;integration;standby-rtt")
-    if(ENABLE_AEAD_API_PREVIEW)
-        add_test(NAME robotweax_srt_standby_rtt_gcm_group_tests
-            COMMAND robotweax_srt_tests
-                --include standby_rtt_native_runtime_gcm_group)
-        set_tests_properties(robotweax_srt_standby_rtt_gcm_group_tests
-            PROPERTIES TIMEOUT 30 LABELS "network;integration;standby-rtt")
-    endif()
+    add_test(NAME robotweax_srt_standby_rtt_gcm_group_tests
+        COMMAND robotweax_srt_tests
+            --include standby_rtt_native_runtime_gcm_group)
+    set_tests_properties(robotweax_srt_standby_rtt_gcm_group_tests
+        PROPERTIES TIMEOUT 30 LABELS "network;integration;standby-rtt")
     add_test(NAME robotweax_srt_group_join_rollover_tests
         COMMAND robotweax_srt_tests --include compat_group_connect_joins_with_unread_messages_across_rollover)
     add_test(NAME robotweax_srt_transport_runtime_tests
@@ -1553,25 +1564,23 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
     set_tests_properties(
         robotweax_srt_stale_drop_coverage_tests robotweax_srt_stale_nak_tests
         PROPERTIES TIMEOUT 30 LABELS "nak")
-    if(ENABLE_AEAD_API_PREVIEW)
-        # Paced public profile scenarios have a separate aggregate budget.
-        add_test(NAME robotweax_srt_gcm_profile_tests
-            COMMAND robotweax_srt_tests srt_compat_gcm_)
-        set_tests_properties(robotweax_srt_gcm_profile_tests PROPERTIES
-            TIMEOUT 30 LABELS "encryption;integration;profile")
-        add_test(NAME robotweax_srt_sensor_gcm_aes128_tests
-            COMMAND robotweax_srt_tests srt_compat_sensor_gcm_bounded_sample_stream_aes128)
-        set_tests_properties(robotweax_srt_sensor_gcm_aes128_tests PROPERTIES
-            TIMEOUT 30 LABELS "encryption;integration;profile")
-        add_test(NAME robotweax_srt_sensor_gcm_aes192_tests
-            COMMAND robotweax_srt_tests srt_compat_sensor_gcm_bounded_sample_stream_aes192)
-        set_tests_properties(robotweax_srt_sensor_gcm_aes192_tests PROPERTIES
-            TIMEOUT 30 LABELS "encryption;integration;profile")
-        add_test(NAME robotweax_srt_sensor_gcm_aes256_tests
-            COMMAND robotweax_srt_tests srt_compat_sensor_gcm_bounded_sample_stream_aes256)
-        set_tests_properties(robotweax_srt_sensor_gcm_aes256_tests PROPERTIES
-            TIMEOUT 30 LABELS "encryption;integration;profile")
-    endif()
+    # Paced public profile scenarios have a separate aggregate budget.
+    add_test(NAME robotweax_srt_gcm_profile_tests
+        COMMAND robotweax_srt_tests srt_compat_gcm_)
+    set_tests_properties(robotweax_srt_gcm_profile_tests PROPERTIES
+        TIMEOUT 30 LABELS "encryption;integration;profile")
+    add_test(NAME robotweax_srt_sensor_gcm_aes128_tests
+        COMMAND robotweax_srt_tests srt_compat_sensor_gcm_bounded_sample_stream_aes128)
+    set_tests_properties(robotweax_srt_sensor_gcm_aes128_tests PROPERTIES
+        TIMEOUT 30 LABELS "encryption;integration;profile")
+    add_test(NAME robotweax_srt_sensor_gcm_aes192_tests
+        COMMAND robotweax_srt_tests srt_compat_sensor_gcm_bounded_sample_stream_aes192)
+    set_tests_properties(robotweax_srt_sensor_gcm_aes192_tests PROPERTIES
+        TIMEOUT 30 LABELS "encryption;integration;profile")
+    add_test(NAME robotweax_srt_sensor_gcm_aes256_tests
+        COMMAND robotweax_srt_tests srt_compat_sensor_gcm_bounded_sample_stream_aes256)
+    set_tests_properties(robotweax_srt_sensor_gcm_aes256_tests PROPERTIES
+        TIMEOUT 30 LABELS "encryption;integration;profile")
     add_test(NAME robotweax_srt_key_length_tests
         COMMAND robotweax_srt_tests --include key_length --exclude peer_auth_ g2_)
     add_test(NAME robotweax_srt_delayed_key_response_tests
@@ -1866,10 +1875,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         target_compile_features(robotweax_srt_crypto_setup_failure_tests
             PRIVATE cxx_std_20)
-        set(crypto_setup_modes 0)
-        if(ENABLE_AEAD_API_PREVIEW)
-            list(APPEND crypto_setup_modes 1)
-        endif()
+        set(crypto_setup_modes 0 1)
         foreach(crypto_mode IN LISTS crypto_setup_modes)
             foreach(rendezvous IN ITEMS 0 1)
                 # Calls 1/2 generate initial material; 3 and 4 draw the
@@ -1977,10 +1983,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             set_tests_properties(robotweax_srt_application_media
                 PROPERTIES TIMEOUT 45 LABELS "example;application;media;integration")
         endif()
-        set(application_crypto_modes ctr)
-        if(ENABLE_AEAD_API_PREVIEW)
-            list(APPEND application_crypto_modes gcm)
-        endif()
+        set(application_crypto_modes ctr gcm)
         foreach(application_crypto IN LISTS application_crypto_modes)
             foreach(application_scenario IN ITEMS recovery recovery-arq recovery-fec
                     recovery-matrix-always recovery-arqfirst
@@ -1994,10 +1997,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
                     PROPERTIES TIMEOUT 50 LABELS "example;integration;application")
             endforeach()
         endforeach()
-        set(multicast_example_modes plain ctr)
-        if(ENABLE_AEAD_API_PREVIEW)
-            list(APPEND multicast_example_modes gcm)
-        endif()
+        set(multicast_example_modes plain ctr gcm)
         foreach(multicast_mode IN LISTS multicast_example_modes)
             add_test(NAME robotweax_srt_multicast_example_${multicast_mode}
                 COMMAND ${Python3_EXECUTABLE}
@@ -2066,8 +2066,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
                 --demo $<TARGET_FILE:robotweax_srt_udp_bridge> --arq-first-only)
         set_tests_properties(robotweax_srt_udp_bridge_arqfirst
             PROPERTIES TIMEOUT 30 LABELS "example;integration")
-        if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH
-                AND ROBOTWEAX_SRT_BUILD_TOOLS)
+        if(ROBOTWEAX_SRT_BUILD_TOOLS)
             add_test(NAME robotweax_srt_peer_auth_udp_bridge_tests
                 COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_udp_bridge.py
@@ -2087,7 +2086,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
                 PROPERTIES TIMEOUT 90
                 LABELS "example;integration;encryption;experimental;peerauth")
         endif()
-        if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2
+        if(ROBOTWEAX_SRT_PQC_ENABLED
                 AND ROBOTWEAX_SRT_BUILD_TOOLS)
             add_test(NAME robotweax_srt_peer_auth_v2_udp_bridge_tests
                 COMMAND ${Python3_EXECUTABLE}
@@ -2144,10 +2143,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
                 --bridge $<TARGET_FILE:robotweax_srt_udp_bridge>)
         set_tests_properties(robotweax_srt_demo_fec_options
             PROPERTIES TIMEOUT 20 LABELS "example;application")
-        set(control_demo_crypto_modes ctr)
-        if(ENABLE_AEAD_API_PREVIEW)
-            list(APPEND control_demo_crypto_modes gcm)
-        endif()
+        set(control_demo_crypto_modes ctr gcm)
         foreach(message_profile IN ITEMS control sensor)
             foreach(control_demo_crypto IN LISTS control_demo_crypto_modes)
                 add_test(NAME robotweax_srt_${message_profile}_demo_${control_demo_crypto}
@@ -2186,69 +2182,67 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
                 robotweax_srt_group_demo_${group_demo_scenario}
                 PROPERTIES TIMEOUT 35 LABELS "example;integration;group")
         endforeach()
-        if(ENABLE_AEAD_API_PREVIEW)
+        add_test(
+            NAME robotweax_srt_message_demo_caller-listener_gcm
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_message_demo.py
+                --demo $<TARGET_FILE:robotweax_srt_message_demo>
+                --scenario caller-listener
+                --crypto gcm)
+        set_tests_properties(
+            robotweax_srt_message_demo_caller-listener_gcm
+            PROPERTIES TIMEOUT 20
+                LABELS "example;integration;encryption")
+        add_test(
+            NAME robotweax_srt_file_demo_caller-listener_gcm
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_file_demo.py
+                --demo $<TARGET_FILE:robotweax_srt_file_demo>
+                --scenario caller-listener
+                --crypto gcm)
+        set_tests_properties(
+            robotweax_srt_file_demo_caller-listener_gcm
+            PROPERTIES TIMEOUT 30
+                LABELS "example;integration;file;encryption")
+        add_test(
+            NAME robotweax_srt_group_demo_broadcast_gcm
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_group_demo.py
+                --demo $<TARGET_FILE:robotweax_srt_group_demo>
+                --scenario broadcast
+                --crypto gcm)
+        set_tests_properties(
+            robotweax_srt_group_demo_broadcast_gcm
+            PROPERTIES TIMEOUT 35
+                LABELS "example;integration;group;encryption")
+        add_test(
+            NAME robotweax_srt_group_demo_backup-failover_gcm
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_group_demo.py
+                --demo $<TARGET_FILE:robotweax_srt_group_demo>
+                --scenario backup-failover
+                --crypto gcm)
+        set_tests_properties(
+            robotweax_srt_group_demo_backup-failover_gcm
+            PROPERTIES TIMEOUT 35
+                LABELS "example;integration;group;encryption")
+        foreach(demo_crypto_kind IN ITEMS
+                message file group-broadcast group-backup)
+            if(demo_crypto_kind MATCHES "^group-")
+                set(demo_crypto_target robotweax_srt_group_demo)
+            else()
+                set(demo_crypto_target robotweax_srt_${demo_crypto_kind}_demo)
+            endif()
             add_test(
-                NAME robotweax_srt_message_demo_caller-listener_gcm
+                NAME robotweax_srt_demo_crypto_mismatch_${demo_crypto_kind}
                 COMMAND ${Python3_EXECUTABLE}
-                    ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_message_demo.py
-                    --demo $<TARGET_FILE:robotweax_srt_message_demo>
-                    --scenario caller-listener
-                    --crypto gcm)
+                    ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_crypto_modes.py
+                    --demo $<TARGET_FILE:${demo_crypto_target}>
+                    --kind ${demo_crypto_kind})
             set_tests_properties(
-                robotweax_srt_message_demo_caller-listener_gcm
-                PROPERTIES TIMEOUT 20
-                    LABELS "example;integration;encryption")
-            add_test(
-                NAME robotweax_srt_file_demo_caller-listener_gcm
-                COMMAND ${Python3_EXECUTABLE}
-                    ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_file_demo.py
-                    --demo $<TARGET_FILE:robotweax_srt_file_demo>
-                    --scenario caller-listener
-                    --crypto gcm)
-            set_tests_properties(
-                robotweax_srt_file_demo_caller-listener_gcm
-                PROPERTIES TIMEOUT 30
-                    LABELS "example;integration;file;encryption")
-            add_test(
-                NAME robotweax_srt_group_demo_broadcast_gcm
-                COMMAND ${Python3_EXECUTABLE}
-                    ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_group_demo.py
-                    --demo $<TARGET_FILE:robotweax_srt_group_demo>
-                    --scenario broadcast
-                    --crypto gcm)
-            set_tests_properties(
-                robotweax_srt_group_demo_broadcast_gcm
-                PROPERTIES TIMEOUT 35
-                    LABELS "example;integration;group;encryption")
-            add_test(
-                NAME robotweax_srt_group_demo_backup-failover_gcm
-                COMMAND ${Python3_EXECUTABLE}
-                    ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_group_demo.py
-                    --demo $<TARGET_FILE:robotweax_srt_group_demo>
-                    --scenario backup-failover
-                    --crypto gcm)
-            set_tests_properties(
-                robotweax_srt_group_demo_backup-failover_gcm
-                PROPERTIES TIMEOUT 35
-                    LABELS "example;integration;group;encryption")
-            foreach(demo_crypto_kind IN ITEMS
-                    message file group-broadcast group-backup)
-                if(demo_crypto_kind MATCHES "^group-")
-                    set(demo_crypto_target robotweax_srt_group_demo)
-                else()
-                    set(demo_crypto_target robotweax_srt_${demo_crypto_kind}_demo)
-                endif()
-                add_test(
-                    NAME robotweax_srt_demo_crypto_mismatch_${demo_crypto_kind}
-                    COMMAND ${Python3_EXECUTABLE}
-                        ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_crypto_modes.py
-                        --demo $<TARGET_FILE:${demo_crypto_target}>
-                        --kind ${demo_crypto_kind})
-                set_tests_properties(
-                    robotweax_srt_demo_crypto_mismatch_${demo_crypto_kind}
-                    PROPERTIES TIMEOUT 35 LABELS "example;integration;encryption")
-            endforeach()
-        endif()
+                robotweax_srt_demo_crypto_mismatch_${demo_crypto_kind}
+                PROPERTIES TIMEOUT 35 LABELS "example;integration;encryption")
+        endforeach()
     endif()
     if(BUILD_SHARED_LIBS)
         if(WIN32)
@@ -2344,19 +2338,17 @@ if(ROBOTWEAX_SRT_BUILD_BENCHMARKS)
     target_compile_features(robotweax_srt_fec_benchmark
         PRIVATE cxx_std_20)
 
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
-        add_executable(robotweax_srt_peer_auth_p256_benchmark
-            benchmarks/peer_auth_p256_benchmark.cpp)
-        target_link_libraries(robotweax_srt_peer_auth_p256_benchmark
-            PRIVATE RobotweaxSRT::srt)
-        target_include_directories(robotweax_srt_peer_auth_p256_benchmark
-            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-        target_compile_definitions(robotweax_srt_peer_auth_p256_benchmark
-            PRIVATE ROBOTWEAX_SRT_EXPECT_CRYPTO_BACKEND=${ROBOTWEAX_SRT_CRYPTO_BACKEND_ID})
-        target_compile_features(robotweax_srt_peer_auth_p256_benchmark
-            PRIVATE cxx_std_20)
-    endif()
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+    add_executable(robotweax_srt_peer_auth_p256_benchmark
+        benchmarks/peer_auth_p256_benchmark.cpp)
+    target_link_libraries(robotweax_srt_peer_auth_p256_benchmark
+        PRIVATE RobotweaxSRT::srt)
+    target_include_directories(robotweax_srt_peer_auth_p256_benchmark
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(robotweax_srt_peer_auth_p256_benchmark
+        PRIVATE ROBOTWEAX_SRT_EXPECT_CRYPTO_BACKEND=${ROBOTWEAX_SRT_CRYPTO_BACKEND_ID})
+    target_compile_features(robotweax_srt_peer_auth_p256_benchmark
+        PRIVATE cxx_std_20)
+    if(ROBOTWEAX_SRT_PQC_ENABLED)
         add_executable(robotweax_srt_peer_auth_v2_kem_benchmark
             benchmarks/peer_auth_v2_kem_benchmark.cpp)
         target_link_libraries(robotweax_srt_peer_auth_v2_kem_benchmark
@@ -2504,47 +2496,40 @@ if(ROBOTWEAX_SRT_BUILD_TOOLS)
         robotweax_srt_group_peer PRIVATE RobotweaxSRT::srt)
     target_compile_features(robotweax_srt_group_peer PRIVATE cxx_std_17)
 
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH
-            OR ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
-        function(robotweax_add_keygen target)
-            add_executable(${target} tools/peerauth_keygen.cpp)
-            target_link_libraries(${target} PRIVATE RobotweaxSRT::srt)
-            if(WIN32)
-                target_link_libraries(${target} PRIVATE advapi32 shell32)
-            endif()
-            target_compile_features(${target} PRIVATE cxx_std_20)
-            set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
-        endfunction()
-        robotweax_add_keygen(robotweax_srt_peer_auth_keygen)
-        if(ROBOTWEAX_SRT_BUILD_TESTS
-                AND Python3_Interpreter_FOUND)
-            # Exercise the second publish failure without a production CLI
-            # switch or platform-specific timing and permission tricks.
-            robotweax_add_keygen(robotweax_srt_keygen_failure_fixture)
-            target_compile_definitions(robotweax_srt_keygen_failure_fixture
-                PRIVATE ROBOTWEAX_SRT_TEST_FAIL_KEY_PUBLISH)
-            add_dependencies(robotweax_srt_peer_auth_keygen
-                robotweax_srt_keygen_failure_fixture)
-            set(_robotweax_keygen_test_args)
-            if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
-                if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
-                    list(APPEND _robotweax_keygen_test_args --enable-v2)
-                else()
-                    list(APPEND _robotweax_keygen_test_args --v2-only)
-                endif()
-                list(APPEND _robotweax_keygen_test_args
-                    --vectors "${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/peerauth_v2_test_vectors.json")
-            endif()
-            add_test(NAME robotweax_srt_peer_auth_keygen_tests
-                COMMAND ${Python3_EXECUTABLE}
-                    ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_peerauth_keygen.py
-                    --binary $<TARGET_FILE:robotweax_srt_peer_auth_keygen>
-                    --failure-binary $<TARGET_FILE:robotweax_srt_keygen_failure_fixture>
-                    ${_robotweax_keygen_test_args})
-            set_tests_properties(robotweax_srt_peer_auth_keygen_tests
-                PROPERTIES TIMEOUT 60
-                LABELS "encryption;experimental;peerauth;tool")
+    function(robotweax_add_keygen target)
+        add_executable(${target} tools/peerauth_keygen.cpp)
+        target_link_libraries(${target} PRIVATE RobotweaxSRT::srt)
+        if(WIN32)
+            target_link_libraries(${target} PRIVATE advapi32 shell32)
         endif()
+        target_compile_features(${target} PRIVATE cxx_std_20)
+        set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+    endfunction()
+    robotweax_add_keygen(robotweax_srt_peer_auth_keygen)
+    if(ROBOTWEAX_SRT_BUILD_TESTS
+            AND Python3_Interpreter_FOUND)
+        # Exercise the second publish failure without a production CLI
+        # switch or platform-specific timing and permission tricks.
+        robotweax_add_keygen(robotweax_srt_keygen_failure_fixture)
+        target_compile_definitions(robotweax_srt_keygen_failure_fixture
+            PRIVATE ROBOTWEAX_SRT_TEST_FAIL_KEY_PUBLISH)
+        add_dependencies(robotweax_srt_peer_auth_keygen
+            robotweax_srt_keygen_failure_fixture)
+        set(_robotweax_keygen_test_args)
+        if(ROBOTWEAX_SRT_PQC_ENABLED)
+            list(APPEND _robotweax_keygen_test_args
+                --enable-v2
+                --vectors "${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/peerauth_v2_test_vectors.json")
+        endif()
+        add_test(NAME robotweax_srt_peer_auth_keygen_tests
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_peerauth_keygen.py
+                --binary $<TARGET_FILE:robotweax_srt_peer_auth_keygen>
+                --failure-binary $<TARGET_FILE:robotweax_srt_keygen_failure_fixture>
+                ${_robotweax_keygen_test_args})
+        set_tests_properties(robotweax_srt_peer_auth_keygen_tests
+            PROPERTIES TIMEOUT 60
+            LABELS "encryption;experimental;peerauth;tool")
     endif()
 
     if(ROBOTWEAX_SRT_BUILD_TESTS AND Python3_Interpreter_FOUND AND UNIX)
@@ -3319,35 +3304,33 @@ if(ROBOTWEAX_SRT_BUILD_FUZZERS)
         target_compile_options(fuzz_extension_filter PRIVATE -fsanitize=fuzzer,address,undefined)
         target_link_options(fuzz_extension_filter PRIVATE -fsanitize=fuzzer,address,undefined)
     endif()
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1)
-        add_executable(fuzz_acp1_control_open fuzz/fuzz_acp1_control_open.cpp)
-        target_link_libraries(fuzz_acp1_control_open PRIVATE RobotweaxSRT::srt)
-        target_compile_options(fuzz_acp1_control_open PRIVATE -fsanitize=fuzzer,address,undefined)
-        target_link_options(fuzz_acp1_control_open PRIVATE -fsanitize=fuzzer,address,undefined)
-    endif()
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
-        add_executable(fuzz_peer_authentication fuzz/fuzz_peer_authentication.cpp)
-        target_include_directories(fuzz_peer_authentication PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-        target_link_libraries(fuzz_peer_authentication PRIVATE RobotweaxSRT::srt)
-        if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1)
-            target_compile_definitions(fuzz_peer_authentication PRIVATE ROBOTWEAX_SRT_PRIVATE_AG1_P1)
-        endif()
-        target_compile_options(fuzz_peer_authentication PRIVATE -fsanitize=fuzzer,address,undefined)
-        target_link_options(fuzz_peer_authentication PRIVATE -fsanitize=fuzzer,address,undefined)
+    add_executable(fuzz_acp1_control_open fuzz/fuzz_acp1_control_open.cpp)
+    target_link_libraries(fuzz_acp1_control_open PRIVATE RobotweaxSRT::srt)
+    target_compile_options(fuzz_acp1_control_open PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_acp1_control_open PRIVATE -fsanitize=fuzzer,address,undefined)
 
-        add_executable(fuzz_group_floor_commit fuzz/fuzz_group_floor_commit.cpp)
-        target_include_directories(fuzz_group_floor_commit PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-        target_link_libraries(fuzz_group_floor_commit PRIVATE RobotweaxSRT::srt)
-        target_compile_options(fuzz_group_floor_commit PRIVATE -fsanitize=fuzzer,address,undefined)
-        target_link_options(fuzz_group_floor_commit PRIVATE -fsanitize=fuzzer,address,undefined)
-
-        add_executable(fuzz_group_backup_control fuzz/fuzz_group_backup_control.cpp)
-        target_include_directories(fuzz_group_backup_control PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-        target_link_libraries(fuzz_group_backup_control PRIVATE RobotweaxSRT::srt)
-        target_compile_options(fuzz_group_backup_control PRIVATE -fsanitize=fuzzer,address,undefined)
-        target_link_options(fuzz_group_backup_control PRIVATE -fsanitize=fuzzer,address,undefined)
+    add_executable(fuzz_peer_authentication fuzz/fuzz_peer_authentication.cpp)
+    target_include_directories(fuzz_peer_authentication PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(fuzz_peer_authentication PRIVATE RobotweaxSRT::srt)
+    if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1)
+        target_compile_definitions(fuzz_peer_authentication PRIVATE ROBOTWEAX_SRT_PRIVATE_AG1_P1)
     endif()
-    if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
+    target_compile_options(fuzz_peer_authentication PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_peer_authentication PRIVATE -fsanitize=fuzzer,address,undefined)
+
+    add_executable(fuzz_group_floor_commit fuzz/fuzz_group_floor_commit.cpp)
+    target_include_directories(fuzz_group_floor_commit PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(fuzz_group_floor_commit PRIVATE RobotweaxSRT::srt)
+    target_compile_options(fuzz_group_floor_commit PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_group_floor_commit PRIVATE -fsanitize=fuzzer,address,undefined)
+
+    add_executable(fuzz_group_backup_control fuzz/fuzz_group_backup_control.cpp)
+    target_include_directories(fuzz_group_backup_control PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(fuzz_group_backup_control PRIVATE RobotweaxSRT::srt)
+    target_compile_options(fuzz_group_backup_control PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_group_backup_control PRIVATE -fsanitize=fuzzer,address,undefined)
+
+    if(ROBOTWEAX_SRT_PQC_ENABLED)
         add_executable(fuzz_peerauth_v2 fuzz/fuzz_peerauth_v2.cpp)
         target_include_directories(fuzz_peerauth_v2 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_link_libraries(fuzz_peerauth_v2 PRIVATE RobotweaxSRT::srt)
@@ -3437,24 +3420,15 @@ if(ROBOTWEAX_SRT_BUILD_FUZZERS)
     # when the instrumented library is shared.
     set(ROBOTWEAX_SRT_PC_LINK_OPTIONS " -fsanitize=fuzzer-no-link,address,undefined")
 endif()
-set(ROBOTWEAX_SRT_PC_CFLAGS "-DROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=${ROBOTWEAX_SRT_MPEGTS_FILTER_VALUE}")
+set(ROBOTWEAX_SRT_PC_CFLAGS "-DROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER=${ROBOTWEAX_SRT_MPEGTS_FILTER_VALUE} -DENABLE_AEAD_API_PREVIEW")
 if(WIN32 AND BUILD_SHARED_LIBS)
     string(APPEND ROBOTWEAX_SRT_PC_CFLAGS " -DROBOTWEAX_SRT_SHARED -DSRT_DYNAMIC")
 endif()
-if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1)
-    string(APPEND ROBOTWEAX_SRT_PC_CFLAGS " -DROBOTWEAX_SRT_EXPERIMENTAL_ACP1")
-endif()
-if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH)
-    string(APPEND ROBOTWEAX_SRT_PC_CFLAGS " -DROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH")
-endif()
-if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
-    string(APPEND ROBOTWEAX_SRT_PC_CFLAGS " -DROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2")
+if(ROBOTWEAX_SRT_PQC_ENABLED)
+    string(APPEND ROBOTWEAX_SRT_PC_CFLAGS " -DROBOTWEAX_SRT_PQC -DROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2")
 endif()
 if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL)
     string(APPEND ROBOTWEAX_SRT_PC_CFLAGS " -DROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL")
-endif()
-if(ENABLE_AEAD_API_PREVIEW)
-    string(APPEND ROBOTWEAX_SRT_PC_CFLAGS " -DENABLE_AEAD_API_PREVIEW")
 endif()
 if(ENABLE_MAXREXMITBW)
     string(APPEND ROBOTWEAX_SRT_PC_CFLAGS " -DENABLE_MAXREXMITBW")
@@ -3602,9 +3576,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             -DROBOTWEAX_SRT_BUILD_SHARED_LIBS=${BUILD_SHARED_LIBS}
             -DROBOTWEAX_SRT_EXPECT_RELATIVE_RPATH=${ROBOTWEAX_SRT_USE_RELATIVE_RPATH}
             -DROBOTWEAX_SRT_MAXREXMITBW=${ENABLE_MAXREXMITBW}
-            -DROBOTWEAX_SRT_AEAD_API_PREVIEW=${ENABLE_AEAD_API_PREVIEW}
-            -DROBOTWEAX_SRT_EXPERIMENTAL_ACP1=${ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1}
-            -DROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH=${ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH}
+            -DROBOTWEAX_SRT_PQC=${ROBOTWEAX_SRT_PQC_ENABLED}
             -DROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT=${ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT}
             -DROBOTWEAX_SRT_PACKAGE_VERSION=${PROJECT_VERSION}
             -DROBOTWEAX_SRT_COMPATIBLE_SRT_VERSION=${ROBOTWEAX_SRT_COMPATIBLE_SRT_VERSION}
@@ -3651,9 +3623,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             -DROBOTWEAX_SRT_BUILD_SHARED_LIBS=${BUILD_SHARED_LIBS}
             -DROBOTWEAX_SRT_EXPECT_RELATIVE_RPATH=${ROBOTWEAX_SRT_USE_RELATIVE_RPATH}
             -DROBOTWEAX_SRT_MAXREXMITBW=${ENABLE_MAXREXMITBW}
-            -DROBOTWEAX_SRT_AEAD_API_PREVIEW=${ENABLE_AEAD_API_PREVIEW}
-            -DROBOTWEAX_SRT_EXPERIMENTAL_ACP1=${ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1}
-            -DROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH=${ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH}
+            -DROBOTWEAX_SRT_PQC=${ROBOTWEAX_SRT_PQC_ENABLED}
             -DROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT=${ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT}
             -DROBOTWEAX_SRT_PACKAGE_VERSION=${PROJECT_VERSION}
             -DROBOTWEAX_SRT_COMPATIBLE_SRT_VERSION=${ROBOTWEAX_SRT_COMPATIBLE_SRT_VERSION}

@@ -54,10 +54,8 @@ namespace {
 
 using robotweax::srt::CryptoProvider;
 using robotweax::srt::Error;
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 using robotweax::srt::P256Key;
-#endif
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 using robotweax::srt::MlKemKey;
 using robotweax::srt::MlKemParameterSet;
 using robotweax::srt::P384Key;
@@ -1066,7 +1064,6 @@ enum class FileFormat { raw, hex };
         secret, allow_overwrite, provider);
 }
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
 void print_output(bool json_output,
     std::optional<std::span<const std::byte, 32>> private_key,
     std::span<const std::byte, 64> public_key,
@@ -1114,9 +1111,8 @@ void print_output(bool json_output,
     }
     write_all_stdout(output);
 }
-#endif
 
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#ifdef ROBOTWEAX_SRT_PQC
 struct V2SuiteSpec {
     const char* name;
     const char* hex_id;
@@ -1611,10 +1607,9 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
     };
 
     if (suite != KeySuite::p256) {
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
-        throw std::runtime_error(
-            "PEERAUTH v2 suites require a build with "
-            "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON");
+#ifndef ROBOTWEAX_SRT_PQC
+        throw std::runtime_error("PEERAUTH v2 suites require a build with "
+                                 "ROBOTWEAX_SRT_ENABLE_PQC=ON");
 #else
         const V2SuiteSpec spec = v2_suite_spec(suite);
         std::vector<std::byte> priv_bytes(spec.total_priv_size());
@@ -1652,10 +1647,6 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
 #endif
     }
 
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    throw std::runtime_error("P-256 suite requires a build with "
-                             "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON");
-#else
     std::array<std::byte, 32> scalar {};
     ScopedBytesErase erase_scalar {scalar};
     std::unique_ptr<P256Key> key;
@@ -1700,7 +1691,6 @@ int cmd_generate(int argc, char** argv, CryptoProvider& provider)
         : std::optional<std::span<const std::byte, 32>> {scalar};
     print_output(json_output, stdout_private, public_key, key_id);
     return 0;
-#endif
 }
 
 int cmd_derive(int argc, char** argv, CryptoProvider& provider)
@@ -1745,10 +1735,9 @@ int cmd_derive(int argc, char** argv, CryptoProvider& provider)
     require_distinct_paths(key_file, pub_out);
 
     if (suite != KeySuite::p256) {
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
-        throw std::runtime_error(
-            "PEERAUTH v2 suites require a build with "
-            "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON");
+#ifndef ROBOTWEAX_SRT_PQC
+        throw std::runtime_error("PEERAUTH v2 suites require a build with "
+                                 "ROBOTWEAX_SRT_ENABLE_PQC=ON");
 #else
         const V2SuiteSpec spec = v2_suite_spec(suite);
         std::vector<std::byte> priv_bytes(spec.total_priv_size());
@@ -1791,10 +1780,6 @@ int cmd_derive(int argc, char** argv, CryptoProvider& provider)
 #endif
     }
 
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    throw std::runtime_error("P-256 suite requires a build with "
-                             "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON");
-#else
     std::array<std::byte, 32> scalar {};
     ScopedBytesErase erase_scalar {scalar};
     if (key_file_opt.has_value()) {
@@ -1851,7 +1836,6 @@ int cmd_derive(int argc, char** argv, CryptoProvider& provider)
     }
     print_output(json_output, std::nullopt, public_key, key_id);
     return 0;
-#endif
 }
 
 int cmd_key_id(int argc, char** argv, CryptoProvider& provider)
@@ -1882,10 +1866,9 @@ int cmd_key_id(int argc, char** argv, CryptoProvider& provider)
     const KeySuite suite = suite_opt.value_or(KeySuite::p256);
 
     if (suite != KeySuite::p256) {
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
-        throw std::runtime_error(
-            "PEERAUTH v2 suites require a build with "
-            "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON");
+#ifndef ROBOTWEAX_SRT_PQC
+        throw std::runtime_error("PEERAUTH v2 suites require a build with "
+                                 "ROBOTWEAX_SRT_ENABLE_PQC=ON");
 #else
         const V2SuiteSpec spec = v2_suite_spec(suite);
         std::vector<std::byte> pub_bytes(spec.total_pub_size());
@@ -1912,10 +1895,6 @@ int cmd_key_id(int argc, char** argv, CryptoProvider& provider)
 #endif
     }
 
-#ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH
-    throw std::runtime_error("P-256 suite requires a build with "
-                             "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON");
-#else
     std::array<std::byte, 64> public_key {};
     if (pub_file_opt.has_value()) {
         std::array<std::byte, 513> raw_storage {};
@@ -1944,7 +1923,6 @@ int cmd_key_id(int argc, char** argv, CryptoProvider& provider)
     }
     print_output(json_output, std::nullopt, public_key, key_id);
     return 0;
-#endif
 }
 
 int run_main(int argc, char** argv)
