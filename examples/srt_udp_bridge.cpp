@@ -263,8 +263,10 @@ void usage()
            "--passphrase-env) or passwordless\n"
         << "                       v2 KEM:   v2-x25519-mlkem768 or "
            "v2-p384-mlkem1024\n"
-        << "                                 (--passphrase-env optional for "
-           "hybrid PSK)\n"
+        << "                                 (optional 32..64 byte PSK via "
+           "--passphrase-env)\n"
+        << "                       v2 does not support --arq-first or "
+           "--packet-filter\n"
         << "  --peer-auth-key-file PATH  Local private key (v1: 32 B raw/64 "
            "hex;\n"
         << "                       v2: 96 B / 112 B raw or 192 / 224 hex)\n"
@@ -272,7 +274,8 @@ void usage()
         << "  --peer-auth-trusted-file PATH  Pinned peer public key(s):\n"
         << "                       v1: 1..16 P-256 keys (64*N raw or 128-hex "
            "lines)\n"
-        << "                       v2: pk_T || ek_PQ (1216 B / 1665 B raw or "
+        << "                       v2: one pk_T || ek_PQ (1216 B / 1665 B raw "
+           "or "
            "hex)\n"
         << "                           or canonical sim-binding-set-2 binary\n"
         << srt_demo::arq_first_help
@@ -453,6 +456,11 @@ void usage()
     }
     if (c.udp_port == 0 || c.srt_port == 0) {
         throw std::runtime_error("--udp-port and --srt-port are required");
+    }
+    if (is_peer_auth_v2(c.peer_auth)
+        && (c.arq_first || !c.packet_filter.empty())) {
+        throw std::runtime_error(
+            "peer-auth v2 does not support --arq-first or --packet-filter");
     }
     if (c.arq_first && (!c.sender || c.rendezvous))
         throw std::runtime_error(
@@ -921,13 +929,18 @@ void configure(SRTSOCKET socket, const Configuration& c)
     }
     if (!c.passphrase_env.empty()) {
         const char* secret = std::getenv(c.passphrase_env.c_str());
-        if (secret == nullptr || std::string_view {secret}.size() < 10
-            || std::string_view {secret}.size() > 79) {
+        const std::size_t length =
+            secret == nullptr ? 0U : std::string_view {secret}.size();
+        if (is_peer_auth_v2(c.peer_auth) && (length < 32U || length > 64U)) {
+            throw std::runtime_error("peer-auth v2 passphrase environment "
+                                     "variable must contain 32..64 bytes");
+        }
+        if (!is_peer_auth_v2(c.peer_auth) && (length < 10U || length > 79U)) {
             throw std::runtime_error(
                 "passphrase environment variable must contain 10..79 bytes");
         }
-        if (srt_setsockflag(socket, SRTO_PASSPHRASE, secret,
-                static_cast<int>(std::string_view {secret}.size()))
+        if (srt_setsockflag(
+                socket, SRTO_PASSPHRASE, secret, static_cast<int>(length))
             == SRT_ERROR) {
             // Never include secret contents in diagnostics.
             throw std::runtime_error("cannot configure passphrase");

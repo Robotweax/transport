@@ -47,6 +47,8 @@ struct SuiteMetrics {
     double listener_m1_m2_us = 0.0;
     double caller_m2_m3_us = 0.0;
     double listener_m3_us = 0.0;
+    double caller_km_us = 0.0;
+    double listener_km_us = 0.0;
     double listener_full_us = 0.0;
     double caller_full_us = 0.0;
     double global_full_cpu_pct = 0.0;
@@ -109,9 +111,10 @@ struct SuiteMetrics {
     double sum_listener_m1_m2_us = 0.0;
     double sum_caller_m2_m3_us = 0.0;
     double sum_listener_m3_us = 0.0;
+    double sum_caller_km_us = 0.0;
+    double sum_listener_km_us = 0.0;
     std::uint64_t sink = 0U;
 
-    const auto now = pa2::SteadyClock::now();
     for (std::size_t iter = 0; iter < warmup + iterations; ++iter) {
         pa2::PeerAuthenticationV2Handshake caller(provider);
         pa2::PeerAuthenticationV2Handshake listener(provider);
@@ -121,6 +124,7 @@ struct SuiteMetrics {
             return false;
         }
 
+        const auto now = pa2::SteadyClock::now();
         const auto t0 = Clock::now();
         auto m1 = caller.start_caller(now);
         const auto t1 = Clock::now();
@@ -158,34 +162,56 @@ struct SuiteMetrics {
             }
         }
         const auto t5 = Clock::now();
-        if (m3.outgoing.empty()
+        if (m3.outgoing.size() != 2U
             || caller.state()
                 != pa2::PeerAuthenticationV2Handshake::State::keys) {
             std::cerr << "caller M2->M3 failed for " << name << "\n";
             return false;
         }
 
+        // A full-duplex caller emits M3 followed by its initial KMREQ.
+        // Keep both listener replies and charge each receive to its own role.
         const auto t6 = Clock::now();
-        pa2::PeerAuthenticationV2Handshake::Result l_done {};
-        for (const auto& dgram : m3.outgoing) {
-            l_done = listener.receive(dgram, now);
-            if (l_done.error != Error::none) {
-                std::cerr << "listener M3/KM ingestion failed for " << name
-                          << "\n";
-                return false;
-            }
-        }
+        const auto listener_request = listener.receive(m3.outgoing[0], now);
         const auto t7 = Clock::now();
-        if (l_done.outgoing.empty()
-            || (listener.state()
-                    != pa2::PeerAuthenticationV2Handshake::State::keys
-                && listener.state()
-                    != pa2::PeerAuthenticationV2Handshake::State::connected)) {
-            std::cerr << "listener M3 verify failed for " << name << "\n";
+        const auto listener_response = listener.receive(m3.outgoing[1], now);
+        const auto t8 = Clock::now();
+        const auto single_reply = [](const auto& result) {
+            return !result.failed && result.error == Error::none
+                && result.outgoing.size() == 1U;
+        };
+        if (!single_reply(listener_request)
+            || !single_reply(listener_response)) {
+            std::cerr << "listener M3/KM exchange failed for " << name << "\n";
             return false;
         }
 
-        sink += m3.outgoing.front().size() + l_done.outgoing.front().size();
+        const auto t9 = Clock::now();
+        const auto caller_response =
+            caller.receive(listener_request.outgoing.front(), now);
+        const auto caller_done =
+            caller.receive(listener_response.outgoing.front(), now);
+        const auto t10 = Clock::now();
+        if (!single_reply(caller_response) || caller_done.failed
+            || caller_done.error != Error::none || !caller_done.outgoing.empty()
+            || !caller.connected()) {
+            std::cerr << "caller KM exchange failed for " << name << "\n";
+            return false;
+        }
+        const auto t11 = Clock::now();
+        const auto listener_done =
+            listener.receive(caller_response.outgoing.front(), now);
+        const auto t12 = Clock::now();
+        if (listener_done.failed || listener_done.error != Error::none
+            || !listener_done.outgoing.empty() || !listener.connected()) {
+            std::cerr << "listener KM exchange failed for " << name << "\n";
+            return false;
+        }
+
+        sink += m3.outgoing.front().size() + m3.outgoing[1].size()
+            + listener_request.outgoing.front().size()
+            + listener_response.outgoing.front().size()
+            + caller_response.outgoing.front().size();
         if (iter >= warmup) {
             sum_caller_m1_us +=
                 std::chrono::duration<double, std::micro>(t1 - t0).count();
@@ -195,6 +221,11 @@ struct SuiteMetrics {
                 std::chrono::duration<double, std::micro>(t5 - t4).count();
             sum_listener_m3_us +=
                 std::chrono::duration<double, std::micro>(t7 - t6).count();
+            sum_caller_km_us +=
+                std::chrono::duration<double, std::micro>(t10 - t9).count();
+            sum_listener_km_us += std::chrono::duration<double, std::micro>(
+                (t8 - t7) + (t12 - t11))
+                                      .count();
         }
     }
 
@@ -205,8 +236,12 @@ struct SuiteMetrics {
     out.listener_m1_m2_us = sum_listener_m1_m2_us / denom;
     out.caller_m2_m3_us = sum_caller_m2_m3_us / denom;
     out.listener_m3_us = sum_listener_m3_us / denom;
-    out.listener_full_us = out.listener_m1_m2_us + out.listener_m3_us;
-    out.caller_full_us = out.caller_m1_us + out.caller_m2_m3_us;
+    out.caller_km_us = sum_caller_km_us / denom;
+    out.listener_km_us = sum_listener_km_us / denom;
+    out.listener_full_us =
+        out.listener_m1_m2_us + out.listener_m3_us + out.listener_km_us;
+    out.caller_full_us =
+        out.caller_m1_us + out.caller_m2_m3_us + out.caller_km_us;
     const double global_rate =
         static_cast<double>(ListenerAdmissionBudget::global_per_second);
     const double source_rate =
@@ -227,6 +262,8 @@ void print_suite_json(const SuiteMetrics& m, bool trailing_comma)
               << "      \"listener_m1_m2_us\": " << m.listener_m1_m2_us << ",\n"
               << "      \"caller_m2_m3_us\": " << m.caller_m2_m3_us << ",\n"
               << "      \"listener_m3_us\": " << m.listener_m3_us << ",\n"
+              << "      \"caller_km_us\": " << m.caller_km_us << ",\n"
+              << "      \"listener_km_us\": " << m.listener_km_us << ",\n"
               << "      \"listener_full_handshake_us\": " << m.listener_full_us
               << ",\n"
               << "      \"caller_full_handshake_us\": " << m.caller_full_us
@@ -252,6 +289,8 @@ void print_suite_text(const SuiteMetrics& m)
         << " us/hs (" << (1'000'000.0 / m.listener_m1_m2_us) << " hs/s/core)\n"
         << "    caller M2->M3            : " << m.caller_m2_m3_us << " us/hs\n"
         << "    listener M3+KM0          : " << m.listener_m3_us << " us/hs\n"
+        << "    caller KM processing     : " << m.caller_km_us << " us/hs\n"
+        << "    listener KM processing   : " << m.listener_km_us << " us/hs\n"
         << "    listener full handshake  : " << m.listener_full_us << " us/hs ("
         << (1'000'000.0 / m.listener_full_us) << " hs/s/core)\n"
         << "    caller full handshake    : " << m.caller_full_us << " us/hs ("

@@ -28,6 +28,7 @@ cmake -S . -B build-v2 \
   -DROBOTWEAX_SRT_BUILD_TOOLS=ON \
   -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
   -DROBOTWEAX_SRT_BUILD_BENCHMARKS=ON
+cmake --build build-v2 --parallel
 ```
 
 - When `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=OFF` (the default on every
@@ -45,8 +46,8 @@ cmake -S . -B build-v2 \
 
 | Suite name | Constant | Wire ID | Classical KEM | PQ KEM | KDF / MAC |
 | --- | --- | --- | --- | --- | --- |
-| `x25519-mlkem768` | `ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_X25519_MLKEM768` | `0x0002` | X25519 | ML-KEM-768 | HKDF-SHA384 / HMAC-SHA384 |
-| `p384-mlkem1024` | `ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_P384_MLKEM1024` | `0x0003` | P-384 | ML-KEM-1024 | HKDF-SHA384 / HMAC-SHA384 |
+| `x25519-mlkem768` | `ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_X25519_MLKEM768_SHA384` | `0x0002` | X25519 | ML-KEM-768 | HKDF-SHA384 / HMAC-SHA384 |
+| `p384-mlkem1024` | `ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_P384_MLKEM1024_SHA384` | `0x0003` | P-384 | ML-KEM-1024 | HKDF-SHA384 / HMAC-SHA384 |
 
 Both suites derive 256-bit traffic keys (`AES-256-GCM`) wrapped with `AES-256-KW`
 and authenticate every runtime control packet under directional 384-bit
@@ -103,14 +104,13 @@ Declared in `<srt/srt.h>` (values `0x01000033` through `0x0100003a`):
 ### Generating keys and computing key IDs (`robotweax_srt_peer_auth_keygen`)
 
 ```sh
-# Generate hybrid X25519 + ML-KEM-768 identity keypair (0600 private seed + public key)
+# Generate separate caller and listener identities using the same suite.
 ./build-v2/robotweax_srt_peer_auth_keygen generate \
   --suite x25519-mlkem768 \
   --key-out caller.key --pub-out caller.pub
 
-# Generate CNSA 2.0-aligned P-384 + ML-KEM-1024 identity keypair
 ./build-v2/robotweax_srt_peer_auth_keygen generate \
-  --suite p384-mlkem1024 \
+  --suite x25519-mlkem768 \
   --key-out listener.key --pub-out listener.pub
 
 # Derive public key from an existing v2 private key file, or compute its 32-byte key_id
@@ -125,8 +125,14 @@ hex characters for `x25519-mlkem768`; `112` bytes raw / `224` hex characters for
 
 ### Live UDP/SRT bridge (`robotweax_srt_udp_bridge`)
 
-See [Live UDP/SRT bridge](udp-srt-bridge.md) for general bridge options. To run
-a PEERAUTH v2-KEM link:
+Run the listener and caller below in separate terminals after generating the
+two identities above. For P-384, use `p384-mlkem1024` for both identities and
+`v2-p384-mlkem1024` for both bridge processes. To add a PSK, pass
+`--passphrase-env VAR` on both ends with the same 32–64 byte value.
+
+The v2 bridge rejects `--arq-first` and `--packet-filter` because its live
+transport does not generate FEC parity. See [Live UDP/SRT bridge](udp-srt-bridge.md)
+for general options.
 
 ```sh
 # Listener (receive over SRT, forward to UDP)
@@ -136,7 +142,7 @@ a PEERAUTH v2-KEM link:
   --peer-auth-key-file listener.key \
   --peer-auth-trusted-file caller.pub
 
-# Caller (receive from UDP, send over SRT; --passphrase-env adds an optional 32..64 B hybrid PSK)
+# Caller (receive from UDP, send over SRT)
 ./build-v2/robotweax_srt_udp_bridge send \
   --srt-host 127.0.0.1 --srt-port 9000 --udp-host 127.0.0.1 --udp-port 5001 \
   --peer-auth v2-x25519-mlkem768 \
@@ -144,21 +150,21 @@ a PEERAUTH v2-KEM link:
   --peer-auth-trusted-file listener.pub
 ```
 
-`--peer-auth-trusted-file` accepts either raw/hex `static_pk_t || static_ek_pq`
-pin files (one per line or raw binary) or a canonical `sim-binding-set-2` binary
+`--peer-auth-trusted-file` accepts one `static_pk_t || static_ek_pq` pin
+as raw bytes or a single hex string, or a canonical `sim-binding-set-2` binary
 file. Once authenticated, the `CONNECTED` status line includes the verified
 64-hex-character `peer_key_id=`.
 
 ## Verification, formal models, fuzzing, and benchmarks
 
 - **Unit, KAT, allocation, runtime, and live socket tests:**
-  Run `ctest --test-dir build-v2 -R peer_auth_v2`.
+  Run `ctest --test-dir build-v2 -R "peer_auth_(v2|keygen)" --output-on-failure`.
 - **Formal Dolev-Yao verification (ProVerif 2.05):**
   `formal/peer_authentication_v2_kem.pv`, `formal/peer_authentication_v2_pfs.pv`
   (hybrid PFS under both classical-DH compromise and PQ-KEM compromise), and
   `formal/peer_authentication_v2_group_bound.pv`, plus three minimal-diff
   non-vacuity mutants under `formal/mutants/`, verified by
-  `tools/run_proverif.py --manifest formal/manifest.json`.
+  `python3 tools/run_proverif.py --manifest formal/manifest.json --proverif /path/to/proverif --all`.
 - **LibFuzzer + ASan/UBSan targets:**
   `fuzz_peerauth_v2` (wire codecs, `sim-binding-set-2`, `ACP1 v2`, `KMREQ_V2`/
   `KMRSP_V2`, and two-sided handshake state machine) and `fuzz_flight_assembler`
@@ -167,8 +173,11 @@ file. Once authenticated, the `CONNECTED` status line includes the verified
   `-DROBOTWEAX_SRT_BUILD_FUZZERS=ON`.
 - **Admission CPU benchmark:**
   `./build-v2/robotweax_srt_peer_auth_v2_kem_benchmark --iterations 200` (and
-  `--json`) measures full Caller and Listener handshake costs for both suites
-  against `ListenerAdmissionBudget`.
+  `--json`) measures in-process caller and listener work through both initial
+  KMREQ/KMRSP exchanges. Each sample requires both peers to reach the connected
+  state. The reported CPU percentages estimate single-core utilization from
+  elapsed processing time at the rates in `ListenerAdmissionBudget`. They
+  exclude network delays and socket setup.
 
 ## Scope and limitations
 

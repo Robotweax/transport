@@ -695,8 +695,49 @@ def run_peer_auth_bridge(demo: Path, keygen: Path) -> None:
         run_case("passwordless", reverse=False, use_env_key_for_sender=True, untrusted_peer=True)
 
 
+def check_v2_rejection(caller: Peer, listener: Peer) -> None:
+    # Both negative cases silently discard setup before admission. Require
+    # SRT_ENOSERVER / SRT_REJ_TIMEOUT and no publication on either endpoint.
+    reason = "SRT connection setup failed, reject_reason=16"
+    expected = f"DISCONNECTED generation=0 srt_error=1001 reason={reason}"
+    lines = [line.strip() for line in caller.lines]
+    if (caller.process.returncode != 1 or expected not in lines
+            or f"ERROR {reason}" not in lines):
+        raise AssertionError(
+            f"unexpected v2 setup failure (exit={caller.process.returncode}): {lines}"
+        )
+    for peer in (caller, listener):
+        if peer.reader.is_alive() or any(line.startswith("CONNECTED") for line in peer.lines):
+            raise AssertionError(f"v2 rejection did not cleanly precede admission: {peer.lines}")
+
+
 def run_peer_auth_v2_bridge(demo: Path, keygen: Path) -> None:
     """Exercise PEERAUTH v2-KEM suites end-to-end through srt_udp_bridge."""
+    for mode in ("v2-x25519-mlkem768", "v2-p384-mlkem1024"):
+        for extra in (
+            ["--arq-first"],
+            ["--packet-filter", "fec,cols:8,rows:8,layout:even,arq:always"],
+        ):
+            result = subprocess.run(
+                [str(demo), "send", "--udp-port", "5001", "--srt-port", "9000",
+                 "--peer-auth", mode, "--peer-auth-key-file", "unused.key",
+                 "--peer-auth-trusted-file", "unused.pub", *extra],
+                capture_output=True, text=True, timeout=5,
+            )
+            if result.returncode != 1 or "peer-auth v2 does not support" not in result.stderr:
+                raise AssertionError(f"expected v2 FEC option rejection: {result.stderr}")
+        for size in (31, 65):
+            result = subprocess.run(
+                [str(demo), "receive", "--udp-port", "5000", "--srt-port", "9000",
+                 "--peer-auth", mode, "--peer-auth-key-file", "unused.key",
+                 "--peer-auth-trusted-file", "unused.pub",
+                 "--passphrase-env", "ROBOTWEAX_BRIDGE_V2_PSK"],
+                env={**os.environ, "ROBOTWEAX_BRIDGE_V2_PSK": "x" * size},
+                capture_output=True, text=True, timeout=5,
+            )
+            if result.returncode != 1 or "32..64 bytes" not in result.stderr:
+                raise AssertionError(f"expected v2 PSK size rejection: {result.stderr}")
+
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
 
@@ -811,27 +852,31 @@ def run_peer_auth_v2_bridge(demo: Path, keygen: Path) -> None:
                         if not reverse:
                             receiver.wait_for("READY")
                         caller = receiver if reverse else sender
-                        if caller.process.wait(timeout=8) == 0:
-                            raise AssertionError("unauthenticated v2 peer was not rejected")
-                        return
-                    s_conn = sender.wait_for("CONNECTED")
-                    r_conn = receiver.wait_for("CONNECTED")
-                    if f"peer_auth={bridge_mode}" not in s_conn.split():
-                        raise AssertionError(f"missing peer_auth in sender: {s_conn}")
-                    if f"peer_auth={bridge_mode}" not in r_conn.split():
-                        raise AssertionError(f"missing peer_auth in receiver: {r_conn}")
-                    if f"peer_key_id={r_meta['key_id']}" not in s_conn.split():
-                        raise AssertionError(f"missing peer_key_id in sender: {s_conn}")
-                    if f"peer_key_id={s_meta['key_id']}" not in r_conn.split():
-                        raise AssertionError(f"missing peer_key_id in receiver: {r_conn}")
-                    for index in range(10):
-                        pkt = (b"\x47" + bytes([index]) * 187) * 7
-                        source.sendto(pkt, ("127.0.0.1", input_port))
-                        actual = sink.recv(65536)
-                        if actual != pkt:
-                            raise AssertionError(f"v2 payload mismatch at {index}")
+                        listener = sender if reverse else receiver
+                        caller.process.wait(timeout=8)
+                        if listener.process.poll() is not None:
+                            raise AssertionError(f"listener exited during rejection: {listener.lines}")
+                    else:
+                        s_conn = sender.wait_for("CONNECTED")
+                        r_conn = receiver.wait_for("CONNECTED")
+                        if f"peer_auth={bridge_mode}" not in s_conn.split():
+                            raise AssertionError(f"missing peer_auth in sender: {s_conn}")
+                        if f"peer_auth={bridge_mode}" not in r_conn.split():
+                            raise AssertionError(f"missing peer_auth in receiver: {r_conn}")
+                        if f"peer_key_id={r_meta['key_id']}" not in s_conn.split():
+                            raise AssertionError(f"missing peer_key_id in sender: {s_conn}")
+                        if f"peer_key_id={s_meta['key_id']}" not in r_conn.split():
+                            raise AssertionError(f"missing peer_key_id in receiver: {r_conn}")
+                        for index in range(10):
+                            pkt = (b"\x47" + bytes([index]) * 187) * 7
+                            source.sendto(pkt, ("127.0.0.1", input_port))
+                            actual = sink.recv(65536)
+                            if actual != pkt:
+                                raise AssertionError(f"v2 payload mismatch at {index}")
                 finally:
                     close_peers(peers)
+                if wrong_psk or untrusted_peer:
+                    check_v2_rejection(caller, listener)
 
         run_v2_case("x25519-mlkem768", "v2-x25519-mlkem768", reverse=False)
         run_v2_case("x25519-mlkem768", "v2-x25519-mlkem768", reverse=True, use_env_key_for_sender=True)
