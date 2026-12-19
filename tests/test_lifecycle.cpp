@@ -348,18 +348,19 @@ TEST(lifecycle_concurrent_close_and_lookup_preserve_inflight_ownership)
     REQUIRE_EQ(srt_cleanup(), 0);
 }
 
-TEST(lifecycle_handle_permutation_never_recycles_ids)
+TEST(lifecycle_handle_permutation_never_recycles_ids_within_an_epoch)
 {
     using robotweax::srt::compat::HandleSpace;
     using robotweax::srt::compat::next_registry_handle;
+    using robotweax::srt::compat::registry_handle_may_repeat;
     using robotweax::srt::compat::registry_handle_space;
     // A permutation cannot repeat; this checks the construction on a prefix
     // and that both handle spaces are keyed independently.
     constexpr std::uint32_t prefix = 1U << 17;
     std::vector<SRTSOCKET> sockets;
     std::vector<SRTSOCKET> groups;
-    std::uint32_t socket_index = 0;
-    std::uint32_t group_index = 0;
+    std::uint64_t socket_index = 0;
+    std::uint64_t group_index = 0;
     while (sockets.size() < prefix) {
         const SRTSOCKET handle =
             next_registry_handle(HandleSpace::socket, socket_index);
@@ -374,14 +375,229 @@ TEST(lifecycle_handle_permutation_never_recycles_ids)
     REQUIRE(
         std::adjacent_find(sockets.begin(), sockets.end()) == sockets.end());
 
-    // The last position may be the one that maps to zero; after it the space
-    // is exhausted and allocation fails instead of wrapping around.
-    std::uint32_t last = registry_handle_space - 1U;
+    // The first epoch's positions are unchanged by the epoch input.
+    std::uint64_t replay_index = 0;
+    std::vector<SRTSOCKET> replay;
+    while (replay.size() < 64U) {
+        replay.push_back(
+            next_registry_handle(HandleSpace::socket, replay_index));
+    }
+    std::uint64_t again_index = 0;
+    for (const SRTSOCKET expected : replay) {
+        REQUIRE_EQ(
+            next_registry_handle(HandleSpace::socket, again_index), expected);
+    }
+
+    // The last position of an epoch may be the one that maps to zero. After
+    // it, allocation continues in the next epoch instead of failing for the
+    // rest of the process lifetime.
+    std::uint64_t last = registry_handle_space - 1U;
     (void)next_registry_handle(HandleSpace::socket, last);
-    REQUIRE_EQ(last, registry_handle_space);
-    REQUIRE_EQ(
-        next_registry_handle(HandleSpace::socket, last), SRT_INVALID_SOCK);
-    REQUIRE_EQ(last, registry_handle_space);
+    REQUIRE(last >= registry_handle_space);
+    REQUIRE(!registry_handle_may_repeat(registry_handle_space));
+    std::uint64_t next_epoch_index = registry_handle_space;
+    std::vector<SRTSOCKET> next_epoch;
+    while (next_epoch.size() < prefix) {
+        const SRTSOCKET handle =
+            next_registry_handle(HandleSpace::socket, next_epoch_index);
+        REQUIRE(handle > 0 && handle < SRTGROUP_MASK);
+        REQUIRE(registry_handle_may_repeat(next_epoch_index));
+        next_epoch.push_back(handle);
+    }
+    // A later epoch is a different permutation, and is itself repeat-free.
+    REQUIRE(!std::equal(replay.begin(), replay.end(), next_epoch.begin()));
+    std::sort(next_epoch.begin(), next_epoch.end());
+    REQUIRE(std::adjacent_find(next_epoch.begin(), next_epoch.end())
+        == next_epoch.end());
+}
+
+TEST(lifecycle_socket_creation_survives_handle_epoch_rollover)
+{
+    namespace hooks = robotweax::srt::compat::registry_test;
+    using robotweax::srt::compat::ClosedHandleHistory;
+    using robotweax::srt::compat::registry_handle_space;
+    REQUIRE_EQ(srt_startup(), 0);
+    std::uint64_t saved_index = 0;
+    bool captured_index = false;
+    struct IndexRestore {
+        std::uint64_t& saved;
+        bool& captured;
+        void reset() noexcept
+        {
+            hooks::socket_index_saved = nullptr;
+            hooks::socket_index_override.reset();
+            if (captured) {
+                captured = false;
+                hooks::socket_index_override = saved;
+                const SRTSOCKET probe = srt_create_socket();
+                hooks::socket_index_override.reset();
+                if (probe != SRT_INVALID_SOCK) {
+                    (void)srt_close(probe);
+                }
+            }
+        }
+        ~IndexRestore()
+        {
+            reset();
+        }
+    } restore {saved_index, captured_index};
+
+    const SRTSOCKET before = srt_create_socket();
+    REQUIRE(before != SRT_INVALID_SOCK);
+
+    // Jump to the last few positions of the first epoch. Sockets created
+    // across the boundary must stay valid, distinct and usable; before the
+    // epoch input, every creation after the boundary failed until restart.
+    hooks::socket_index_saved = &saved_index;
+    hooks::socket_index_override = registry_handle_space - 8U;
+    std::vector<SRTSOCKET> created;
+    for (int count = 0; count < 64; ++count) {
+        const SRTSOCKET socket = srt_create_socket();
+        captured_index = true;
+        REQUIRE(socket != SRT_INVALID_SOCK);
+        REQUIRE(socket > 0 && socket < SRTGROUP_MASK);
+        REQUIRE(socket != before);
+        REQUIRE_EQ(srt_getsockstate(socket), SRTS_INIT);
+        created.push_back(socket);
+    }
+    std::vector<SRTSOCKET> sorted = created;
+    std::sort(sorted.begin(), sorted.end());
+    REQUIRE(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end());
+    for (const SRTSOCKET socket : created) {
+        REQUIRE_EQ(srt_close(socket), 0);
+    }
+
+    // Deterministically exercise the later-epoch collision checks: skip a live
+    // handle, skip a closed handle still in ClosedHandleHistory, and reissue it
+    // once evicted from that bounded history.
+    constexpr std::uint64_t collision_pos =
+        static_cast<std::uint64_t>(registry_handle_space) + 128U;
+    hooks::socket_index_override = collision_pos;
+    const SRTSOCKET target = srt_create_socket();
+    REQUIRE(target != SRT_INVALID_SOCK);
+    REQUIRE_EQ(srt_getsockstate(target), SRTS_INIT);
+
+    hooks::socket_index_override = collision_pos;
+    const SRTSOCKET skipped_live = srt_create_socket();
+    REQUIRE(skipped_live != SRT_INVALID_SOCK);
+    REQUIRE(skipped_live != target);
+
+    REQUIRE_EQ(srt_close(target), 0);
+    REQUIRE_EQ(srt_getsockstate(target), SRTS_CLOSED);
+
+    hooks::socket_index_override = collision_pos;
+    const SRTSOCKET skipped_closed = srt_create_socket();
+    REQUIRE(skipped_closed != SRT_INVALID_SOCK);
+    REQUIRE(skipped_closed != target);
+    REQUIRE(skipped_closed != skipped_live);
+
+    REQUIRE_EQ(srt_close(skipped_live), 0);
+    REQUIRE_EQ(srt_close(skipped_closed), 0);
+    for (std::size_t i = 0; i < ClosedHandleHistory::capacity; ++i) {
+        const SRTSOCKET churn = srt_create_socket();
+        REQUIRE(churn != SRT_INVALID_SOCK);
+        REQUIRE(churn != target);
+        REQUIRE_EQ(srt_close(churn), 0);
+    }
+    REQUIRE_EQ(srt_getsockstate(target), SRTS_NONEXIST);
+
+    hooks::socket_index_override = collision_pos;
+    const SRTSOCKET reissued = srt_create_socket();
+    REQUIRE_EQ(reissued, target);
+    REQUIRE_EQ(srt_getsockstate(reissued), SRTS_INIT);
+    REQUIRE_EQ(srt_close(reissued), 0);
+
+    REQUIRE_EQ(srt_getsockstate(before), SRTS_INIT);
+    REQUIRE_EQ(srt_close(before), 0);
+    restore.reset();
+    REQUIRE_EQ(srt_cleanup(), 0);
+}
+
+TEST(lifecycle_group_creation_survives_handle_epoch_rollover)
+{
+    namespace hooks = robotweax::srt::compat::registry_test;
+    using robotweax::srt::compat::ClosedHandleHistory;
+    using robotweax::srt::compat::registry_handle_space;
+    REQUIRE_EQ(srt_startup(), 0);
+    std::uint64_t saved_index = 0;
+    bool captured_index = false;
+    struct IndexRestore {
+        std::uint64_t& saved;
+        bool& captured;
+        void reset() noexcept
+        {
+            hooks::group_index_saved = nullptr;
+            hooks::group_index_override.reset();
+            if (captured) {
+                captured = false;
+                hooks::group_index_override = saved;
+                const SRTSOCKET probe = srt_create_group(SRT_GTYPE_BROADCAST);
+                hooks::group_index_override.reset();
+                if (probe != SRT_INVALID_SOCK) {
+                    (void)srt_close(probe);
+                }
+            }
+        }
+        ~IndexRestore()
+        {
+            reset();
+        }
+    } restore {saved_index, captured_index};
+
+    hooks::group_index_saved = &saved_index;
+    hooks::group_index_override = registry_handle_space - 4U;
+    std::vector<SRTSOCKET> created;
+    for (int count = 0; count < 16; ++count) {
+        const SRTSOCKET group = srt_create_group(SRT_GTYPE_BROADCAST);
+        captured_index = true;
+        REQUIRE(group != SRT_INVALID_SOCK);
+        REQUIRE((group & SRTGROUP_MASK) != 0);
+        created.push_back(group);
+    }
+    std::vector<SRTSOCKET> sorted = created;
+    std::sort(sorted.begin(), sorted.end());
+    REQUIRE(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end());
+    for (const SRTSOCKET group : created) {
+        REQUIRE_EQ(srt_close(group), 0);
+    }
+
+    constexpr std::uint64_t collision_pos =
+        static_cast<std::uint64_t>(registry_handle_space) + 128U;
+    hooks::group_index_override = collision_pos;
+    const SRTSOCKET target = srt_create_group(SRT_GTYPE_BROADCAST);
+    REQUIRE(target != SRT_INVALID_SOCK);
+
+    hooks::group_index_override = collision_pos;
+    const SRTSOCKET skipped_live = srt_create_group(SRT_GTYPE_BROADCAST);
+    REQUIRE(skipped_live != SRT_INVALID_SOCK);
+    REQUIRE(skipped_live != target);
+
+    REQUIRE_EQ(srt_close(target), 0);
+    REQUIRE_EQ(srt_getsockstate(target), SRTS_CLOSED);
+
+    hooks::group_index_override = collision_pos;
+    const SRTSOCKET skipped_closed = srt_create_group(SRT_GTYPE_BROADCAST);
+    REQUIRE(skipped_closed != SRT_INVALID_SOCK);
+    REQUIRE(skipped_closed != target);
+    REQUIRE(skipped_closed != skipped_live);
+
+    REQUIRE_EQ(srt_close(skipped_live), 0);
+    REQUIRE_EQ(srt_close(skipped_closed), 0);
+    for (std::size_t i = 0; i < ClosedHandleHistory::capacity; ++i) {
+        const SRTSOCKET churn = srt_create_group(SRT_GTYPE_BROADCAST);
+        REQUIRE(churn != SRT_INVALID_SOCK);
+        REQUIRE(churn != target);
+        REQUIRE_EQ(srt_close(churn), 0);
+    }
+    REQUIRE_EQ(srt_getsockstate(target), SRTS_NONEXIST);
+
+    hooks::group_index_override = collision_pos;
+    const SRTSOCKET reissued = srt_create_group(SRT_GTYPE_BROADCAST);
+    REQUIRE_EQ(reissued, target);
+    REQUIRE_EQ(srt_close(reissued), 0);
+
+    restore.reset();
+    REQUIRE_EQ(srt_cleanup(), 0);
 }
 
 TEST(lifecycle_socket_and_group_identities_are_unpredictable)

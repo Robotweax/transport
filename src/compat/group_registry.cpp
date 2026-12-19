@@ -10,6 +10,9 @@
 #include "compat/error_state.hpp"
 #include "compat/readiness.hpp"
 #include "compat/socket_registry.hpp"
+#ifdef ROBOTWEAX_SRT_REGISTRY_TEST_HOOKS
+#include "compat/socket_registry_test_hooks.hpp"
+#endif
 #include "compat/transport_runtime.hpp"
 #include "robotweax/srt/sequence.hpp"
 
@@ -168,27 +171,44 @@ GroupRegistry& GroupRegistry::instance() noexcept
     return ProcessOwned<GroupRegistry>::get();
 }
 
-namespace {
-
-// Group handles carry SRTGROUP_MASK on top of a permuted base. The permutation
-// never repeats a base; the lookup only guards the registry invariant.
-[[nodiscard]] SRTSOCKET next_group_handle(
-    const std::unordered_map<SRTSOCKET, std::shared_ptr<GroupRecord>>& groups,
-    std::uint32_t& index) noexcept
+// Group handles carry SRTGROUP_MASK on top of a permuted base. Within the
+// first epoch the permutation never repeats a base and the lookup only guards
+// the registry invariant; later epochs skip a base that is live (including
+// private live receive groups) or whose closed status is still remembered.
+SRTSOCKET GroupRegistry::next_group_handle_locked() noexcept
 {
+#ifdef ROBOTWEAX_SRT_REGISTRY_TEST_HOOKS
+    if (registry_test::group_index_override.has_value()) {
+        if (registry_test::group_index_saved != nullptr) {
+            *registry_test::group_index_saved = next_group_index_;
+            registry_test::group_index_saved = nullptr;
+        }
+        next_group_index_ = *registry_test::group_index_override;
+        registry_test::group_index_override.reset();
+    }
+#endif
     for (;;) {
-        const SRTSOCKET base = next_registry_handle(HandleSpace::group, index);
+        const SRTSOCKET base =
+            next_registry_handle(HandleSpace::group, next_group_index_);
         if (base == SRT_INVALID_SOCK) {
             return SRT_INVALID_SOCK;
         }
         const SRTSOCKET candidate = base | SRTGROUP_MASK;
-        if (groups.find(candidate) == groups.end()) {
-            return candidate;
+        if (groups_.find(candidate) != groups_.end()) {
+            continue;
         }
+#ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
+        if (live_groups_.find(candidate) != live_groups_.end()) {
+            continue;
+        }
+#endif
+        if (registry_handle_may_repeat(next_group_index_)
+            && closed_handles_.contains(candidate)) {
+            continue;
+        }
+        return candidate;
     }
 }
-
-} // namespace
 
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
 int32_t GroupRegistry::reserve_live_member(SRTSOCKET listener,
@@ -248,8 +268,7 @@ int32_t GroupRegistry::reserve_live_member(SRTSOCKET listener,
 
     if (group != live_groups_.end())
         return ROBOTWEAX_SRT_PRIVATE_AG1_STALE;
-    snapshot.listener_group_socket =
-        next_group_handle(groups_, next_group_index_);
+    snapshot.listener_group_socket = next_group_handle_locked();
     if (snapshot.listener_group_socket == SRT_INVALID_SOCK
         || next_generation_ == 0)
         return ROBOTWEAX_SRT_PRIVATE_AG1_RESOURCE;
@@ -500,8 +519,7 @@ SRTSOCKET GroupRegistry::create(SRT_GROUP_TYPE type) noexcept
         if (!initial_sequence) {
             return SRT_INVALID_SOCK;
         }
-        const SRTSOCKET candidate =
-            next_group_handle(groups_, next_group_index_);
+        const SRTSOCKET candidate = next_group_handle_locked();
         if (candidate == SRT_INVALID_SOCK) {
             return SRT_INVALID_SOCK;
         }
@@ -2112,8 +2130,7 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
         }
 #endif
 
-        const SRTSOCKET candidate =
-            next_group_handle(groups_, next_group_index_);
+        const SRTSOCKET candidate = next_group_handle_locked();
         if (candidate == SRT_INVALID_SOCK) {
             return false;
         }
@@ -2316,8 +2333,7 @@ bool GroupRegistry::prepare_dispatch(SRTSOCKET listener,
             return true;
         }
 
-        const SRTSOCKET candidate =
-            next_group_handle(groups_, next_group_index_);
+        const SRTSOCKET candidate = next_group_handle_locked();
         if (candidate == SRT_INVALID_SOCK) {
             return false;
         }

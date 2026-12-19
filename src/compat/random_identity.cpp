@@ -62,9 +62,11 @@ public:
         return value;
     }
 
-    // Keyed permutation of [0, registry_handle_space) per handle space.
+    // Keyed permutation of [0, registry_handle_space) per handle space and
+    // epoch. Distinct epochs feed distinct round-function inputs, so each is
+    // an independent permutation under the same key.
     [[nodiscard]] std::optional<std::uint32_t> permute(
-        HandleSpace space, std::uint32_t value) noexcept
+        HandleSpace space, std::uint32_t epoch, std::uint32_t value) noexcept
     {
         std::lock_guard lock(mutex_);
         if (!seed_locked()) {
@@ -73,7 +75,8 @@ public:
         std::uint32_t left = value >> handle_half_bits;
         std::uint32_t right = value & handle_half_mask;
         for (std::uint8_t round = 0; round < handle_rounds; ++round) {
-            const auto mixed = round_function_locked(space, round, right);
+            const auto mixed =
+                round_function_locked(space, epoch, round, right);
             if (!mixed) {
                 return std::nullopt;
             }
@@ -156,16 +159,22 @@ private:
         return true;
     }
 
-    // AES_k(space || round || value) truncated to one half. CTR over one zero
-    // block with the encoded input as counter block yields exactly AES_k(x).
+    // AES_k(space || round || value || epoch) truncated to one half. CTR over
+    // one zero block with the encoded input as counter block yields exactly
+    // AES_k(x). Epoch zero encodes as the pre-epoch input.
     [[nodiscard]] std::optional<std::uint32_t> round_function_locked(
-        HandleSpace space, std::uint8_t round, std::uint32_t value) noexcept
+        HandleSpace space, std::uint32_t epoch, std::uint8_t round,
+        std::uint32_t value) noexcept
     {
         Block input {};
         input[0] = static_cast<std::byte>(space);
         input[1] = static_cast<std::byte>(round);
         input[2] = static_cast<std::byte>((value >> 8U) & 0xffU);
         input[3] = static_cast<std::byte>(value & 0xffU);
+        input[4] = static_cast<std::byte>((epoch >> 24U) & 0xffU);
+        input[5] = static_cast<std::byte>((epoch >> 16U) & 0xffU);
+        input[6] = static_cast<std::byte>((epoch >> 8U) & 0xffU);
+        input[7] = static_cast<std::byte>(epoch & 0xffU);
         Block output {};
         if (permutation_cipher_->transform(input, output, output)
             != Error::none) {
@@ -206,12 +215,18 @@ bool prepare_random_identity() noexcept
     return IdentityGenerator::instance().prepare();
 }
 
-SRTSOCKET next_registry_handle(HandleSpace space, std::uint32_t& index) noexcept
+SRTSOCKET next_registry_handle(HandleSpace space, std::uint64_t& index) noexcept
 {
-    // Position zero of the permutation maps somewhere; the one position that
-    // maps to zero is skipped, leaving registry_handle_space - 1 handles.
-    while (index < registry_handle_space) {
-        const auto handle = IdentityGenerator::instance().permute(space, index);
+    // Position zero of a permutation maps somewhere; the one position that
+    // maps to zero is skipped, leaving registry_handle_space - 1 handles per
+    // epoch. The epoch is the position above the 30-bit space.
+    while (index < registry_handle_positions) {
+        const auto epoch =
+            static_cast<std::uint32_t>(index / registry_handle_space);
+        const auto value =
+            static_cast<std::uint32_t>(index % registry_handle_space);
+        const auto handle =
+            IdentityGenerator::instance().permute(space, epoch, value);
         if (!handle) {
             return SRT_INVALID_SOCK;
         }
