@@ -46,6 +46,10 @@ class ListenerRuntime;
 class ConnectHandshakeOperation;
 class GroupAdmissionWatch;
 class PreparedGroupMember;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+class PeerAuthV2ConnectionRuntime;
+class PeerAuthV2ListenerRuntime;
+#endif
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_HYBRID_CONTROL
 namespace hybrid {
 struct StartupOptions;
@@ -207,6 +211,8 @@ struct SocketRecord {
     PeerAuthV2SocketOptions peer_auth_v2_options {};
     std::shared_ptr<peer_authentication_v2::PeerAuthenticationV2Session>
         peer_auth_v2_session;
+    std::shared_ptr<PeerAuthV2ConnectionRuntime> peer_auth_v2_runtime;
+    std::shared_ptr<PeerAuthV2ListenerRuntime> peer_auth_v2_listener_runtime;
 
     // Extracts credentials for destruction strictly outside SocketRecord::mutex.
     [[nodiscard]] std::shared_ptr<
@@ -222,8 +228,6 @@ struct SocketRecord {
         return displaced;
     }
 #endif
-    // The public transport does not yet drive the v2 handshake. Check under
-    // mutex both before binding and when committing a caller or listener.
     [[nodiscard]] bool peer_auth_v2_requested() const noexcept
     {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2

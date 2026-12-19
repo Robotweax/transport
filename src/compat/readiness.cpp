@@ -3,6 +3,9 @@
 #include "compat/process_owned.hpp"
 
 #include "compat/socket_registry.hpp"
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#include "compat/peer_authentication_v2_transport.hpp"
+#endif
 
 #include <atomic>
 #include <condition_variable>
@@ -274,6 +277,9 @@ SocketReadinessSnapshot socket_readiness(SRTSOCKET handle) noexcept
     SocketReadinessSnapshot readiness{};
     readiness.exists = true;
     std::shared_ptr<ConnectionRuntime> runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    std::shared_ptr<PeerAuthV2ConnectionRuntime> v2_runtime;
+#endif
     SRT_SOCKSTATUS state = SRTS_NONEXIST;
     int connect_error = SRT_SUCCESS;
     std::size_t pending_accepts = 0;
@@ -281,6 +287,9 @@ SocketReadinessSnapshot socket_readiness(SRTSOCKET handle) noexcept
         std::lock_guard lock(socket->mutex);
         state = socket->state;
         runtime = socket->runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        v2_runtime = socket->peer_auth_v2_runtime;
+#endif
         connect_error = socket->connect_error;
         pending_accepts =
             socket->pending_accepts.load(std::memory_order_acquire);
@@ -304,6 +313,14 @@ SocketReadinessSnapshot socket_readiness(SRTSOCKET handle) noexcept
         connected.source = runtime->readiness_source();
         return connected;
     }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    if ((state == SRTS_CONNECTED || state == SRTS_BROKEN)
+        && v2_runtime != nullptr) {
+        auto connected = v2_runtime->readiness(state == SRTS_BROKEN);
+        connected.update_version = readiness.update_version;
+        return connected;
+    }
+#endif
     if (state == SRTS_BROKEN) {
         readiness.events = SRT_EPOLL_IN | SRT_EPOLL_OUT | SRT_EPOLL_ERR;
     } else if (state == SRTS_CLOSING || state == SRTS_CLOSED

@@ -658,6 +658,14 @@ Error PeerAuthenticationV2Handshake::init_operational_session(
     sess->peer_socket_id_ = peer_socket_id_;
     sess->negotiated_flow_window_ =
         std::min(m1_neg.flow_window_size, m2_neg.flow_window_size);
+    sess->negotiated_mtu_ = std::min(m1_neg.mtu, m2_neg.mtu);
+    sess->peer_srt_version_ =
+        config_.is_caller ? m2_neg.srt_version : m1_neg.srt_version;
+    try {
+        sess->peer_stream_id_ = m1_neg.stream_id;
+    } catch (...) {
+        return Error::cryptographic_failure;
+    }
     sess->local_initial_seq_31_ =
         config_.is_caller ? m1_neg.initial_seq_31 : m2_neg.initial_seq_31;
     sess->peer_initial_seq_31_ =
@@ -987,7 +995,9 @@ PeerAuthenticationV2Handshake::start_listener(
         for (const auto& pin : config_.trusted_pins) {
             pin_ids.push_back(pin.key_id);
         }
-        if (config_.outbound_nonce_registry != nullptr) {
+        if (config_.outbound_nonce_registry != nullptr
+            && constant_time_equal(
+                prefix.key_id_c, config_.local_credentials->key_id())) {
             active_nonces = config_.outbound_nonce_registry->snapshot();
         }
     } catch (...) {
@@ -2497,7 +2507,9 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
     policy.local_key_id = config_.listener_template.local_credentials->key_id();
     policy.trusted_pins = trusted_pin_ids_;
     const auto* registry = config_.listener_template.outbound_nonce_registry;
-    if (registry != nullptr && registry->contains(prefix.nonce_c)) {
+    if (registry != nullptr
+        && constant_time_equal(prefix.key_id_c, policy.local_key_id)
+        && registry->contains(prefix.nonce_c)) {
         out.error = Error::authentication_failure;
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;

@@ -12,6 +12,9 @@
 #ifdef ROBOTWEAX_SRT_PEERAUTH_TEST_HOOKS
 #include "peer_authentication_test_hooks.hpp"
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#include "compat/peer_authentication_v2_transport.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -1656,6 +1659,9 @@ int send_message(
         return fail(SRT_EINVALMSGAPI);
     }
     std::shared_ptr<ConnectionRuntime> runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    std::shared_ptr<PeerAuthV2ConnectionRuntime> v2_runtime;
+#endif
     bool blocking = true;
     std::int32_t timeout_milliseconds = -1;
     std::int32_t maximum_payload_size = 0;
@@ -1678,10 +1684,17 @@ int send_message(
             return fail(SRT_ECONNLOST);
         }
         if (socket->state != SRTS_CONNECTED
-            || socket->runtime == nullptr) {
+            || (socket->runtime == nullptr
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+                && socket->peer_auth_v2_runtime == nullptr
+#endif
+                )) {
             return fail(SRT_ENOCONN);
         }
         runtime = socket->runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        v2_runtime = socket->peer_auth_v2_runtime;
+#endif
         open_time = socket->open_time_microseconds;
         blocking = socket->public_options.send_synchronous;
         timeout_milliseconds =
@@ -1735,6 +1748,20 @@ int send_message(
         bytes = std::span {filtered}.first(*retained);
     }
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    if (v2_runtime != nullptr) {
+        if (local_control.msgttl >= 0 && v2_runtime->session() != nullptr
+            && !v2_runtime->session()->tx_rotation().late_drop_active) {
+            return fail(SRT_EINVALMSGAPI);
+        }
+        const auto result = message_api
+            ? v2_runtime->send_message(bytes, local_control.srctime,
+                  local_control.inorder != 0, blocking, timeout_milliseconds,
+                  local_control.msgttl)
+            : v2_runtime->send_stream(bytes, blocking, timeout_milliseconds);
+        return map_send_result(result, control);
+    }
+#endif
     auto result = message_api
         ? runtime->queue_message(bytes, local_control.srctime,
               local_control.inorder != 0, blocking, timeout_milliseconds,
@@ -1763,6 +1790,9 @@ int receive_message(
     }
 
     std::shared_ptr<ConnectionRuntime> runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    std::shared_ptr<PeerAuthV2ConnectionRuntime> v2_runtime;
+#endif
     bool blocking = true;
     std::int32_t timeout_milliseconds = -1;
     std::int32_t maximum_payload_size = 0;
@@ -1781,14 +1811,22 @@ int receive_message(
         // A terminal peer state does not invalidate already buffered input.
         // Let the runtime drain it before exposing message ECONNLOST or
         // stream EOF to the application.
-        if (socket->state == SRTS_BROKEN && socket->runtime == nullptr) {
+        const bool has_runtime = socket->runtime != nullptr
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+            || socket->peer_auth_v2_runtime != nullptr
+#endif
+            ;
+        if (socket->state == SRTS_BROKEN && !has_runtime) {
             return fail(SRT_ECONNLOST);
         }
         if ((socket->state != SRTS_CONNECTED && socket->state != SRTS_BROKEN)
-            || socket->runtime == nullptr) {
+            || !has_runtime) {
             return fail(SRT_ENOCONN);
         }
         runtime = socket->runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        v2_runtime = socket->peer_auth_v2_runtime;
+#endif
         blocking = socket->public_options.receive_synchronous;
         timeout_milliseconds =
             socket->public_options.receive_timeout_milliseconds;
@@ -1806,6 +1844,14 @@ int receive_message(
 
     auto bytes = std::as_writable_bytes(std::span{
         buffer, static_cast<std::size_t>(length)});
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    if (v2_runtime != nullptr) {
+        const auto result = message_api
+            ? v2_runtime->receive_message(bytes, blocking, timeout_milliseconds)
+            : v2_runtime->receive_stream(bytes, blocking, timeout_milliseconds);
+        return map_receive_result(result, control);
+    }
+#endif
     const auto result = message_api
         ? runtime->receive_message(bytes, blocking, timeout_milliseconds,
               ShortMessageBuffer::truncate_message)

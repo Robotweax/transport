@@ -12,6 +12,9 @@
 #include "compat/socket_io.hpp"
 #include "compat/socket_registry.hpp"
 #include "compat/statistics.hpp"
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#include "compat/peer_authentication_v2_transport.hpp"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -715,6 +718,10 @@ int srt_bistats(
     }
 
     std::shared_ptr<robotweax::srt::compat::ConnectionRuntime> runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    std::shared_ptr<robotweax::srt::compat::PeerAuthV2ConnectionRuntime>
+        v2_runtime;
+#endif
     {
         std::lock_guard lock(record->mutex);
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
@@ -736,14 +743,29 @@ int srt_bistats(
             robotweax::srt::compat::set_last_error(SRT_ECONNLOST);
             return SRT_ERROR;
         }
+        const bool has_runtime = record->runtime != nullptr
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+            || record->peer_auth_v2_runtime != nullptr
+#endif
+            ;
         if ((record->state != SRTS_CONNECTED && record->state != SRTS_BROKEN)
-            || record->runtime == nullptr) {
+            || !has_runtime) {
             robotweax::srt::compat::set_last_error(SRT_ENOCONN);
             return SRT_ERROR;
         }
         runtime = record->runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        v2_runtime = record->peer_auth_v2_runtime;
+#endif
     }
 
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    if (v2_runtime != nullptr) {
+        v2_runtime->populate_statistics(
+            *statistics, clear != 0, instantaneous != 0);
+        return 0;
+    }
+#endif
     robotweax::srt::compat::populate_trace_statistics(
         runtime->statistics(clear != 0, instantaneous != 0),
         *statistics);
@@ -879,6 +901,10 @@ int srt_getsndbuffer(
     }
 
     std::shared_ptr<robotweax::srt::compat::ConnectionRuntime> runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    std::shared_ptr<robotweax::srt::compat::PeerAuthV2ConnectionRuntime>
+        v2_runtime;
+#endif
     {
         std::lock_guard lock(record->mutex);
         if (record->state == SRTS_CLOSED) {
@@ -886,7 +912,23 @@ int srt_getsndbuffer(
             return SRT_ERROR;
         }
         runtime = record->runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        v2_runtime = record->peer_auth_v2_runtime;
+#endif
     }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    if (v2_runtime != nullptr) {
+        const auto status = v2_runtime->sender_buffer_status();
+        if (blocks != nullptr) {
+            *blocks = status.packets;
+        }
+        if (bytes != nullptr) {
+            *bytes = status.bytes;
+        }
+        return static_cast<int>(std::min<std::uint64_t>(status.milliseconds,
+            static_cast<std::uint64_t>(std::numeric_limits<int>::max())));
+    }
+#endif
     if (runtime == nullptr) {
         robotweax::srt::compat::set_last_error(SRT_ENOCONN);
         return SRT_ERROR;

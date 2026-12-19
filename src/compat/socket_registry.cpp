@@ -12,6 +12,9 @@
 #include "compat/ag1_observer.hpp"
 #include "compat/peer_authentication_signer.hpp"
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#include "compat/peer_authentication_v2_transport.hpp"
+#endif
 #include "compat/thread_name.hpp"
 #include "compat/process_owned.hpp"
 #include "compat/logging.hpp"
@@ -547,6 +550,10 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
     std::shared_ptr<ag1::PreparedWatch> live_ag1_watch;
     std::shared_ptr<ag1::PreparedMember> live_ag1_member;
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    std::shared_ptr<PeerAuthV2ConnectionRuntime> peer_auth_v2_runtime;
+    std::shared_ptr<PeerAuthV2ListenerRuntime> peer_auth_v2_listener_runtime;
+#endif
     bool synchronous_linger = false;
     bool asynchronous_linger = false;
     bool live_linger = false;
@@ -620,6 +627,11 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
             crypto = std::move(record->crypto);
             listener_inbox = std::move(record->listener_inbox);
             listener_runtime = std::move(record->listener_runtime);
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+            peer_auth_v2_runtime = std::move(record->peer_auth_v2_runtime);
+            peer_auth_v2_listener_runtime =
+                std::move(record->peer_auth_v2_listener_runtime);
+#endif
             connect_handshake_operation = record->connect_handshake_operation;
             default_crypto_provider().secure_erase(
                 record->listener_cookie_secret);
@@ -740,6 +752,16 @@ void shutdown_record(const std::shared_ptr<SocketRecord>& record,
         GroupRegistry::instance().forget_listener(
             static_cast<SRTSOCKET>(protocol_socket_id));
     }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    if (peer_auth_v2_listener_runtime != nullptr) {
+        peer_auth_v2_listener_runtime->close_listener();
+        peer_auth_v2_listener_runtime.reset();
+    }
+    if (peer_auth_v2_runtime != nullptr) {
+        peer_auth_v2_runtime->close();
+        peer_auth_v2_runtime.reset();
+    }
+#endif
     if (connect_worker.joinable()) {
         if (connect_worker.get_id()
             == std::this_thread::get_id()) {
@@ -992,6 +1014,14 @@ SRT_SOCKSTATUS SocketRegistry::refresh_state(
             record->state = SRTS_BROKEN;
             changed = true;
         }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (record->state == SRTS_CONNECTED
+            && record->peer_auth_v2_runtime != nullptr
+            && record->peer_auth_v2_runtime->terminal()) {
+            record->state = SRTS_BROKEN;
+            changed = true;
+        }
+#endif
         state = record->state;
         if (state == SRTS_CONNECTED && record->runtime != nullptr
             && record->group_id != SRT_INVALID_SOCK

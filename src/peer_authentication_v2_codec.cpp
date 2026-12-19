@@ -600,6 +600,29 @@ Error parse_hsv5_env_negotiation(std::span<const std::byte> hsv5_env,
             parsed.send_delay_ms = read_u16_be(hsv5_env, pos + 10U);
         } else if (ext_type == 0x0001U || ext_type == 0x0002U) {
             return Error::invalid_extension;
+        } else if (ext_type == 0x0005U) {
+            if (content_bytes > 512U) {
+                return Error::invalid_extension;
+            }
+            std::string sid;
+            try {
+                sid.reserve(content_bytes);
+                for (std::size_t idx = 0U; idx < content_bytes; ++idx) {
+                    const std::size_t word = idx / 4U;
+                    const std::size_t byte_in_word = idx % 4U;
+                    const std::size_t wire_idx =
+                        pos + word * 4U + (3U - byte_in_word);
+                    const char ch = static_cast<char>(
+                        std::to_integer<unsigned char>(hsv5_env[wire_idx]));
+                    if (ch == '\0') {
+                        break;
+                    }
+                    sid.push_back(ch);
+                }
+                parsed.stream_id = std::move(sid);
+            } catch (...) {
+                return Error::cryptographic_failure;
+            }
         } else if (ext_type == 0x0008U) {
             if (!group_profile || content_bytes != 8U) {
                 return Error::invalid_extension;

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -128,8 +129,9 @@ public:
         std::span<const std::byte> datagram, std::uint64_t now_ms) noexcept;
 
     // Builds an 0x7f05-wrapped cumulative ACK carrying rx_delivery_.rx_next_seq.
-    [[nodiscard]] Error build_wrapped_ack(
-        std::uint32_t timestamp, std::vector<std::byte>& wrapped_out) noexcept;
+    [[nodiscard]] Error build_wrapped_ack(std::uint32_t timestamp,
+        std::vector<std::byte>& wrapped_out,
+        std::optional<std::uint32_t> available_packets = std::nullopt) noexcept;
 
     // Periodic timer tick: Mode-2 RX slot expiry + pending KMREQ_V2 retries.
     [[nodiscard]] Error tick(std::uint64_t now_ms,

@@ -335,6 +335,7 @@ struct Hsv5EnvelopeNegotiation {
     std::uint16_t recv_delay_ms = 0U;
     std::uint16_t send_delay_ms = 0U;
     GroupExtensionFields group {};
+    std::string stream_id;
 };
 
 [[nodiscard]] Error parse_hsv5_env_negotiation(
@@ -768,8 +769,17 @@ struct RxKeyRotationV2 {
 
 struct RxDeliveryWindowV2 {
     struct DeliveredPacket {
-        std::uint32_t seq;
+        std::uint32_t seq = 0U;
         std::vector<std::byte> payload;
+        std::uint8_t pp = 3U;
+        std::uint32_t msg_no = 0U;
+        std::uint32_t timestamp = 0U;
+    };
+    struct BufferedPacket {
+        std::vector<std::byte> payload;
+        std::uint8_t pp = 3U;
+        std::uint32_t msg_no = 0U;
+        std::uint32_t timestamp = 0U;
     };
     using DeliveryBatch = std::vector<DeliveredPacket>;
 
@@ -778,7 +788,7 @@ struct RxDeliveryWindowV2 {
     std::uint32_t rx_next_seq = 0U;
     std::uint32_t highest_seen_seq = 0U;
     bool has_ahead = false;
-    std::map<std::uint32_t, std::vector<std::byte>> rx_buf;
+    std::map<std::uint32_t, BufferedPacket> rx_buf;
     std::set<std::uint32_t> dropped_seqs;
     std::set<std::uint32_t> loss_list;
     EndpointPublicationGate* publication_gate = nullptr;

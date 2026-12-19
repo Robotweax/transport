@@ -464,6 +464,18 @@ public:
     {
         return negotiated_flow_window_;
     }
+    [[nodiscard]] std::uint32_t negotiated_mtu() const noexcept
+    {
+        return negotiated_mtu_;
+    }
+    [[nodiscard]] std::uint32_t peer_srt_version() const noexcept
+    {
+        return peer_srt_version_;
+    }
+    [[nodiscard]] const std::string& peer_stream_id() const noexcept
+    {
+        return peer_stream_id_;
+    }
     [[nodiscard]] std::uint32_t local_initial_seq_31() const noexcept
     {
         return local_initial_seq_31_;
@@ -553,6 +565,9 @@ private:
     std::uint32_t local_socket_id_ = 0U;
     std::uint32_t peer_socket_id_ = 0U;
     std::uint32_t negotiated_flow_window_ = 0U;
+    std::uint32_t negotiated_mtu_ = 0U;
+    std::uint32_t peer_srt_version_ = 0U;
+    std::string peer_stream_id_;
     std::uint32_t local_initial_seq_31_ = 0U;
     std::uint32_t peer_initial_seq_31_ = 0U;
     std::chrono::milliseconds smoothed_rtt_ {50};
