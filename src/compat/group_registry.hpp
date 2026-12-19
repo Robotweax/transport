@@ -780,6 +780,7 @@ private:
     std::uint64_t next_group_index_ = 0;
     std::uint64_t next_generation_ = 1;
     bool clearing_ = false;
+    [[nodiscard]] SRTSOCKET next_group_handle_locked() noexcept;
 };
 
 [[nodiscard]] bool is_group_handle(SRTSOCKET handle) noexcept;

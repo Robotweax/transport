@@ -203,9 +203,10 @@ Numeric socket/group IDs are not recycled while the positive 30-bit ID space
 lasts, including across cleanup/startup cycles. Once a registry has issued
 every ID of that space, it continues with a new, independent permutation of
 the same space rather than failing every later creation until the process
-restarts. From then on an ID issued long ago can be issued again; an ID that
-is still open, or whose closed status is still in the bounded status history,
-is skipped. Applications must not keep using a handle after closing it.
+restarts. From then on an ID closed longer ago than the 4,096-entry
+closed-status history can be issued again; an ID that is still open, or whose
+closed status is still in that bounded history, is skipped. Applications must
+not keep using a handle after closing it.
 IDs are not sequential: each registry walks a keyed pseudo-random permutation
 of that space, with keys drawn once per loaded runtime from the cryptographic
 provider. Because socket IDs appear on the wire, one ID reveals nothing about

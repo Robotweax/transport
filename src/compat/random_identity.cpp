@@ -221,10 +221,10 @@ SRTSOCKET next_registry_handle(HandleSpace space, std::uint64_t& index) noexcept
     // maps to zero is skipped, leaving registry_handle_space - 1 handles per
     // epoch. The epoch is the position above the 30-bit space.
     while (index < registry_handle_positions) {
-        const auto epoch = static_cast<std::uint32_t>(
-            index / registry_handle_space);
-        const auto value = static_cast<std::uint32_t>(
-            index % registry_handle_space);
+        const auto epoch =
+            static_cast<std::uint32_t>(index / registry_handle_space);
+        const auto value =
+            static_cast<std::uint32_t>(index % registry_handle_space);
         const auto handle =
             IdentityGenerator::instance().permute(space, epoch, value);
         if (!handle) {

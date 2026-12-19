@@ -911,17 +911,22 @@ SRTSOCKET SocketRegistry::create() noexcept
         // Within the first epoch the permutation never repeats a handle and
         // the shard lookup only guards the registry invariant. Later epochs
         // can return a handle issued before: skip it while it is live or its
-        // closed status is still remembered. No two locks are held at once.
+        // closed status is still remembered. No two locks are held at once:
+        // checking the shard before closed_handles_ pairs with retire_closed(),
+        // which records the tombstone before erasing the handle from the shard.
         for (;;) {
             SRTSOCKET candidate = SRT_INVALID_SOCK;
             bool may_repeat = false;
             {
                 std::lock_guard handle_lock(handle_mutex_);
 #ifdef ROBOTWEAX_SRT_REGISTRY_TEST_HOOKS
-                if (registry_test::advance_socket_index_to
-                    > next_socket_index_) {
-                    next_socket_index_ =
-                        registry_test::advance_socket_index_to;
+                if (registry_test::socket_index_override.has_value()) {
+                    if (registry_test::socket_index_saved != nullptr) {
+                        *registry_test::socket_index_saved = next_socket_index_;
+                        registry_test::socket_index_saved = nullptr;
+                    }
+                    next_socket_index_ = *registry_test::socket_index_override;
+                    registry_test::socket_index_override.reset();
                 }
 #endif
                 candidate = next_registry_handle(
@@ -931,13 +936,26 @@ SRTSOCKET SocketRegistry::create() noexcept
             if (candidate == SRT_INVALID_SOCK) {
                 return SRT_INVALID_SOCK;
             }
+            Shard& shard = shard_for(candidate);
             if (may_repeat) {
-                std::lock_guard closed_lock(closed_mutex_);
-                if (closed_handles_.contains(candidate)) {
-                    continue;
+                {
+                    std::lock_guard lock(shard.mutex);
+                    if (shard.clearing
+                        || clearing_.load(std::memory_order_acquire)
+                        || process_state_retiring()) {
+                        return SRT_INVALID_SOCK;
+                    }
+                    if (shard.sockets.find(candidate) != shard.sockets.end()) {
+                        continue;
+                    }
+                }
+                {
+                    std::lock_guard closed_lock(closed_mutex_);
+                    if (closed_handles_.contains(candidate)) {
+                        continue;
+                    }
                 }
             }
-            Shard& shard = shard_for(candidate);
             std::lock_guard lock(shard.mutex);
             if (shard.clearing || clearing_.load(std::memory_order_acquire)
                 || process_state_retiring()) {
