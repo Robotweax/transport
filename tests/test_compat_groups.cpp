@@ -5115,6 +5115,69 @@ TEST(compat_backup_group_fails_closed_when_required_history_was_evicted)
     REQUIRE_EQ(srt_close(group), 0);
 }
 
+TEST(compat_backup_group_retires_members_when_every_path_fails_for_good)
+{
+    // Same double fault as above: the authority is gone and the surviving
+    // standby needs history the bounded buffer has evicted. The send must
+    // still fail, but it must not leave the group failing every later send
+    // behind a member that is still reported as connected.
+    const SRTSOCKET group = srt_create_group(SRT_GTYPE_BACKUP);
+    const SRTSOCKET primary = srt_create_socket();
+    const SRTSOCKET backup = srt_create_socket();
+    const auto group_record = GroupRegistry::instance().find(group);
+    REQUIRE(group_record != nullptr);
+    std::uint32_t initial_sequence = 0;
+    {
+        std::lock_guard lock(group_record->mutex);
+        initial_sequence = group_record->initial_sequence;
+    }
+    {
+        std::lock_guard lock(group_record->send_mutex);
+        group_record->replay_history = GroupReplayBuffer(64U, 1U);
+    }
+    const auto primary_runtime = attach_group_runtime(
+        group, primary, initial_sequence, 20);
+    const auto backup_runtime = attach_group_runtime(
+        group, backup, initial_sequence, 10);
+
+    constexpr char first[] = "first";
+    constexpr char second[] = "second";
+    REQUIRE_EQ(srt_send(group, first, static_cast<int>(sizeof(first))),
+        static_cast<int>(sizeof(first)));
+    REQUIRE_EQ(srt_send(group, second, static_cast<int>(sizeof(second))),
+        static_cast<int>(sizeof(second)));
+    primary_runtime->close();
+
+    constexpr char unsafe_suffix[] = "must not skip the gap";
+    std::array<SRT_SOCKGROUPDATA, 2> data {};
+    SRT_MSGCTRL control = srt_msgctrl_default;
+    control.grpdata = data.data();
+    control.grpdata_size = data.size();
+    REQUIRE_EQ(srt_sendmsg2(group, unsafe_suffix,
+                   static_cast<int>(sizeof(unsafe_suffix)), &control),
+        SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ESCLOSED);
+    REQUIRE_EQ(backup_runtime->sender_buffer_status().packets, 0U);
+
+    // The failed send retires both members, as a send that succeeds on
+    // another member does, so the group reports none left and holds no
+    // authority that would fail the next send the same way.
+    REQUIRE_EQ(control.grpdata_size, 0U);
+    {
+        std::lock_guard lock(group_record->mutex);
+        REQUIRE(group_record->members.empty());
+        REQUIRE_EQ(group_record->active_send_member, SRT_INVALID_SOCK);
+        REQUIRE_EQ(group_record->probe_send_member, SRT_INVALID_SOCK);
+    }
+    REQUIRE(srt_getsockstate(backup) != SRTS_CONNECTED);
+    REQUIRE(srt_getsockstate(primary) != SRTS_CONNECTED);
+    REQUIRE_EQ(srt_send(group, unsafe_suffix,
+                   static_cast<int>(sizeof(unsafe_suffix))),
+        SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ENOCONN);
+    REQUIRE_EQ(srt_close(group), 0);
+}
+
 TEST(compat_group_close_unblocks_a_send_waiting_for_member_capacity)
 {
     // A blocking group send parks in its readiness wait while every member
@@ -5945,6 +6008,96 @@ TEST(compat_backup_group_qualifies_a_better_path_in_parallel_before_promotion)
     REQUIRE_EQ(srt_send(group, promoted,
                    static_cast<int>(sizeof(promoted))),
         static_cast<int>(sizeof(promoted)));
+    REQUIRE_EQ(original_runtime->sender_buffer_status().packets, 0U);
+    REQUIRE_EQ(preferred_runtime->sender_buffer_status().packets, 1U);
+    REQUIRE_EQ(srt_close(group), 0);
+}
+
+TEST(compat_backup_group_unanswered_probe_does_not_hold_back_replay_retirement)
+{
+    // A higher-weight path that stays connected but answers nothing becomes
+    // the failback probe and stays one, because there is no other candidate.
+    // Once it has missed its response deadline it must stop bounding replay
+    // retirement, or the history fills with packets the active path already
+    // confirmed.
+    TestClock clock;
+    clock.channel = std::make_shared<
+        robotweax::srt::compat::DatagramChannel>();
+    clock.channel->set_send_hook_for_testing(
+        accept_test_datagram, nullptr);
+    const SRTSOCKET group = srt_create_group(SRT_GTYPE_BACKUP);
+    const SRTSOCKET original = srt_create_socket();
+    const SRTSOCKET preferred = srt_create_socket();
+    const auto group_record = GroupRegistry::instance().find(group);
+    REQUIRE(group_record != nullptr);
+    suppress_backup_background_rechecks(group_record);
+    std::uint32_t initial_sequence = 0;
+    {
+        std::lock_guard lock(group_record->mutex);
+        initial_sequence = group_record->initial_sequence;
+    }
+    const auto original_runtime = attach_group_runtime(
+        group, original, initial_sequence, 5, &clock);
+    constexpr char payload[] = "payload";
+    const auto send = [group, &payload] {
+        REQUIRE_EQ(srt_send(group, payload, static_cast<int>(sizeof(payload))),
+            static_cast<int>(sizeof(payload)));
+    };
+    const auto retired_to = [&group_record] {
+        std::lock_guard lock(group_record->mutex);
+        return group_record->replay_acknowledged_sequence;
+    };
+    send();
+
+    clock.now_microseconds = 10'000;
+    const auto preferred_runtime = attach_group_runtime(
+        group, preferred, initial_sequence, 15, &clock);
+    send();
+    REQUIRE_EQ(preferred_runtime->sender_buffer_status().packets, 2U);
+    {
+        std::lock_guard lock(group_record->mutex);
+        REQUIRE_EQ(group_record->active_send_member, original);
+        REQUIRE_EQ(group_record->probe_send_member, preferred);
+    }
+
+    // Inside the probe's response deadline it still bounds retirement.
+    clock.now_microseconds = 100'000;
+    deliver_lite_ack(
+        original_runtime, SequenceNumber {initial_sequence}.advanced(2U));
+    clock.now_microseconds = 100'001;
+    send();
+    REQUIRE_EQ(retired_to(), initial_sequence);
+
+    // Past the deadline with no answer at all, the active path's ACK alone
+    // retires the history. The probe stays in place and keeps its own data.
+    clock.now_microseconds = 500'000;
+    const SequenceNumber active_acknowledged =
+        SequenceNumber {initial_sequence}.advanced(3U);
+    deliver_lite_ack(original_runtime, active_acknowledged);
+    clock.now_microseconds = 500'001;
+    send();
+    REQUIRE_EQ(retired_to(), active_acknowledged.value());
+    REQUIRE_EQ(preferred_runtime->sender_buffer_status().packets, 4U);
+    {
+        std::lock_guard lock(group_record->mutex);
+        REQUIRE_EQ(group_record->active_send_member, original);
+        REQUIRE_EQ(group_record->probe_send_member, preferred);
+    }
+
+    // If the path comes back, it still qualifies and takes over.
+    clock.now_microseconds = 510'000;
+    const SequenceNumber all_acknowledged =
+        SequenceNumber {initial_sequence}.advanced(4U);
+    deliver_lite_ack(original_runtime, all_acknowledged);
+    deliver_lite_ack(preferred_runtime, all_acknowledged);
+    clock.now_microseconds = 510'001;
+    send();
+    {
+        std::lock_guard lock(group_record->mutex);
+        REQUIRE_EQ(group_record->active_send_member, preferred);
+        REQUIRE_EQ(group_record->probe_send_member, SRT_INVALID_SOCK);
+    }
+    REQUIRE_EQ(retired_to(), all_acknowledged.value());
     REQUIRE_EQ(original_runtime->sender_buffer_status().packets, 0U);
     REQUIRE_EQ(preferred_runtime->sender_buffer_status().packets, 1U);
     REQUIRE_EQ(srt_close(group), 0);

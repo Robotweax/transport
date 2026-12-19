@@ -6,6 +6,16 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Backup groups: a failback probe that stays connected but answers nothing no
+  longer holds back replay retirement after it misses its response deadline.
+  Above about 1,600 packets per second it could fill the 8,192-packet replay
+  history within the peer idle timeout, evict packets the active member had
+  already confirmed and report them as sender loss.
+- Backup groups: a send that fails on every member for good now closes those
+  members and removes them from the group, as a failed member already is when
+  another member succeeds. Previously a surviving standby whose gap the replay
+  history no longer covered stayed connected, and every later send failed with
+  `SRT_EINVOP`. Later sends now report `SRT_ENOCONN` until a member connects.
 - Socket and group creation no longer fails for the rest of the process
   lifetime once a registry has issued all IDs of the positive 30-bit space.
   Allocation continues with a new, independent keyed permutation and skips IDs

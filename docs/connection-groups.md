@@ -469,7 +469,12 @@ The group retains a bounded plaintext history for unacknowledged logical
 messages. When a replacement becomes authoritative, replay preserves the
 original sequence, message, boundary, order, TTL, and absolute application
 source time, then encodes the timestamp and creates member-local ciphertext.
-Validated cumulative peer ACKs advance replay retirement. A local sender
+Validated cumulative peer ACKs advance replay retirement. While a parallel
+probe is running, retirement follows the slower of the active member and the
+probe, but only while the probe answers. A probe that has left its response
+deadline unanswered since it began stops bounding retirement, so a path that
+is connected but delivers nothing cannot fill the history with packets the
+active member already confirmed. A local sender
 too-late drop leaves any unconfirmed group replay available. Replay history
 abandoned without confirmation is counted as group sender loss in
 `pktSndLoss` and `pktSndLossTotal`.
@@ -493,7 +498,11 @@ sequence and catches up without waiting for another application send when the
 old authority is gone. If the replay buffer evicts that starting sequence before
 the new member starts replay, it sends a sequence-only drop request for the evicted
 prefix before replaying the surviving suffix. Other gaps outside retained
-history still fail sender-side failover explicitly. On receive,
+history still fail sender-side failover explicitly. When that leaves a send
+with no member that can take it, the send fails and every member that failed
+for good is closed and leaves the group, the same as a failed member does when
+another member succeeds. Later sends report `SRT_ENOCONN` until a new member
+connects; it joins at the oldest retained sequence as described above. On receive,
 negotiated TLPKTDROP may retire an unrecoverable gap. The group advances past
 it only after no member can deliver the expected sequence, including complete
 messages buffered on a terminal member until their TSBPD deadline. This also
