@@ -93,11 +93,6 @@ KeyPair make_keypair(unsigned seed)
     kp.scalar.back() = static_cast<std::byte>(seed);
     std::unique_ptr<P256Key> key;
     const auto err = default_crypto_provider().import_p256_key(kp.scalar, key);
-#if defined(ROBOTWEAX_SRT_EXPECT_CRYPTO_BACKEND)                               \
-    && ROBOTWEAX_SRT_EXPECT_CRYPTO_BACKEND == 3
-    SKIP_UNLESS(err != Error::unsupported,
-        "P-256 provider not implemented on this backend");
-#endif
     REQUIRE_EQ(err, Error::none);
     REQUIRE_EQ(key->public_key(kp.pub), Error::none);
     REQUIRE_EQ(

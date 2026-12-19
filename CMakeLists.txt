@@ -64,8 +64,8 @@ option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_UDP_BATCHING
     "Linux only: move datagrams with recvmmsg and sendmmsg (experimental)" OFF)
 option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_UDP_SEGMENTATION
     "Linux only: send equal-length DATA runs with UDP_SEGMENT (experimental)" OFF)
-set(ROBOTWEAX_SRT_CRYPTO_BACKEND "openssl" CACHE STRING "Crypto backend: openssl, mbedtls (3.6.x, deprecated; planned removal in 0.6.0), or bcrypt (Windows, supported opt-in on x64)")
-set_property(CACHE ROBOTWEAX_SRT_CRYPTO_BACKEND PROPERTY STRINGS openssl bcrypt mbedtls)
+set(ROBOTWEAX_SRT_CRYPTO_BACKEND "openssl" CACHE STRING "Crypto backend: openssl or bcrypt (Windows, supported opt-in on x64)")
+set_property(CACHE ROBOTWEAX_SRT_CRYPTO_BACKEND PROPERTY STRINGS openssl bcrypt)
 option(ENABLE_AEAD_API_PREVIEW
     "Enable the version-pinned AES-GCM extension API (runtime opt-in via SRTO_CRYPTOMODE)" ON)
 set(ROBOTWEAX_SRT_ACP1_DEFAULT ${ENABLE_AEAD_API_PREVIEW})
@@ -181,14 +181,6 @@ if(BUILD_SHARED_LIBS AND
         "shared artifact deliberately exports only the public C ABI.")
 endif()
 
-if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH
-        AND NOT ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl"
-        AND NOT ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "bcrypt")
-    message(WARNING
-        "Experimental peer authentication has P-256 support only with the "
-        "OpenSSL and Windows BCrypt backends. With ${ROBOTWEAX_SRT_CRYPTO_BACKEND} the key options "
-        "return SRT_EINVOP and no connection can use it.")
-endif()
 if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
     set(ROBOTWEAX_SRT_CRYPTO_BACKEND_ID 1)
     if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2)
@@ -284,41 +276,12 @@ if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "openssl")
         endif()
     endif()
 elseif(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
-    list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
-    find_package(MbedTLS 3.6.7 REQUIRED MODULE)
-    set(ROBOTWEAX_SRT_CRYPTO_BACKEND_ID 3)
-    set(ROBOTWEAX_SRT_CRYPTO_SOURCE src/crypto_mbedtls.cpp)
-    set(ROBOTWEAX_SRT_CRYPTO_LIBRARY MbedTLS::mbedcrypto)
-    set(ROBOTWEAX_SRT_PC_CRYPTO_REQUIRES "mbedcrypto >= 3.6.7")
-    include(CheckCXXSourceCompiles)
-    include(CMakePushCheckState)
-    cmake_push_check_state(RESET)
-    set(CMAKE_REQUIRED_LIBRARIES MbedTLS::mbedcrypto)
-    set(CMAKE_REQUIRED_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    check_cxx_source_compiles("#include <crypto_mbedtls_config.hpp>
-        #include <mbedtls/aes.h>
-        #include <mbedtls/gcm.h>
-        #include <mbedtls/nist_kw.h>
-        #include <mbedtls/ctr_drbg.h>
-        #include <mbedtls/pkcs5.h>
-        int main() {
-            mbedtls_aes_context aes; mbedtls_aes_init(&aes); mbedtls_aes_free(&aes);
-            mbedtls_gcm_context gcm; mbedtls_gcm_init(&gcm); mbedtls_gcm_free(&gcm);
-            mbedtls_nist_kw_context kw; mbedtls_nist_kw_init(&kw); mbedtls_nist_kw_free(&kw);
-            mbedtls_ctr_drbg_context rng; mbedtls_ctr_drbg_init(&rng); mbedtls_ctr_drbg_free(&rng);
-            return 0;
-        }" ROBOTWEAX_SRT_MBEDTLS_CONFIGURATION_SUPPORTED)
-    cmake_pop_check_state()
-    if(NOT ROBOTWEAX_SRT_MBEDTLS_CONFIGURATION_SUPPORTED)
-        message(FATAL_ERROR "Unsupported Mbed TLS configuration; see docs/crypto-backends.md for required modules")
-    endif()
-    message(DEPRECATION
-        "ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls is deprecated and planned for removal in 0.6.0 "
-        "(ahead of Mbed TLS 3.6 LTS upstream end-of-life in March 2027). "
+    message(FATAL_ERROR
+        "ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls was removed ahead of the March 2027 "
+        "Mbed TLS 3.6 LTS upstream end-of-life. "
         "TF-PSA-Crypto 1.x does not preserve the allocation-free prepared-key packet path. "
         "Migrate to the default openssl backend or Windows x64 bcrypt. "
         "See docs/crypto-backends.md.")
-    install(FILES cmake/FindMbedTLS.cmake DESTINATION "${ROBOTWEAX_SRT_INSTALL_CMAKEDIR}")
 elseif(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "bcrypt" AND WIN32)
     set(ROBOTWEAX_SRT_CRYPTO_BACKEND_ID 2)
     set(ROBOTWEAX_SRT_CRYPTO_SOURCE src/crypto_bcrypt.cpp)
@@ -1790,9 +1753,6 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
                 PRIVATE OpenSSL::Crypto)
             target_compile_definitions(robotweax_srt_crypto_provider_exit_tests
                 PRIVATE ROBOTWEAX_SRT_PROBE_OPENSSL)
-        elseif(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
-            target_compile_definitions(robotweax_srt_crypto_provider_exit_tests
-                PRIVATE ROBOTWEAX_SRT_PROBE_MBEDTLS)
         endif()
         target_compile_features(
             robotweax_srt_crypto_provider_exit_tests PRIVATE cxx_std_20)
@@ -1952,10 +1912,6 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         target_compile_features(
             robotweax_srt_fork_tests PRIVATE cxx_std_20)
-        if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
-            target_compile_definitions(robotweax_srt_fork_tests PRIVATE
-                ROBOTWEAX_SRT_TEST_MBEDTLS_FORK_RNG)
-        endif()
         add_test(
             NAME robotweax_srt_fork_tests
             COMMAND robotweax_srt_fork_tests)
@@ -1979,14 +1935,6 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
     add_test(
         NAME robotweax_srt_compatible_header_test
         COMMAND robotweax_srt_compatible_header_test)
-
-    if(ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
-        add_executable(robotweax_srt_mbedtls_provider_failures tests/mbedtls_provider_failures.cpp)
-        target_compile_features(robotweax_srt_mbedtls_provider_failures PRIVATE cxx_std_20)
-        target_include_directories(robotweax_srt_mbedtls_provider_failures PRIVATE include)
-        target_link_libraries(robotweax_srt_mbedtls_provider_failures PRIVATE MbedTLS::mbedcrypto Threads::Threads)
-        add_test(NAME robotweax_srt_mbedtls_provider_failures COMMAND robotweax_srt_mbedtls_provider_failures)
-    endif()
 
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     if(ROBOTWEAX_SRT_BUILD_EXAMPLES)
@@ -2118,8 +2066,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
         set_tests_properties(robotweax_srt_udp_bridge_arqfirst
             PROPERTIES TIMEOUT 30 LABELS "example;integration")
         if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH
-                AND ROBOTWEAX_SRT_BUILD_TOOLS
-                AND NOT ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
+                AND ROBOTWEAX_SRT_BUILD_TOOLS)
             add_test(NAME robotweax_srt_peer_auth_udp_bridge_tests
                 COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_udp_bridge.py
@@ -2569,8 +2516,7 @@ if(ROBOTWEAX_SRT_BUILD_TOOLS)
         endfunction()
         robotweax_add_keygen(robotweax_srt_peer_auth_keygen)
         if(ROBOTWEAX_SRT_BUILD_TESTS
-                AND Python3_Interpreter_FOUND
-                AND NOT ROBOTWEAX_SRT_CRYPTO_BACKEND STREQUAL "mbedtls")
+                AND Python3_Interpreter_FOUND)
             # Exercise the second publish failure without a production CLI
             # switch or platform-specific timing and permission tricks.
             robotweax_add_keygen(robotweax_srt_keygen_failure_fixture)
@@ -3636,7 +3582,6 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             -DROBOTWEAX_SRT_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
             -DROBOTWEAX_SRT_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}
             -DROBOTWEAX_SRT_GENERATOR_TOOLSET=${CMAKE_GENERATOR_TOOLSET}
-            -DROBOTWEAX_SRT_MBEDTLS_ROOT=${MbedTLS_ROOT}
             -DROBOTWEAX_SRT_OPENSSL_ROOT_DIR=${OPENSSL_ROOT_DIR}
             -DROBOTWEAX_SRT_INSTALL_BINDIR=${CMAKE_INSTALL_BINDIR}
             -DROBOTWEAX_SRT_INSTALL_DATADIR=${CMAKE_INSTALL_DATADIR}
@@ -3686,7 +3631,6 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             -DROBOTWEAX_SRT_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
             -DROBOTWEAX_SRT_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}
             -DROBOTWEAX_SRT_GENERATOR_TOOLSET=${CMAKE_GENERATOR_TOOLSET}
-            -DROBOTWEAX_SRT_MBEDTLS_ROOT=${MbedTLS_ROOT}
             -DROBOTWEAX_SRT_OPENSSL_ROOT_DIR=${OPENSSL_ROOT_DIR}
             -DROBOTWEAX_SRT_INSTALL_BINDIR=${CMAKE_INSTALL_BINDIR}
             -DROBOTWEAX_SRT_INSTALL_DATADIR=${CMAKE_INSTALL_DATADIR}

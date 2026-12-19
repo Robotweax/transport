@@ -60,8 +60,7 @@ jobs:
       cpp: ${{ steps.classify.outputs.cpp }}
       core_tests: ${{ steps.classify.outputs.core_tests }}
       package: ${{ steps.classify.outputs.package }}
-      mbedtls: ${{ steps.classify.outputs.mbedtls }}
-      mbedtls_platforms: ${{ steps.classify.outputs.mbedtls_platforms }}
+      openssl_floor: ${{ steps.classify.outputs.openssl_floor }}
       bcrypt: ${{ steps.classify.outputs.bcrypt }}
       python: ${{ steps.classify.outputs.python }}
       examples: ${{ steps.classify.outputs.examples }}
@@ -2931,59 +2930,32 @@ jobs:
           "$RUNNER_TEMP/exp-peer/peer_authentication_wire" \
             > "$RUNNER_TEMP/experimental-evidence/legacy-wire.txt"
           python3 -c 'import hashlib,os,pathlib; expected=pathlib.Path("tests/peer_authentication_peer/legacy-wire.sha256").read_text().split()[0]; actual=hashlib.sha256((pathlib.Path(os.environ["RUNNER_TEMP"])/"experimental-evidence/legacy-wire.txt").read_bytes()).hexdigest(); assert actual == expected, (actual, expected)'
-      - name: Run cross-provider ACP1 and legacy PeerAuth compatibility (Linux)
+      - name: Run ACP1 session peers and legacy PeerAuth compatibility (Linux)
         if: >-
           runner.os == 'Linux'
           && (needs.changes.outputs.experimental_interop == 'true'
-          || needs.changes.outputs.mbedtls == 'true'
           || needs.changes.outputs.full == 'true')
         shell: bash
         run: |
           set -euo pipefail
-          python3 tools/build_mbedtls.py --output "$RUNNER_TEMP/acp1-mbedtls"
-          cmake -S . -B build-acp1-mbedtls -DCMAKE_BUILD_TYPE=Release \
-            -DROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls \
-            -DMbedTLS_ROOT="$RUNNER_TEMP/acp1-mbedtls/install" \
-            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON \
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
-            -DENABLE_AEAD_API_PREVIEW=ON \
-            -DROBOTWEAX_SRT_BUILD_TESTS=ON \
-            -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
-            -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF \
-            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
-          # The ACP1 unit tests run on Mbed TLS here: no other Mbed TLS
-          # build enables ACP1.
-          cmake --build build-acp1-mbedtls --parallel 4 \
-            --target robotweax_srt robotweax_srt_tests
-          ctest --test-dir build-acp1-mbedtls -C Release \
-            --no-tests=error --output-on-failure -R acp1
-          cmake --install build-acp1-mbedtls --prefix "$RUNNER_TEMP/acp1-mbedtls-stage"
-          cmake -S tests/crypto_provider_peer -B "$RUNNER_TEMP/acp1-mbedtls-peer" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/acp1-mbedtls-stage" \
-            -DMbedTLS_ROOT="$RUNNER_TEMP/acp1-mbedtls/install" \
-            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
-          cmake -S tests/crypto_provider_peer -B "$RUNNER_TEMP/acp1-openssl-peer" \
+          # Two processes of the installed OpenSSL build exchange rotated ACP1
+          # traffic in Caller/Listener, Rendezvous and both group modes.
+          cmake -S tests/crypto_provider_peer -B "$RUNNER_TEMP/acp1-session-peer" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/exp-stage"
-          cmake --build "$RUNNER_TEMP/acp1-mbedtls-peer" --target crypto_session_peer --parallel 4
-          cmake --build "$RUNNER_TEMP/acp1-openssl-peer" --target crypto_session_peer --parallel 4
-          python3 interop/run_mbedtls_peers.py --acp1 \
-            --mbedtls-peer "$RUNNER_TEMP/acp1-mbedtls-peer/crypto_session_peer" \
-            --openssl-peer "$RUNNER_TEMP/acp1-openssl-peer/crypto_session_peer" \
-            --output "$RUNNER_TEMP/experimental-evidence/acp1-cross-provider.json"
-          python3 interop/run_mbedtls_peers.py --acp1 --rendezvous \
-            --mbedtls-peer "$RUNNER_TEMP/acp1-mbedtls-peer/crypto_session_peer" \
-            --openssl-peer "$RUNNER_TEMP/acp1-openssl-peer/crypto_session_peer" \
+          cmake --build "$RUNNER_TEMP/acp1-session-peer" --target crypto_session_peer --parallel 4
+          python3 interop/run_crypto_session_peers.py --acp1 \
+            --peer "$RUNNER_TEMP/acp1-session-peer/crypto_session_peer" \
+            --output "$RUNNER_TEMP/experimental-evidence/acp1-session-peers.json"
+          python3 interop/run_crypto_session_peers.py --acp1 --rendezvous \
+            --peer "$RUNNER_TEMP/acp1-session-peer/crypto_session_peer" \
             --output "$RUNNER_TEMP/experimental-evidence/acp1-rendezvous.json"
           for group in broadcast backup; do
-            python3 interop/run_mbedtls_peers.py --acp1 --group "$group" \
-              --mbedtls-peer "$RUNNER_TEMP/acp1-mbedtls-peer/crypto_session_peer" \
-              --openssl-peer "$RUNNER_TEMP/acp1-openssl-peer/crypto_session_peer" \
+            python3 interop/run_crypto_session_peers.py --acp1 --group "$group" \
+              --peer "$RUNNER_TEMP/acp1-session-peer/crypto_session_peer" \
               --output "$RUNNER_TEMP/experimental-evidence/acp1-$group.json"
-            python3 interop/run_mbedtls_peers.py --acp1 --rendezvous --group "$group" \
-              --mbedtls-peer "$RUNNER_TEMP/acp1-mbedtls-peer/crypto_session_peer" \
-              --openssl-peer "$RUNNER_TEMP/acp1-openssl-peer/crypto_session_peer" \
+            python3 interop/run_crypto_session_peers.py --acp1 --rendezvous --group "$group" \
+              --peer "$RUNNER_TEMP/acp1-session-peer/crypto_session_peer" \
               --output "$RUNNER_TEMP/experimental-evidence/acp1-$group-rendezvous.json"
           done
           git init -q "$RUNNER_TEMP/peerauth-ref-src"
@@ -3138,125 +3110,6 @@ jobs:
           python3 interop/run_srtgo_interop.py
           --robotweax-peer build-srtgo/robotweax_srt_interop_peer
           --srtgo-peer "$RUNNER_TEMP/srtgo_peer"
-
-  mbedtls_backend:
-    name: Mbed TLS 3.6 (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.mbedtls == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.changes.outputs.mbedtls_platforms) }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Prepare multicast test interface
-        if: runner.os == 'Linux'
-        uses: ./.github/actions/multicast-interface
-      - uses: ./.github/actions/compiler-cache
-        with:
-          key-suffix: mbedtls
-      - name: Install diagnostic OpenSSL dependency
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            sudo apt-get update
-            sudo apt-get install -y libssl-dev pkg-config
-          else
-            brew install openssl@3 pkg-config
-            echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
-          fi
-      - name: Build checksum-pinned Mbed TLS with allocation hooks
-        run: python3 tools/build_mbedtls.py --output mbedtls-dependency --allocation-hooks
-      - name: Compile experimental peer authentication with mbedtls
-        if: needs.changes.outputs.experimental == 'true'
-        shell: bash
-        run: |
-          cmake -S . -B mbedtls-peerauth -DMbedTLS_ROOT="$PWD/mbedtls-dependency/install" \
-            -DCMAKE_BUILD_TYPE=Release -DROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls \
-            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DENABLE_AEAD_API_PREVIEW=ON \
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
-            -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON -DROBOTWEAX_SRT_BUILD_TESTS=OFF
-          cmake --build mbedtls-peerauth --config Release --parallel 4 --target robotweax_srt
-      - name: Reject unsupported dependency versions and configurations
-        run: >-
-          python3 tests/test_mbedtls_configuration.py --source .
-          --mbedtls-root mbedtls-dependency/install
-      - name: Static backend and provider contracts without OpenSSL discovery
-        shell: bash
-        run: |
-          cmake -S . -B mbedtls-static -DCMAKE_BUILD_TYPE=Debug \
-            -DROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls -DENABLE_AEAD_API_PREVIEW=ON \
-            -DMbedTLS_ROOT="$PWD/mbedtls-dependency/install" \
-            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON \
-            -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
-            -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF \
-            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
-          cmake --build mbedtls-static --parallel 4 \
-            --target robotweax_srt_tests robotweax_srt_mbedtls_provider_failures \
-            robotweax_srt_crypto_provider_exit_tests robotweax_srt_c_api_test \
-            robotweax_srt_compatible_header_test robotweax_srt_fork_tests
-          ./mbedtls-static/robotweax_srt_tests provider
-          ./mbedtls-static/robotweax_srt_tests crypto
-          ./mbedtls-static/robotweax_srt_tests session_authentication
-          ctest --test-dir mbedtls-static --no-tests=error --output-on-failure --parallel 2 \
-            -R "^robotweax_srt_(mbedtls_provider_failures|crypto_provider_exit|fork_tests|rotation_.*|gcm_profile_tests|sensor_gcm_aes(128|192|256)_tests|key_length_tests|delayed_key_response_tests|session_auth_admission_tests|kmreq_long_horizon_tests|acp1_tests|acp1_group_rendezvous_tests|standby_rtt_(ctr|gcm|session_auth)_group_tests|abi_baseline_tests|package_consumer.*|c_api_test|compatible_header_test)$"
-          cmake --install mbedtls-static --prefix "$PWD/mbedtls-stage"
-      - name: Shared backend and installed consumers without OpenSSL discovery
-        shell: bash
-        run: |
-          cmake -S . -B mbedtls-shared -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
-            -DROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls -DENABLE_AEAD_API_PREVIEW=ON \
-            -DMbedTLS_ROOT="$PWD/mbedtls-dependency/install" \
-            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DROBOTWEAX_SRT_BUILD_TESTS=OFF
-          cmake --build mbedtls-shared --parallel 4
-          cmake --install mbedtls-shared --prefix "$PWD/mbedtls-shared-stage"
-          cmake -S tests/package_consumer -B mbedtls-shared-consumer \
-            -DCMAKE_PREFIX_PATH="$PWD/mbedtls-shared-stage" \
-            -DMbedTLS_ROOT="$PWD/mbedtls-dependency/install" \
-            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON \
-            -DROBOTWEAX_SRT_PACKAGE_VERSION="$(sed -n 's/^project(robotweax_srt VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
-          cmake --build mbedtls-shared-consumer --parallel 4
-          ctest --test-dir mbedtls-shared-consumer --output-on-failure
-      - name: OpenSSL differential checks and isolated peer builds
-        shell: bash
-        run: |
-          cmake -S tests/mbedtls_qualification -B mbedtls-comparison -DCMAKE_BUILD_TYPE=Release \
-            -DMbedTLS_ROOT="$PWD/mbedtls-dependency/install" -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR:-}"
-          cmake --build mbedtls-comparison --parallel 4
-          ctest --test-dir mbedtls-comparison --output-on-failure
-          cmake -S . -B openssl-backend -DCMAKE_BUILD_TYPE=Release \
-            -DROBOTWEAX_SRT_BUILD_TESTS=OFF -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
-            -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF -DENABLE_AEAD_API_PREVIEW=ON \
-            -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR:-}"
-          cmake --build openssl-backend --parallel 4
-          cmake --install openssl-backend --prefix "$PWD/openssl-stage"
-          cmake -S tests/crypto_provider_peer -B mbedtls-peer -DCMAKE_PREFIX_PATH="$PWD/mbedtls-stage" \
-            -DMbedTLS_ROOT="$PWD/mbedtls-dependency/install"
-          cmake -S tests/crypto_provider_peer -B openssl-peer -DCMAKE_PREFIX_PATH="$PWD/openssl-stage" \
-            -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR:-}"
-          cmake --build mbedtls-peer --parallel 4
-          cmake --build openssl-peer --parallel 4
-          python3 interop/run_mbedtls_peers.py --mbedtls-peer mbedtls-peer/crypto_session_peer \
-            --openssl-peer openssl-peer/crypto_session_peer --output mbedtls-evidence/cross-backend.json
-      - name: Mbed TLS pinned-reference encrypted interoperability
-        run: >-
-          python3 tools/qualify_mbedtls_reference.py
-          --mbedtls-peer mbedtls-peer/crypto_peer --output mbedtls-evidence/reference
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: mbedtls-${{ matrix.os }}
-          path: |
-            mbedtls-evidence/cross-backend.json
-            mbedtls-evidence/reference/*-interop.log
-            mbedtls-static/Testing/Temporary/LastTest.log
-            mbedtls-shared-consumer/Testing/Temporary/LastTest.log
-            mbedtls-comparison/Testing/Temporary/LastTest.log
-          retention-days: 7
 
   windows_bcrypt:
     name: Windows x64 BCrypt (${{ matrix.mode }})
@@ -3537,8 +3390,6 @@ jobs:
             backend: openssl
           - os: windows-latest
             backend: openssl
-          - os: ubuntu-26.04
-            backend: mbedtls
           - os: windows-latest
             backend: bcrypt
     runs-on: ${{ matrix.os }}
@@ -3550,17 +3401,12 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           key-suffix: multicast-${{ matrix.backend }}
-      - name: Build pinned Mbed TLS
-        if: matrix.backend == 'mbedtls'
-        run: python3 tools/build_mbedtls.py --output mbedtls-dependency
       - name: Configure multicast qualification
         shell: bash
         run: |
           set -euo pipefail
           options=(-DBUILD_SHARED_LIBS=OFF)
-          if [[ '${{ matrix.backend }}' == mbedtls ]]; then
-            options+=(-DMbedTLS_ROOT="$PWD/mbedtls-dependency/install" -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON)
-          elif [[ '${{ matrix.backend }}' == bcrypt ]]; then
+          if [[ '${{ matrix.backend }}' == bcrypt ]]; then
             options+=(-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON)
           fi
           cmake -S . -B build-multicast -DCMAKE_BUILD_TYPE=Release \
@@ -3589,7 +3435,7 @@ jobs:
   openssl_floor:
     name: OpenSSL 3.0.2 session authentication
     needs: changes
-    if: needs.changes.outputs.mbedtls == 'true'
+    if: needs.changes.outputs.openssl_floor == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -3665,7 +3511,6 @@ jobs:
       - experimental_qualification
       - gosrt_interop
       - srtgo_interop
-      - mbedtls_backend
       - windows_bcrypt
       - multicast_qualification
       - openssl_floor
@@ -3709,13 +3554,11 @@ jobs:
           EXPERIMENTAL_QUALIFICATION: ${{ needs.experimental_qualification.result }}
           GOSRT_INTEROP: ${{ needs.gosrt_interop.result }}
           SRTGO_INTEROP: ${{ needs.srtgo_interop.result }}
-          MBEDTLS_BACKEND: ${{ needs.mbedtls_backend.result }}
           WINDOWS_BCRYPT: ${{ needs.windows_bcrypt.result }}
           MULTICAST_QUALIFICATION: ${{ needs.multicast_qualification.result }}
           OPENSSL_FLOOR: ${{ needs.openssl_floor.result }}
           EXPECT_multicast_qualification: ${{ needs.changes.outputs.multicast == 'true' }}
-          EXPECT_mbedtls_backend: ${{ needs.changes.outputs.mbedtls == 'true' }}
-          EXPECT_openssl_floor: ${{ needs.changes.outputs.mbedtls == 'true' }}
+          EXPECT_openssl_floor: ${{ needs.changes.outputs.openssl_floor == 'true' }}
           EXPECT_windows_bcrypt: ${{ needs.changes.outputs.bcrypt == 'true' }}
           EXPECT_changes: 'true'
           EXPECT_dco: 'true'
@@ -3779,7 +3622,6 @@ jobs:
             "experimental-qualification=$EXPERIMENTAL_QUALIFICATION" \
             "gosrt-interop=$GOSRT_INTEROP" \
             "srtgo-interop=$SRTGO_INTEROP" \
-            "mbedtls-backend=$MBEDTLS_BACKEND" \
             "windows-bcrypt=$WINDOWS_BCRYPT" \
             "multicast-qualification=$MULTICAST_QUALIFICATION" \
             "openssl-floor=$OPENSSL_FLOOR"

@@ -36,9 +36,9 @@ cmake --build build-v2 --parallel
   `librobotweax-srt`, the public C export manifest (`cmake/public-symbols.txt`)
   is unchanged, and every `SRTO_ROBOTWEAX_PEERAUTH_V2_*` and
   `SRTO_ROBOTWEAX_EXPORTER` socket option returns `SRT_EINVOP`.
-- On Mbed TLS and Windows BCrypt builds, enabling
+- On Windows BCrypt builds, enabling
   `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON` fails at CMake configure
-  time because neither backend supplies ML-KEM.
+  time because BCrypt does not supply ML-KEM.
 - PEERAUTH v2-KEM can be built alongside v1 PEERAUTH
   (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`) or standalone (`OFF`).
 
@@ -184,6 +184,6 @@ file. Once authenticated, the `CONNECTED` status line includes the verified
 - Experimental opt-in only; wire format and socket option semantics are not yet
   covered by a third-party external cryptographic audit.
 - Caller/Listener only; Rendezvous mode is rejected with `SRT_EINVOP`.
-- Requires OpenSSL 3.5 or newer; Mbed TLS and Windows BCrypt are unsupported.
+- Requires OpenSSL 3.5 or newer; Windows BCrypt is unsupported.
 - Key identifiers (`key_id_C`, `key_id_L`) travel in clear text in `M1` Slice 0
   so the listener can enforce zero-crypto pre-admission before KEM work.
