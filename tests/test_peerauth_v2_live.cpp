@@ -1174,3 +1174,82 @@ TEST(peerauth_v2_live_async_connect_epoll_and_listener_close_survivability)
     REQUIRE_EQ(cb_state.last_sock.load(), failing);
     REQUIRE(cb_state.last_error.load() != SRT_SUCCESS);
 }
+
+TEST(peerauth_v2_live_accepted_getsockname_and_effective_cryptomode)
+{
+    SrtSessionGuard guard;
+    CryptoProvider& provider = default_crypto_provider();
+    const auto c_id =
+        make_seed_identity(provider, SuiteId::x25519_mlkem768_sha384);
+    const auto l_id =
+        make_seed_identity(provider, SuiteId::x25519_mlkem768_sha384);
+
+    SRTSOCKET listener = guard.make_socket();
+    configure_seed_endpoint(listener, l_id, *c_id.creds);
+    const sockaddr_in bound_addr = bind_ipv4_loopback(listener);
+    REQUIRE_EQ(srt_listen(listener, 4), 0);
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        SRTSOCKET caller = guard.make_socket();
+        configure_seed_endpoint(caller, c_id, *l_id.creds);
+
+        SRTSOCKET accepted = SRT_INVALID_SOCK;
+        std::thread accept_thread([&]() {
+            accepted = srt_accept(listener, nullptr, nullptr);
+        });
+        const int connect_rc =
+            srt_connect(caller, reinterpret_cast<const sockaddr*>(&bound_addr),
+                static_cast<int>(sizeof(bound_addr)));
+        if (connect_rc != 0) {
+            guard.close_now(listener);
+        }
+        accept_thread.join();
+        REQUIRE_EQ(connect_rc, 0);
+        REQUIRE(accepted != SRT_INVALID_SOCK);
+        guard.track(accepted);
+
+        sockaddr_in accepted_local {};
+        int accepted_local_len = static_cast<int>(sizeof(accepted_local));
+        const int accepted_local_rc = srt_getsockname(accepted,
+            reinterpret_cast<sockaddr*>(&accepted_local), &accepted_local_len);
+        REQUIRE_EQ(accepted_local_rc, 0);
+        REQUIRE_EQ(
+            accepted_local_len, static_cast<int>(sizeof(accepted_local)));
+        REQUIRE_EQ(accepted_local.sin_family, AF_INET);
+        REQUIRE_EQ(accepted_local.sin_port, bound_addr.sin_port);
+
+        sockaddr_in caller_local {};
+        int caller_local_len = static_cast<int>(sizeof(caller_local));
+        const int caller_local_rc = srt_getsockname(caller,
+            reinterpret_cast<sockaddr*>(&caller_local), &caller_local_len);
+        REQUIRE_EQ(caller_local_rc, 0);
+
+        sockaddr_in accepted_peer {};
+        int accepted_peer_len = static_cast<int>(sizeof(accepted_peer));
+        const int accepted_peer_rc = srt_getpeername(accepted,
+            reinterpret_cast<sockaddr*>(&accepted_peer), &accepted_peer_len);
+        REQUIRE_EQ(accepted_peer_rc, 0);
+        REQUIRE_EQ(accepted_peer.sin_family, AF_INET);
+        REQUIRE_EQ(accepted_peer.sin_port, caller_local.sin_port);
+
+#ifdef ENABLE_AEAD_API_PREVIEW
+        // Connected PEERAUTH v2-KEM sockets unconditionally use AES-256-GCM
+        // even when SRTO_CRYPTOMODE was not set explicitly prior to connect.
+        REQUIRE_EQ(live_int_option(caller, SRTO_CRYPTOMODE), 2);
+        REQUIRE_EQ(live_int_option(accepted, SRTO_CRYPTOMODE), 2);
+#endif
+        REQUIRE_EQ(live_int_option(caller, SRTO_PBKEYLEN), 32);
+        REQUIRE_EQ(live_int_option(accepted, SRTO_PBKEYLEN), 32);
+        REQUIRE_EQ(live_int_option(caller, SRTO_SNDKMSTATE), SRT_KM_S_SECURED);
+        REQUIRE_EQ(live_int_option(caller, SRTO_RCVKMSTATE), SRT_KM_S_SECURED);
+        REQUIRE_EQ(
+            live_int_option(accepted, SRTO_SNDKMSTATE), SRT_KM_S_SECURED);
+        REQUIRE_EQ(
+            live_int_option(accepted, SRTO_RCVKMSTATE), SRT_KM_S_SECURED);
+
+        // Closing the accepted child must not close the listener's shared UDP
+        // channel so the second iteration connects cleanly.
+        guard.close_now(accepted);
+        guard.close_now(caller);
+    }
+}

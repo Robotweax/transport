@@ -2451,6 +2451,7 @@ void PeerAuthV2ListenerRuntime::publish_connected_child(
     srt_listen_callback_fn* listen_cb = nullptr;
     void* listen_cb_opaque = nullptr;
     IpEndpoint local_ep {};
+    bool effective_ipv6_only = false;
     PublicSocketOptions child_pub = listener_public_options_;
     {
         std::lock_guard lock(listener_rec->mutex);
@@ -2460,6 +2461,7 @@ void PeerAuthV2ListenerRuntime::publish_connected_child(
         listen_cb = listener_rec->listen_callback;
         listen_cb_opaque = listener_rec->listen_callback_opaque;
         local_ep = listener_rec->local_endpoint;
+        effective_ipv6_only = listener_rec->effective_ipv6_only;
     }
 
     const SRTSOCKET child_handle = SocketRegistry::instance().create();
@@ -2490,7 +2492,9 @@ void PeerAuthV2ListenerRuntime::publish_connected_child(
     {
         std::lock_guard lock(child_rec->mutex);
         child_rec->public_options = child_pub;
+        child_rec->channel = channel_;
         child_rec->local_endpoint = local_ep;
+        child_rec->effective_ipv6_only = effective_ipv6_only;
         child_rec->has_local_endpoint = true;
         child_rec->peer_endpoint = peer;
         child_rec->has_peer_endpoint = true;
