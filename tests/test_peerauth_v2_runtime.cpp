@@ -775,7 +775,7 @@ TEST(peerauth_v2_runtime_fec_mac_v2_and_acp1_allowlist)
     REQUIRE_EQ(ok_ka.authenticated_inner_control, inner_ka);
 }
 
-TEST(peerauth_v2_c_api_refuses_unsupported_transport_setup)
+TEST(peerauth_v2_c_api_refuses_incomplete_transport_setup)
 {
     REQUIRE_EQ(srt_startup(), 0);
     const auto listener = srt_create_socket();
@@ -805,7 +805,7 @@ TEST(peerauth_v2_c_api_refuses_unsupported_transport_setup)
             0);
     }
     REQUIRE_EQ(srt_listen(listener, 1), SRT_ERROR);
-    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ESECFAIL);
     REQUIRE_EQ(srt_getsockstate(listener), SRTS_OPENED);
     const std::int32_t off = ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF;
     REQUIRE_EQ(srt_setsockflag(listener, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, &off,
@@ -813,7 +813,7 @@ TEST(peerauth_v2_c_api_refuses_unsupported_transport_setup)
         0);
     REQUIRE_EQ(srt_listen(listener, 1), 0);
     REQUIRE_EQ(srt_connect(caller, endpoint, size), SRT_ERROR);
-    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ESECFAIL);
     REQUIRE_EQ(srt_getsockstate(caller), SRTS_INIT);
 }
 

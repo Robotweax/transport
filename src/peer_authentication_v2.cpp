@@ -1665,7 +1665,10 @@ void RxDeliveryWindowV2::advance_contiguous(DeliveryBatch& delivered)
         if (it_buf != rx_buf.end()) {
             auto& packet = delivered.emplace_back();
             packet.seq = rx_next_seq;
-            packet.payload = std::move(it_buf->second);
+            packet.payload = std::move(it_buf->second.payload);
+            packet.pp = it_buf->second.pp;
+            packet.msg_no = it_buf->second.msg_no;
+            packet.timestamp = it_buf->second.timestamp;
             rx_buf.erase(it_buf);
             dropped_seqs.erase(rx_next_seq);
             loss_list.erase(rx_next_seq);
@@ -1713,7 +1716,13 @@ bool RxDeliveryWindowV2::on_wire_data(CryptoProvider& provider,
     }
     note_frontier(dist);
     loss_list.erase(seq_31);
-    rx_buf[seq_31] = std::move(plain);
+    const std::uint32_t word1 = read_u32_be(wire_data_hdr, 4U);
+    BufferedPacket buffered {};
+    buffered.payload = std::move(plain);
+    buffered.pp = static_cast<std::uint8_t>((word1 >> 30U) & 0x03U);
+    buffered.msg_no = word1 & 0x03ffffffU;
+    buffered.timestamp = read_u32_be(wire_data_hdr, 8U);
+    rx_buf[seq_31] = std::move(buffered);
     advance_contiguous(delivered);
     return true;
 }

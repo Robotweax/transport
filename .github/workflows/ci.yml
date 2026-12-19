@@ -2850,10 +2850,11 @@ jobs:
             --target robotweax_srt_peer_auth_v2_kat_tests \
             robotweax_srt_peer_auth_v2_handshake_tests \
             robotweax_srt_peer_auth_v2_allocation_tests \
-            robotweax_srt_peer_auth_v2_runtime_tests
+            robotweax_srt_peer_auth_v2_runtime_tests \
+            robotweax_srt_peer_auth_v2_live_tests
           ctest --test-dir build-peerauth-v2 -C Release \
             --no-tests=error --output-on-failure \
-            -R "^robotweax_srt_peer_auth_v2_(kat|handshake|allocation|runtime)_tests$"
+            -R "^robotweax_srt_peer_auth_v2_(kat|handshake|allocation|runtime|live)_tests$"
       - name: Run targeted Hybrid control gates and soak (Unix)
         if: runner.os != 'Windows'
         shell: bash

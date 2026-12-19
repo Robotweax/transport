@@ -5,6 +5,9 @@
 #include "compat/error_state.hpp"
 #include "compat/readiness.hpp"
 #include "compat/socket_io.hpp"
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#include "compat/peer_authentication_v2_transport.hpp"
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -289,6 +292,9 @@ int get_socket_option(
 #endif
         || option == SRTO_RCVDATA) {
         std::shared_ptr<ConnectionRuntime> runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        std::shared_ptr<PeerAuthV2ConnectionRuntime> v2_runtime;
+#endif
         {
             std::lock_guard lock(socket.mutex);
             if (socket.state == SRTS_CLOSED) {
@@ -296,6 +302,9 @@ int get_socket_option(
                 return SRT_ERROR;
             }
             runtime = socket.runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+            v2_runtime = socket.peer_auth_v2_runtime;
+#endif
         }
 #if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
         if (option == SRTO_ROBOTWEAX_SERVICE_STATS) {
@@ -315,6 +324,13 @@ int get_socket_option(
             return write_value(value, value_size,
                 static_cast<std::int32_t>(readiness.events));
         }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (v2_runtime != nullptr) {
+            return write_value(value, value_size,
+                option == SRTO_SNDDATA ? v2_runtime->snd_data_packets()
+                                       : v2_runtime->rcv_data_packets());
+        }
+#endif
         const RuntimeBufferPacketCounts counts = runtime != nullptr
             ? runtime->buffer_packet_counts()
             : RuntimeBufferPacketCounts{};
@@ -652,6 +668,12 @@ int get_socket_option(
             value, value_size,
             socket.native_options.packet_filter());
     case SRTO_PBKEYLEN: {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (socket.peer_auth_v2_session != nullptr
+            && socket.peer_auth_v2_session->publication_gate().connected()) {
+            return write_value(value, value_size, std::int32_t {32});
+        }
+#endif
         const std::int32_t key_length =
             socket.runtime != nullptr
             ? static_cast<std::int32_t>(
@@ -670,20 +692,43 @@ int get_socket_option(
                 ? socket.runtime->sender_crypto_state()
                 : socket.runtime->receiver_crypto_state();
         }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        else if (socket.peer_auth_v2_session != nullptr
+            && socket.peer_auth_v2_session->publication_gate().connected()) {
+            const auto& gate = socket.peer_auth_v2_session->publication_gate();
+            const bool dir_active =
+                options.data_sender ? gate.tx_enabled() : gate.rx_enabled();
+            state = dir_active ? CryptoState::secured : CryptoState::unsecured;
+        }
+#endif
         const auto reported = static_cast<std::int32_t>(state);
         return write_value(value, value_size, reported);
     }
     case SRTO_SNDKMSTATE: {
-        const auto state = socket.runtime != nullptr
+        CryptoState state = socket.runtime != nullptr
             ? socket.runtime->sender_crypto_state()
             : CryptoState::unsecured;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (socket.runtime == nullptr && socket.peer_auth_v2_session != nullptr
+            && socket.peer_auth_v2_session->publication_gate().connected()
+            && socket.peer_auth_v2_session->publication_gate().tx_enabled()) {
+            state = CryptoState::secured;
+        }
+#endif
         return write_value(value, value_size,
             static_cast<std::int32_t>(state));
     }
     case SRTO_RCVKMSTATE: {
-        const auto state = socket.runtime != nullptr
+        CryptoState state = socket.runtime != nullptr
             ? socket.runtime->receiver_crypto_state()
             : CryptoState::unsecured;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        if (socket.runtime == nullptr && socket.peer_auth_v2_session != nullptr
+            && socket.peer_auth_v2_session->publication_gate().connected()
+            && socket.peer_auth_v2_session->publication_gate().rx_enabled()) {
+            state = CryptoState::secured;
+        }
+#endif
         return write_value(value, value_size,
             static_cast<std::int32_t>(state));
     }
@@ -948,11 +993,20 @@ int get_socket_option(
     case SRTO_ROBOTWEAX_ACP1_ACTIVE:
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_ACP1
         return write_value(value, value_size,
-            socket.state == SRTS_CONNECTED && socket.runtime != nullptr
+            (socket.state == SRTS_CONNECTED && socket.runtime != nullptr
                 && !socket.runtime->terminal() && socket.crypto != nullptr
                 && socket.crypto->session_authentication() != nullptr
                 && socket.crypto->session_authentication()
-                    ->acp1_controls_active());
+                    ->acp1_controls_active())
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+                || (socket.state == SRTS_CONNECTED
+                    && socket.peer_auth_v2_session != nullptr
+                    && socket.peer_auth_v2_session->publication_gate()
+                        .connected()
+                    && (socket.peer_auth_v2_runtime == nullptr
+                        || !socket.peer_auth_v2_runtime->terminal()))
+#endif
+        );
 #else
         return unsupported_option();
 #endif

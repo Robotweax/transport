@@ -329,6 +329,7 @@ EXPERIMENTAL_GATED_SOURCES = frozenset((
     "src/compat/peer_credentials.hpp",
     "src/compat/peer_setup_observation.hpp",
     "src/compat/public_socket_options.hpp",
+    "src/compat/readiness.cpp",
     "src/compat/socket_options.cpp",
     "src/compat/socket_registry.cpp",
     "src/compat/socket_registry.hpp",

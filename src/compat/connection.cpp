@@ -10,6 +10,9 @@
 #include "compat/peer_credentials.hpp"
 #include "peer_authentication.hpp"
 #endif
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+#include "compat/peer_authentication_v2_transport.hpp"
+#endif
 #include "compat/hybrid/hybrid_setup.hpp"
 #include "compat/acp1_group_context.hpp"
 #include "compat/random_identity.hpp"
@@ -1856,7 +1859,19 @@ int listen_socket(std::shared_ptr<SocketRecord> socket, int backlog,
     if (socket == nullptr) {
         return fail(SRT_EINVSOCK);
     }
-    // The listener's profile was checked when it started listening.
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    {
+        bool is_v2 = false;
+        {
+            std::lock_guard lock(socket->mutex);
+            is_v2 = socket->peer_auth_v2_requested()
+                || socket->peer_auth_v2_listener_runtime != nullptr;
+        }
+        if (is_v2) {
+            return listen_peer_auth_v2_socket(std::move(socket), backlog);
+        }
+    }
+#endif
     const auto update_backlog_locked = [&]() -> int {
         if (socket->listener_runtime == nullptr)
             return fail(SRT_ESCLOSED);
@@ -5768,6 +5783,19 @@ int connect_socket(
     if (socket == nullptr) {
         return fail(SRT_EINVSOCK);
     }
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    {
+        bool is_v2 = false;
+        {
+            std::lock_guard lock(socket->mutex);
+            is_v2 = socket->peer_auth_v2_requested();
+        }
+        if (is_v2) {
+            return connect_peer_auth_v2_socket(
+                std::move(socket), peer, forced_initial_sequence);
+        }
+    }
+#endif
     const IpEndpoint callback_peer = peer;
 
     bool asynchronous = false;
@@ -9763,6 +9791,9 @@ SRTSOCKET accept_socket(
     }
 
     std::shared_ptr<ListenerRuntime> runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    std::shared_ptr<PeerAuthV2ListenerRuntime> v2_runtime;
+#endif
     bool blocking = true;
     IpAddressFamily family = IpAddressFamily::ipv4;
     {
@@ -9777,6 +9808,9 @@ SRTSOCKET accept_socket(
             return fail_accept(SRT_ENOLISTEN);
         }
         runtime = listener->listener_runtime;
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        v2_runtime = listener->peer_auth_v2_listener_runtime;
+#endif
         blocking = listener->public_options.receive_synchronous;
         family = listener->local_endpoint.family;
     }
@@ -9784,12 +9818,20 @@ SRTSOCKET accept_socket(
         && *peer_name_size < socket_address_size(family)) {
         return fail_accept(SRT_EINVPARAM);
     }
-    if (runtime == nullptr) {
+    if (runtime == nullptr
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        && v2_runtime == nullptr
+#endif
+    ) {
         return fail_accept(SRT_EUNBOUNDSOCK);
     }
 
     IpEndpoint peer;
-    const SRTSOCKET accepted = runtime->pop(blocking, peer);
+    const SRTSOCKET accepted =
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        v2_runtime != nullptr ? v2_runtime->pop(blocking, peer) :
+#endif
+                              runtime->pop(blocking, peer);
     if (accepted == SRT_INVALID_SOCK) {
         std::lock_guard lock(listener->mutex);
         return fail_accept(listener->state == SRTS_LISTENING
