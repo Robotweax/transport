@@ -2441,8 +2441,8 @@ static int set_socket_option_value(
             return invalid_parameter();
         }
         if (parsed != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF) {
-            if (options.rendezvous || options.group_connect
-                || socket.group_id != SRT_INVALID_SOCK
+            if (socket.listen_callback_active || options.rendezvous
+                || options.group_connect || socket.group_id != SRT_INVALID_SOCK
                 || options.multicast_group_set || options.multicast_independent
                 || options.multicast_source_set || options.multicast_coordinated
                 || socket.native_options.session_authentication()
@@ -2499,8 +2499,7 @@ static int set_socket_option_value(
         if (parsed.abi_version != ROBOTWEAX_SRT_PEERAUTH_V2_CRED_VERSION
             || parsed.struct_size != sizeof(parsed) || parsed.flags != 0U
             || parsed.reserved0 != 0U
-            || !peer_authentication_v2::is_supported_suite(
-                static_cast<std::uint16_t>(parsed.suite_id))) {
+            || !peer_authentication_v2::is_supported_suite(parsed.suite_id)) {
             return invalid_parameter();
         }
         const auto suite =
@@ -2588,7 +2587,7 @@ static int set_socket_option_value(
                 if (parsed.flags != 0U || parsed.static_pk_t == nullptr
                     || parsed.static_ek_pq == nullptr
                     || !peer_authentication_v2::is_supported_suite(
-                        static_cast<std::uint16_t>(parsed.suite_id))) {
+                        parsed.suite_id)) {
                     return invalid_parameter();
                 }
                 peer_authentication_v2::TrustedPinV2 pin {};
@@ -2607,9 +2606,10 @@ static int set_socket_option_value(
                     return invalid_parameter();
                 }
                 try {
-                    socket.peer_auth_v2_options.trusted_pins.clear();
-                    socket.peer_auth_v2_options.trusted_pins.push_back(
-                        std::move(pin));
+                    std::vector<peer_authentication_v2::TrustedPinV2>
+                        replacement;
+                    replacement.push_back(std::move(pin));
+                    socket.peer_auth_v2_options.trusted_pins.swap(replacement);
                     socket.peer_auth_v2_options.active_binding_set.reset();
                     socket.peer_auth_v2_options.forbidden_classical_equiv_ids
                         .clear();
@@ -2631,51 +2631,32 @@ static int set_socket_option_value(
             return invalid_parameter();
         }
         auto& v2_opts = socket.peer_auth_v2_options;
-        if (v2_opts.active_binding_set.has_value()) {
-            // Collect component equivalence IDs of any newly revoked/retired keys.
-            std::vector<peer_authentication_v2::KeyId> forbid_eq =
-                v2_opts.forbidden_classical_equiv_ids;
-            std::vector<peer_authentication_v2::KeyId> forbid_pq =
-                v2_opts.forbidden_pq_comp_ids;
-            try {
-                for (const auto& prev_key : v2_opts.active_binding_set->keys) {
-                    bool still_active = false;
-                    for (const auto& next_key : parsed_set.keys) {
-                        if (peer_authentication_v2::constant_time_equal(
-                                prev_key.key_id, next_key.key_id)) {
-                            still_active = true;
-                            break;
-                        }
-                    }
-                    if (!still_active) {
-                        peer_authentication_v2::KeyId eq {}, pq {};
-                        if (peer_authentication_v2::compute_classical_equiv_id(
-                                default_crypto_provider(), prev_key.suite_id,
-                                prev_key.static_pk_t, eq)
-                                == Error::none
-                            && peer_authentication_v2::compute_pq_comp_id(
-                                   default_crypto_provider(), prev_key.suite_id,
-                                   prev_key.static_ek_pq, pq)
-                                == Error::none) {
-                            forbid_eq.push_back(eq);
-                            forbid_pq.push_back(pq);
-                        }
+        // Prepare the complete transition before publishing any part of it.
+        // Previously verified pins already carry both component identifiers.
+        try {
+            auto forbid_eq = v2_opts.forbidden_classical_equiv_ids;
+            auto forbid_pq = v2_opts.forbidden_pq_comp_ids;
+            if (v2_opts.active_binding_set.has_value()) {
+                for (const auto& pin : v2_opts.trusted_pins) {
+                    const bool retained = std::any_of(parsed_set.keys.begin(),
+                        parsed_set.keys.end(), [&](const auto& entry) {
+                            return peer_authentication_v2::constant_time_equal(
+                                pin.key_id, entry.key_id);
+                        });
+                    if (!retained) {
+                        forbid_eq.push_back(pin.classical_equiv_id);
+                        forbid_pq.push_back(pin.pq_comp_id);
                     }
                 }
-            } catch (...) {
-                return invalid_parameter();
+                err = peer_authentication_v2::
+                    validate_sim_binding_set_2_transition(
+                        default_crypto_provider(), *v2_opts.active_binding_set,
+                        parsed_set, forbid_eq, forbid_pq);
+                if (err != Error::none) {
+                    return invalid_parameter();
+                }
             }
-            err = peer_authentication_v2::validate_sim_binding_set_2_transition(
-                default_crypto_provider(), *v2_opts.active_binding_set,
-                parsed_set, forbid_eq, forbid_pq);
-            if (err != Error::none) {
-                return invalid_parameter();
-            }
-            v2_opts.forbidden_classical_equiv_ids = std::move(forbid_eq);
-            v2_opts.forbidden_pq_comp_ids = std::move(forbid_pq);
-        }
-        std::vector<peer_authentication_v2::TrustedPinV2> pins;
-        try {
+            std::vector<peer_authentication_v2::TrustedPinV2> pins;
             pins.reserve(parsed_set.keys.size());
             for (const auto& entry : parsed_set.keys) {
                 peer_authentication_v2::TrustedPinV2 pin {};
@@ -2687,8 +2668,12 @@ static int set_socket_option_value(
                 }
                 pins.push_back(std::move(pin));
             }
-            v2_opts.trusted_pins = std::move(pins);
-            v2_opts.active_binding_set = std::move(parsed_set);
+            static_assert(
+                std::is_nothrow_move_constructible_v<decltype(parsed_set)>);
+            v2_opts.active_binding_set.emplace(std::move(parsed_set));
+            v2_opts.trusted_pins.swap(pins);
+            v2_opts.forbidden_classical_equiv_ids.swap(forbid_eq);
+            v2_opts.forbidden_pq_comp_ids.swap(forbid_pq);
         } catch (...) {
             return invalid_parameter();
         }

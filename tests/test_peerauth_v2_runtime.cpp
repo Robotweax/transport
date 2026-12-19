@@ -3,6 +3,7 @@
 
 #include "compat/socket_registry.hpp"
 #include "peer_authentication_v2_runtime.hpp"
+#include "peerauth_v2_fixture.hpp"
 #include "srt/srt.h"
 
 #include <algorithm>
@@ -19,6 +20,8 @@
 
 using namespace robotweax::srt;
 using namespace robotweax::srt::peer_authentication_v2;
+
+using namespace robotweax::srt::peer_authentication_v2::fixture;
 
 namespace {
 
@@ -37,150 +40,6 @@ void write_u32_be(
     std::transform(text.begin(), text.end(), out.begin(), [](char ch) {
         return static_cast<std::byte>(ch);
     });
-    return out;
-}
-
-struct PeerPair {
-    std::shared_ptr<const PeerCredentialsV2> caller_creds;
-    std::shared_ptr<const PeerCredentialsV2> listener_creds;
-    TrustedPinV2 caller_pin;
-    TrustedPinV2 listener_pin;
-};
-
-PeerPair make_peer_pair(CryptoProvider& provider, SuiteId suite)
-{
-    PeerPair pair {};
-    REQUIRE_EQ(
-        MemoryPeerCredentialsV2::generate(provider, suite, pair.caller_creds),
-        Error::none);
-    REQUIRE_EQ(
-        MemoryPeerCredentialsV2::generate(provider, suite, pair.listener_creds),
-        Error::none);
-    REQUIRE_EQ(
-        TrustedPinV2::create(provider, suite,
-            pair.caller_creds->static_public_key_t(),
-            pair.caller_creds->static_encapsulation_key_pq(), pair.caller_pin),
-        Error::none);
-    REQUIRE_EQ(TrustedPinV2::create(provider, suite,
-                   pair.listener_creds->static_public_key_t(),
-                   pair.listener_creds->static_encapsulation_key_pq(),
-                   pair.listener_pin),
-        Error::none);
-    return pair;
-}
-
-struct ConnectedPair {
-    std::shared_ptr<PeerAuthenticationV2Session> caller_session;
-    std::shared_ptr<PeerAuthenticationV2Session> listener_session;
-};
-
-ConnectedPair run_connected_handshake(CryptoProvider& provider, SuiteId suite,
-    std::uint32_t hs_flags, std::uint32_t caller_isn = 0x00100001U,
-    std::uint32_t listener_isn = 0x00200001U,
-    std::uint64_t km_refresh_rate = minimum_refresh_rate,
-    std::uint64_t km_preannounce = minimum_preannounce,
-    std::uint16_t recv_delay_ms = 120U, std::uint16_t send_delay_ms = 120U)
-{
-    const PeerPair pair = make_peer_pair(provider, suite);
-    const std::uint32_t mode_flags = mode_flag_peerauth_required
-        | mode_flag_acp1_required | mode_flag_psk_empty
-        | mode_flag_caller_tx_data | mode_flag_listener_tx_data;
-
-    HandshakeV2Config caller_cfg {};
-    caller_cfg.is_caller = true;
-    caller_cfg.suite_id = suite;
-    caller_cfg.mode_flags = mode_flags;
-    caller_cfg.local_credentials = pair.caller_creds;
-    caller_cfg.trusted_pins = {pair.listener_pin};
-    caller_cfg.local_socket_id = 0x10001001U;
-    caller_cfg.listener_discovery_socket_id = 0x50005001U;
-    caller_cfg.initial_seq_31 = caller_isn & 0x7fffffffU;
-    caller_cfg.mtu = 1400U;
-    caller_cfg.flow_window_size = 25600U;
-    caller_cfg.syn_cookie = 0x99aabbccU;
-    caller_cfg.hs_flags = hs_flags;
-    caller_cfg.recv_delay_ms = recv_delay_ms;
-    caller_cfg.send_delay_ms = send_delay_ms;
-    caller_cfg.km_refresh_rate = km_refresh_rate;
-    caller_cfg.km_preannounce = km_preannounce;
-    caller_cfg.smoothed_rtt = std::chrono::milliseconds(100);
-
-    HandshakeV2Config listener_cfg {};
-    listener_cfg.is_caller = false;
-    listener_cfg.suite_id = suite;
-    listener_cfg.mode_flags = mode_flags;
-    listener_cfg.local_credentials = pair.listener_creds;
-    listener_cfg.trusted_pins = {pair.caller_pin};
-    listener_cfg.listener_discovery_socket_id = 0x50005001U;
-    listener_cfg.initial_seq_31 = listener_isn & 0x7fffffffU;
-    listener_cfg.mtu = 1400U;
-    listener_cfg.flow_window_size = 25600U;
-    listener_cfg.hs_flags = hs_flags;
-    listener_cfg.recv_delay_ms = recv_delay_ms;
-    listener_cfg.send_delay_ms = send_delay_ms;
-    listener_cfg.km_refresh_rate = km_refresh_rate;
-    listener_cfg.km_preannounce = km_preannounce;
-    listener_cfg.smoothed_rtt = std::chrono::milliseconds(100);
-
-    PeerAuthenticationV2Handshake caller(provider);
-    PeerAuthenticationV2Handshake listener(provider);
-    REQUIRE_EQ(caller.configure(caller_cfg), Error::none);
-    REQUIRE_EQ(listener.configure(listener_cfg), Error::none);
-
-    TimePoint now = SteadyClock::now();
-    auto start_res = caller.start_caller(now);
-    REQUIRE_EQ(start_res.error, Error::none);
-    REQUIRE(!start_res.outgoing.empty());
-
-    std::vector<std::vector<std::byte>> c_to_l = std::move(start_res.outgoing);
-    std::vector<std::vector<std::byte>> l_to_c;
-    bool listener_started = false;
-
-    for (int round = 0; round < 32; ++round) {
-        if (c_to_l.empty() && l_to_c.empty()) {
-            break;
-        }
-        std::vector<std::vector<std::byte>> next_l_to_c;
-        for (const auto& pkt : c_to_l) {
-            PeerAuthenticationV2Handshake::Result res {};
-            if (!listener_started) {
-                res = listener.start_listener(pkt, 0x20002001U, now);
-                listener_started = true;
-            } else {
-                res = listener.receive(pkt, now);
-            }
-            REQUIRE(!res.failed);
-            for (auto& out : res.outgoing) {
-                next_l_to_c.push_back(std::move(out));
-            }
-        }
-        c_to_l.clear();
-        for (auto& p : next_l_to_c) {
-            l_to_c.push_back(std::move(p));
-        }
-
-        std::vector<std::vector<std::byte>> next_c_to_l;
-        for (const auto& pkt : l_to_c) {
-            auto res = caller.receive(pkt, now);
-            REQUIRE(!res.failed);
-            for (auto& out : res.outgoing) {
-                next_c_to_l.push_back(std::move(out));
-            }
-        }
-        l_to_c.clear();
-        for (auto& p : next_c_to_l) {
-            c_to_l.push_back(std::move(p));
-        }
-        now += std::chrono::milliseconds(5);
-    }
-
-    REQUIRE(caller.connected());
-    REQUIRE(listener.connected());
-    ConnectedPair out {};
-    out.caller_session = caller.release_session();
-    out.listener_session = listener.release_session();
-    REQUIRE(out.caller_session != nullptr);
-    REQUIRE(out.listener_session != nullptr);
     return out;
 }
 
@@ -337,19 +196,6 @@ void probe_release_callback(void* userdata)
     }
     REQUIRE_EQ(borrow, 0U);
     return out;
-}
-
-[[nodiscard]] SimBindingKeyEntry2 make_binding_entry(
-    const PeerCredentialsV2& creds)
-{
-    SimBindingKeyEntry2 entry {};
-    entry.key_id = creds.key_id();
-    entry.suite_id = creds.suite_id();
-    entry.static_pk_t.assign(
-        creds.static_public_key_t().begin(), creds.static_public_key_t().end());
-    entry.static_ek_pq.assign(creds.static_encapsulation_key_pq().begin(),
-        creds.static_encapsulation_key_pq().end());
-    return entry;
 }
 
 } // namespace
@@ -695,6 +541,49 @@ TEST(peerauth_v2_runtime_mode2_retention_trigger1_trigger2_and_dropreq)
     REQUIRE_EQ(connected.caller_session->tx_rotation().active_tx_km_seq, 4ULL);
 }
 
+TEST(peerauth_v2_runtime_window_and_drop_across_wrap)
+{
+    auto connected = run_connected_handshake(default_crypto_provider(),
+        SuiteId::x25519_mlkem768_sha384, 0x3fU, 0x7fffffffU, 1U,
+        minimum_refresh_rate, minimum_preannounce, 120U, 120U, 2U);
+    PeerAuthenticationV2Runtime tx(connected.caller_session);
+    PeerAuthenticationV2Runtime rx(connected.listener_session);
+    REQUIRE_EQ(tx.initialize(), Error::none);
+    REQUIRE_EQ(rx.initialize(), Error::none);
+    const auto payload = make_bytes("live");
+    const auto first = tx.seal_data_packet(3U, true, 1U, 1U, payload, 1U);
+    const auto last = tx.seal_data_packet(3U, true, 2U, 2U, payload, 2U);
+    REQUIRE_EQ(first.error, Error::none);
+    REQUIRE_EQ(last.error, Error::none);
+    REQUIRE_EQ(last.seq_31, 0U);
+    REQUIRE_EQ(tx.seal_data_packet(3U, true, 3U, 3U, payload, 3U).error,
+        Error::would_block);
+
+    std::vector<std::byte> drop;
+    std::vector<std::vector<std::byte>> controls;
+    for (auto start : {first.seq_31 - 1U, first.seq_31, last.seq_31}) {
+        REQUIRE_EQ(
+            tx.drop_expired_tx_positions(start, 1U, 4U, 4U, drop, controls),
+            Error::invalid_handshake_value);
+        REQUIRE(drop.empty());
+        REQUIRE_EQ(tx.arq_cache_size(), 2U);
+    }
+    REQUIRE_EQ(tx.drop_expired_tx_positions(
+                   first.seq_31, last.seq_31, 5U, 5U, drop, controls),
+        Error::none);
+    REQUIRE_EQ(tx.arq_cache_size(), 0U);
+    REQUIRE(rx.on_runtime_control(drop, 6U).accepted);
+    REQUIRE_EQ(rx.rx_delivery().rx_next_seq, 1U);
+    std::vector<std::byte> ack;
+    REQUIRE_EQ(rx.build_wrapped_ack(7U, ack), Error::none);
+    REQUIRE(tx.on_runtime_control(ack, 8U).ack_advanced);
+    const auto resumed = tx.seal_data_packet(3U, true, 3U, 9U, payload, 9U);
+    REQUIRE_EQ(resumed.error, Error::none);
+    REQUIRE_EQ(resumed.seq_31, 1U);
+    REQUIRE_EQ(
+        rx.on_wire_data_packet(resumed.wire_packet, 10U).delivered.size(), 1U);
+}
+
 TEST(peerauth_v2_runtime_ceiling_pause_and_31bit_wrap)
 {
     CryptoProvider& provider = default_crypto_provider();
@@ -723,6 +612,8 @@ TEST(peerauth_v2_runtime_ceiling_pause_and_31bit_wrap)
         REQUIRE_EQ(rx.delivered.size(), 1U);
         REQUIRE_EQ(rx.delivered.at(0).seq, expected_seqs.at(i));
     }
+    REQUIRE_EQ(listener_rt.rx_delivery().rx_next_seq, 0x00000002U);
+    REQUIRE_EQ(listener_rt.initialize(), Error::invalid_state);
     REQUIRE_EQ(listener_rt.rx_delivery().rx_next_seq, 0x00000002U);
 
     std::vector<std::byte> wrapped_ack;
@@ -882,6 +773,48 @@ TEST(peerauth_v2_runtime_fec_mac_v2_and_acp1_allowlist)
     const auto ok_ka = listener_rt.on_runtime_control(wrapped_ka, 1012ULL);
     REQUIRE(ok_ka.accepted);
     REQUIRE_EQ(ok_ka.authenticated_inner_control, inner_ka);
+}
+
+TEST(peerauth_v2_c_api_refuses_unsupported_transport_setup)
+{
+    REQUIRE_EQ(srt_startup(), 0);
+    const auto listener = srt_create_socket();
+    const auto caller = srt_create_socket();
+    struct Cleanup {
+        SRTSOCKET a, b;
+        ~Cleanup()
+        {
+            (void)srt_close(a);
+            (void)srt_close(b);
+            (void)srt_cleanup();
+        }
+    } cleanup {caller, listener};
+    REQUIRE(listener != SRT_INVALID_SOCK && caller != SRT_INVALID_SOCK);
+    sockaddr_in address {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    auto* endpoint = reinterpret_cast<sockaddr*>(&address);
+    int size = sizeof(address);
+    REQUIRE_EQ(srt_bind(listener, endpoint, size), 0);
+    REQUIRE_EQ(srt_getsockname(listener, endpoint, &size), 0);
+    for (auto socket : {listener, caller}) {
+        const std::int32_t suite =
+            ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_X25519_MLKEM768_SHA384;
+        REQUIRE_EQ(srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE,
+                       &suite, sizeof(suite)),
+            0);
+    }
+    REQUIRE_EQ(srt_listen(listener, 1), SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
+    REQUIRE_EQ(srt_getsockstate(listener), SRTS_OPENED);
+    const std::int32_t off = ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF;
+    REQUIRE_EQ(srt_setsockflag(listener, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, &off,
+                   sizeof(off)),
+        0);
+    REQUIRE_EQ(srt_listen(listener, 1), 0);
+    REQUIRE_EQ(srt_connect(caller, endpoint, size), SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
+    REQUIRE_EQ(srt_getsockstate(caller), SRTS_INIT);
 }
 
 TEST(peerauth_v2_c_api_socket_options_lifecycle_and_exporter)
@@ -1055,6 +988,12 @@ TEST(peerauth_v2_c_api_socket_options_lifecycle_and_exporter)
     seed_creds.mlkem_seed =
         reinterpret_cast<const std::uint8_t*>(mlkem_seed.data());
     seed_creds.mlkem_seed_len = mlkem_seed.size();
+    auto bad_seeds = seed_creds;
+    bad_seeds.suite_id |= 0x10000U;
+    REQUIRE_EQ(srt_setsockflag(sock, SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS,
+                   &bad_seeds, sizeof(bad_seeds)),
+        SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVPARAM);
     REQUIRE_EQ(srt_setsockflag(sock, SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS,
                    &seed_creds, static_cast<int>(sizeof(seed_creds))),
         0);
@@ -1157,6 +1096,12 @@ TEST(peerauth_v2_c_api_socket_options_lifecycle_and_exporter)
     pin1.static_ek_pq = reinterpret_cast<const std::uint8_t*>(
         cb_inner1->static_encapsulation_key_pq().data());
     pin1.static_ek_pq_len = cb_inner1->static_encapsulation_key_pq().size();
+    auto bad_pin = pin1;
+    bad_pin.suite_id |= 0x10000U;
+    REQUIRE_EQ(srt_setsockflag(sock, SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED,
+                   &bad_pin, sizeof(bad_pin)),
+        SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVPARAM);
     REQUIRE_EQ(srt_setsockflag(sock, SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED, &pin1,
                    static_cast<int>(sizeof(pin1))),
         0);

@@ -454,8 +454,7 @@ CallbackPeerCredentialsV2::CallbackPeerCredentialsV2(CryptoProvider& provider,
     SuiteId suite, std::vector<std::byte> static_pk_t,
     std::vector<std::byte> static_ek_pq, const KeyId& kid,
     const KeyId& equiv_id, const KeyId& pq_id,
-    DecapsulateCombineCallback callback, CredentialsReleaseCallback release,
-    void* userdata) noexcept
+    DecapsulateCombineCallback callback, void* userdata) noexcept
     : provider_(provider)
     , suite_(suite)
     , static_pk_t_(std::move(static_pk_t))
@@ -464,7 +463,6 @@ CallbackPeerCredentialsV2::CallbackPeerCredentialsV2(CryptoProvider& provider,
     , classical_equiv_id_(equiv_id)
     , pq_comp_id_(pq_id)
     , callback_(callback)
-    , release_(release)
     , userdata_(userdata)
 {
 }
@@ -498,10 +496,13 @@ Error CallbackPeerCredentialsV2::create(CryptoProvider& provider, SuiteId suite,
         std::vector<std::byte> pk_copy(static_pk_t.begin(), static_pk_t.end());
         std::vector<std::byte> ek_copy(
             static_ek_pq.begin(), static_ek_pq.end());
-        output = std::shared_ptr<const PeerCredentialsV2>(
+        // Arm release only after the control block exists. On allocation
+        // failure the caller still owns userdata and may hold socket locks.
+        auto credentials = std::shared_ptr<CallbackPeerCredentialsV2>(
             new CallbackPeerCredentialsV2(provider, suite, std::move(pk_copy),
-                std::move(ek_copy), kid, equiv_id, pq_id, callback, release,
-                userdata));
+                std::move(ek_copy), kid, equiv_id, pq_id, callback, userdata));
+        credentials->release_ = release;
+        output = std::move(credentials);
         return Error::none;
     } catch (...) {
         return Error::cryptographic_failure;

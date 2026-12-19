@@ -418,7 +418,9 @@ typedef enum SRT_SOCKOPT {
     /** Experimental PEERAUTH v2-KEM cryptographic suite (PRE int32_t, default 0
      * = off; 0x0002 = X25519+ML-KEM-768+SHA-384; 0x0003 = P-384+ML-KEM-1024+SHA-384).
      * Mutually exclusive with SRTO_RENDEZVOUS, SRTO_ROBOTWEAX_SESSIONAUTH, and
-     * v1 SRTO_ROBOTWEAX_PEERAUTH_POLICY. Available only when built with
+     * v1 SRTO_ROBOTWEAX_PEERAUTH_POLICY. Until transport integration is
+     * available, selecting a nonzero suite makes srt_connect and srt_listen
+     * fail with SRT_EINVOP. Available only when built with
      * ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2; returns SRT_EINVOP otherwise. */
     SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE = 0x01000033,
     /** Experimental PEERAUTH v2-KEM local static credentials (PRE write-only

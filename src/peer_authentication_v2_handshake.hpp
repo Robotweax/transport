@@ -176,8 +176,7 @@ private:
     CallbackPeerCredentialsV2(CryptoProvider& provider, SuiteId suite,
         std::vector<std::byte> static_pk_t, std::vector<std::byte> static_ek_pq,
         const KeyId& kid, const KeyId& equiv_id, const KeyId& pq_id,
-        DecapsulateCombineCallback callback, CredentialsReleaseCallback release,
-        void* userdata) noexcept;
+        DecapsulateCombineCallback callback, void* userdata) noexcept;
 
     CryptoProvider& provider_;
     SuiteId suite_;

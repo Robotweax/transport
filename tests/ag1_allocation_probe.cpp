@@ -8,7 +8,8 @@
 #endif
 void* operator new(std::size_t size)
 {
-    ag1_allocation_probe::note();
+    if (ag1_allocation_probe::should_fail())
+        throw std::bad_alloc();
     if (void* p = std::malloc(size ? size : 1))
         return p;
     throw std::bad_alloc();
@@ -35,7 +36,8 @@ void operator delete[](void* p, std::size_t) noexcept
 }
 void* operator new(std::size_t size, std::align_val_t alignment)
 {
-    ag1_allocation_probe::note();
+    if (ag1_allocation_probe::should_fail())
+        throw std::bad_alloc();
     void* p = nullptr;
 #ifdef _WIN32
     p = _aligned_malloc(size ? size : 1, static_cast<std::size_t>(alignment));
@@ -78,7 +80,8 @@ void operator delete[](
 // its own, and memory from that one must not reach the std::free above.
 void* operator new(std::size_t size, const std::nothrow_t&) noexcept
 {
-    ag1_allocation_probe::note();
+    if (ag1_allocation_probe::should_fail())
+        return nullptr;
     return std::malloc(size ? size : 1);
 }
 void* operator new[](std::size_t size, const std::nothrow_t& tag) noexcept
@@ -96,7 +99,8 @@ void operator delete[](void* p, const std::nothrow_t&) noexcept
 void* operator new(std::size_t size, std::align_val_t alignment,
     const std::nothrow_t&) noexcept
 {
-    ag1_allocation_probe::note();
+    if (ag1_allocation_probe::should_fail())
+        return nullptr;
     void* p = nullptr;
 #ifdef _WIN32
     p = _aligned_malloc(size ? size : 1, static_cast<std::size_t>(alignment));

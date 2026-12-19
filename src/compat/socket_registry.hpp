@@ -222,6 +222,18 @@ struct SocketRecord {
         return displaced;
     }
 #endif
+    // The public transport does not yet drive the v2 handshake. Check under
+    // mutex both before binding and when committing a caller or listener.
+    [[nodiscard]] bool peer_auth_v2_requested() const noexcept
+    {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+        return peer_auth_v2_options.suite_id
+            != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF;
+#else
+        return false;
+#endif
+    }
+
     // Raw HSREQ admission observation; never inherited from listener options.
     ROBOTWEAX_SRT_PEER_HANDSHAKE_V1 incoming_peer_handshake {};
     ImplementationIdentity incoming_peer_identity {};

@@ -133,9 +133,18 @@ void PeerAuthenticationV2Runtime::erase_runtime_secrets() noexcept
     arq_cache_.clear();
 }
 
+void PeerAuthenticationV2Runtime::abort_session() noexcept
+{
+    aborted_ = true;
+    erase_runtime_secrets();
+    session_->publication_gate_ = {};
+    session_->erase_secrets();
+}
+
 Error PeerAuthenticationV2Runtime::initialize() noexcept
 {
-    if (session_ == nullptr || !session_->publication_gate_.connected()) {
+    if (initialized_ || aborted_ || session_ == nullptr
+        || !session_->publication_gate_.connected()) {
         return Error::invalid_state;
     }
     const bool rx_late_drop = session_->is_caller_
@@ -342,6 +351,11 @@ PeerAuthenticationV2Runtime::seal_data_packet(std::uint8_t pp, bool order,
 
     // Reserve next_tx_seq with atomic ceiling_k + < 2^30 half-range gate.
     const std::uint32_t seq_31 = session_->tx_rotation_.next_tx_seq;
+    if (seq_dist_31(session_->tx_rotation_.snd_una_seq, seq_31)
+        >= session_->negotiated_flow_window_) {
+        out.error = Error::would_block;
+        return out;
+    }
     bool consumed = false;
     try {
         consumed = session_->tx_rotation_.consume_positions(1ULL, true);
@@ -370,6 +384,7 @@ PeerAuthenticationV2Runtime::seal_data_packet(std::uint8_t pp, bool order,
     std::array<std::byte, gcm_tag_size> tag {};
     const Error seal_err = session_->seal_data(hdr, plaintext, ciphertext, tag);
     if (seal_err != Error::none) {
+        abort_session();
         out.error = seal_err;
         return out;
     }
@@ -386,8 +401,9 @@ PeerAuthenticationV2Runtime::seal_data_packet(std::uint8_t pp, bool order,
             out.wire_packet.begin()
                 + static_cast<std::ptrdiff_t>(
                     srt_header_size + ciphertext.size()));
-        arq_cache_[seq_31] = out.wire_packet;
+        arq_cache_.emplace(seq_31, out.wire_packet);
     } catch (...) {
+        abort_session();
         out.wire_packet.clear();
         out.error = Error::cryptographic_failure;
         return out;
@@ -437,29 +453,13 @@ Error PeerAuthenticationV2Runtime::drop_expired_tx_positions(
     const std::uint32_t first = first_seq & 0x7fffffffU;
     const std::uint32_t last = last_seq & 0x7fffffffU;
     const std::uint32_t span = seq_dist_31(first, last);
-    if (span >= maximum_flow_window_exclusive) {
+    const auto& tx = session_->tx_rotation_;
+    const auto outstanding = seq_dist_31(tx.snd_una_seq, tx.next_tx_seq);
+    const auto offset = seq_dist_31(tx.snd_una_seq, first);
+    if (span >= session_->negotiated_flow_window_ || offset >= outstanding
+        || span >= outstanding - offset) {
         return Error::invalid_handshake_value;
     }
-
-    auto erase_range = [&](std::set<std::uint32_t>& seqs) {
-        for (auto it = seqs.begin(); it != seqs.end();) {
-            if (seq_dist_31(first, *it) <= span) {
-                it = seqs.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    };
-    erase_range(session_->tx_rotation_.unacked_prev_gen_seqs);
-    erase_range(session_->tx_rotation_.unacked_cur_gen_seqs);
-    for (auto it = arq_cache_.begin(); it != arq_cache_.end();) {
-        if (seq_dist_31(first, it->first) <= span) {
-            it = arq_cache_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    maybe_cleanse_drained_prev_tx_slot();
 
     std::array<std::byte, srt_header_size + 8U> inner {};
     std::span<std::byte> dst {inner};
@@ -476,6 +476,21 @@ Error PeerAuthenticationV2Runtime::drop_expired_tx_positions(
     if (err != Error::none) {
         return err;
     }
+    // Keep retransmissions available if control construction fails.
+    auto erase_range = [&](std::set<std::uint32_t>& seqs) {
+        for (auto it = seqs.begin(); it != seqs.end();) {
+            if (seq_dist_31(first, *it) <= span) {
+                it = seqs.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    };
+    erase_range(session_->tx_rotation_.unacked_prev_gen_seqs);
+    erase_range(session_->tx_rotation_.unacked_cur_gen_seqs);
+    evict_arq_range(first, span + 1U);
+    maybe_cleanse_drained_prev_tx_slot();
+
     return maybe_initiate_tx_rotation(now_ms, rotation_controls_out);
 }
 
@@ -686,9 +701,7 @@ PeerAuthenticationV2Runtime::on_runtime_control(
                 session_->keys_.k_session, peer_kek, session_->local_socket_id_,
                 km_seq, haicrypt_msg, km_mac, peer_role);
         if (km_res == KmProcessingResult::abort) {
-            aborted_ = true;
-            erase_runtime_secrets();
-            session_->erase_secrets();
+            abort_session();
             out.aborted = true;
             return out;
         }
@@ -700,7 +713,7 @@ PeerAuthenticationV2Runtime::on_runtime_control(
                 try {
                     out.outgoing_controls.push_back(std::move(kmrsp_pkt));
                 } catch (...) {
-                    aborted_ = true;
+                    abort_session();
                     out.aborted = true;
                     return out;
                 }
@@ -725,9 +738,7 @@ PeerAuthenticationV2Runtime::on_runtime_control(
                 session_->keys_.k_session, session_->local_socket_id_, km_seq,
                 km_status, kmrsp_mac, peer_role);
         if (km_res == KmProcessingResult::abort) {
-            aborted_ = true;
-            erase_runtime_secrets();
-            session_->erase_secrets();
+            abort_session();
             out.aborted = true;
             return out;
         }

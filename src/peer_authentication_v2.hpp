@@ -92,7 +92,7 @@ struct SuiteParameters {
     std::size_t sim_full_entry_size = 0U;
 };
 
-[[nodiscard]] constexpr bool is_supported_suite(std::uint16_t raw) noexcept
+[[nodiscard]] constexpr bool is_supported_suite(std::uint32_t raw) noexcept
 {
     return raw == static_cast<std::uint16_t>(SuiteId::x25519_mlkem768_sha384)
         || raw == static_cast<std::uint16_t>(SuiteId::p384_mlkem1024_sha384);

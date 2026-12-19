@@ -90,9 +90,11 @@ public:
     [[nodiscard]] bool can_queue_message(
         std::int32_t msg_ttl_ms) const noexcept;
 
-    // Allocates next_tx_seq, enforces ceiling_k and < 2^30 half-range window,
+    // Allocates next_tx_seq within the negotiated window and ceiling_k,
     // seals under active TX SEK, caches immutable ciphertext for ARQ, and
     // initiates KMREQ_V2(k + 1) when preannounce threshold + Mode-1 drain hold.
+    // A failure after reservation aborts the session. A reserved sequence
+    // cannot be reused or left missing from the reliable delivery stream.
     [[nodiscard]] SealedDataResult seal_data_packet(std::uint8_t pp, bool order,
         std::uint32_t msg_no, std::uint32_t timestamp,
         std::span<const std::byte> plaintext, std::uint64_t now_ms) noexcept;
@@ -134,6 +136,7 @@ public:
         std::vector<std::vector<std::byte>>& outgoing_controls_out) noexcept;
 
 private:
+    void abort_session() noexcept;
     void erase_runtime_secrets() noexcept;
     void maybe_cleanse_drained_prev_tx_slot() noexcept;
     [[nodiscard]] Error maybe_initiate_tx_rotation(std::uint64_t now_ms,
