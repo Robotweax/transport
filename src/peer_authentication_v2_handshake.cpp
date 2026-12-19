@@ -2386,7 +2386,7 @@ bool SetupContextPoolV2::handle_initial_retry(DispatchResult& out,
 
 SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
     const PeerEndpointKey& endpoint, std::span<const std::byte> datagram,
-    TimePoint now) noexcept
+    TimePoint now, NewSetup new_setup) noexcept
 {
     DispatchResult out {};
     if (!configured_ || datagram.size() < srt_ctrl_header_size) {
@@ -2487,6 +2487,15 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
     // existing SetupContext MUST be dropped with 0 B allocation & 0 crypto ops.
     if (parsed.slice_header.msg_type != SliceMessageType::m1
         || parsed.slice_header.slice_idx != 0U) {
+        out.dropped_zero_work = true;
+        ++total_zero_work_drops_;
+        return out;
+    }
+
+    // The caller has not shown that this source can receive replies. Drop
+    // before the slot quota is consulted, so it can neither take a slot nor
+    // evict one.
+    if (new_setup != NewSetup::allowed) {
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;
         return out;

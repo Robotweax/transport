@@ -6,6 +6,12 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Experimental PEERAUTH v2-KEM (off by default): the listener now requires
+  its SYN cookie before it opens a setup slot. An `M1` addressed to any socket
+  ID other than the discovery ID skipped the cookie check, so a source that
+  could not receive replies could fill or churn the 64-slot setup pool. The
+  listener also refuses to start when it cannot draw a random cookie secret,
+  and a digest failure no longer yields a fixed cookie value.
 - Socket and group creation no longer fails for the rest of the process
   lifetime once a registry has issued all IDs of the positive 30-bit space.
   Allocation continues with a new, independent keyed permutation and skips IDs

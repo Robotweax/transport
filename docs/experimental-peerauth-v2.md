@@ -63,6 +63,12 @@ and authenticate every runtime control packet under directional 384-bit
    admission (suite, `mode_flags`, pinned `key_id_C`, local `key_id_L`, bounded
    64-slot setup pool, per-IP and configurable IPv6 prefix quotas, and anti-loopback
    outbound nonce checks) before any KEM computation or multi-slice buffering.
+   A listener opens a setup slot only for an `M1` slice 0 that is addressed to
+   its discovery socket ID and carries the SYN cookie it issued to that source
+   address and caller socket ID during induction. Any other datagram can only
+   continue a setup that already exists, so a source that cannot receive
+   replies cannot occupy or evict a slot. A listener that cannot draw a random
+   cookie secret does not start.
 2. **3-flight hybrid KEM exchange and key schedule:**
    - `M1` (Caller → Listener): ephemeral classical public key, ephemeral ML-KEM
      encapsulation key, and static hybrid KEM ciphertext to the listener's pinned

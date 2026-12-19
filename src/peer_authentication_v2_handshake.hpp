@@ -849,13 +849,24 @@ public:
 
     [[nodiscard]] Error configure(const SetupPoolConfigV2& config) noexcept;
 
+    // Whether a datagram may open a new setup slot. The pool cannot check
+    // return routability itself, so a transport that issues SYN cookies passes
+    // `allowed` only for a datagram whose cookie it has just verified. With
+    // `refused`, a datagram still reaches the slot it already belongs to.
+    enum class NewSetup : std::uint8_t {
+        allowed,
+        refused,
+    };
+
     // Dispatches an incoming listener datagram. M1 slice_idx > 0 without an
     // existing slot drops with 0 heap allocations and 0 asymmetric ops.
-    // M1 slice_idx == 0 passes zero-crypto pre-admission before slot lookup.
+    // M1 slice_idx == 0 passes zero-crypto pre-admission before slot lookup,
+    // and opens a slot only when `new_setup` allows it.
     // A published session may answer an initial KMREQ retry for up to 5 s.
     // Serialize dispatch with control processing on the returned session.
     [[nodiscard]] DispatchResult dispatch(const PeerEndpointKey& endpoint,
-        std::span<const std::byte> datagram, TimePoint now) noexcept;
+        std::span<const std::byte> datagram, TimePoint now,
+        NewSetup new_setup = NewSetup::allowed) noexcept;
 
     // Periodic timer sweep: drives retries and reaps expired/failed slots.
     [[nodiscard]] std::vector<

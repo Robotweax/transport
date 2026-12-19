@@ -2061,7 +2061,8 @@ PeerAuthV2ListenerRuntime::PeerAuthV2ListenerRuntime(
     , pool_(default_crypto_provider())
     , accept_capacity_(std::clamp<std::size_t>(capacity, 1U, 4096U))
 {
-    (void)default_crypto_provider().random_bytes(cookie_secret_);
+    cookie_secret_ready_ =
+        default_crypto_provider().random_bytes(cookie_secret_) == Error::none;
 }
 
 PeerAuthV2ListenerRuntime::~PeerAuthV2ListenerRuntime()
@@ -2084,7 +2085,8 @@ PeerAuthV2ListenerRuntime::~PeerAuthV2ListenerRuntime()
 
 bool PeerAuthV2ListenerRuntime::start() noexcept
 {
-    if (channel_ == nullptr) {
+    // Without a random secret every cookie would be predictable.
+    if (channel_ == nullptr || !cookie_secret_ready_) {
         return false;
     }
     if (pool_.configure(pool_config_) != Error::none) {
@@ -2237,7 +2239,9 @@ std::uint32_t PeerAuthV2ListenerRuntime::compute_syn_cookie(
 
     std::array<std::byte, 48> digest {};
     if (default_crypto_provider().sha384(input, digest) != Error::none) {
-        return 0x5a5a5a5aU;
+        // Zero is never issued and never validates, so a digest failure
+        // refuses admission instead of yielding a cookie anyone can guess.
+        return 0U;
     }
     const std::uint32_t v = read_u32_be(digest, 0U);
     return v != 0U ? v : 1U;
@@ -2358,6 +2362,9 @@ void PeerAuthV2ListenerRuntime::handle_induction(
         : 0ULL;
     const std::uint32_t cookie = compute_syn_cookie(
         peer, decoded.handshake.socket_id, secs / cookie_rotation_seconds);
+    if (cookie == 0U) {
+        return;
+    }
 
     Handshake resp {};
     resp.version = handshake_version_5;
@@ -2414,7 +2421,12 @@ void PeerAuthV2ListenerRuntime::handle_datagram(
         return;
     }
 
-    // 3. Stateless SYN cookie check for new M1 targeting discovery socket ID.
+    // 3. Stateless SYN cookie check for a handshake addressed to the
+    //    discovery socket ID. Only such a datagram, with a cookie this
+    //    listener issued to this source, may open a new setup slot. Anything
+    //    else can only continue a setup that already exists.
+    using NewSetup = peer_authentication_v2::SetupContextPoolV2::NewSetup;
+    NewSetup new_setup = NewSetup::refused;
     if (is_hs
         && dest_id
             == pool_config_.listener_template.listener_discovery_socket_id
@@ -2424,10 +2436,12 @@ void PeerAuthV2ListenerRuntime::handle_datagram(
         if (!validate_syn_cookie(peer, sender_id, cookie, now)) {
             return;
         }
+        new_setup = NewSetup::allowed;
     }
 
     // 4. Dispatch into bounded DoS-hardened SetupContextPoolV2.
-    const auto res = pool_.dispatch(to_peer_endpoint_key(peer), datagram, now);
+    const auto res = pool_.dispatch(
+        to_peer_endpoint_key(peer), datagram, now, new_setup);
     for (const auto& pkt : res.outgoing) {
         (void)channel_->send_datagram(pkt, peer);
     }
