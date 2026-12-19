@@ -350,8 +350,36 @@ def run_cli_validation_checks(gateway: Path) -> None:
     ], "exceeds ceiling")
 
 
+def run_dead_leg_checks(gateway: Path) -> None:
+    # A listener that cannot bind (192.0.2.1 is TEST-NET-1, never local) is a
+    # startup error: the gateway must exit 2, not stay "ready" without a leg.
+    used: set[int] = set()
+    udp_port = free_udp_port(socket.AF_INET, "127.0.0.1", used)
+    for mode, udp_opt in (("rx", "--udp-out"), ("tx", "--udp-in")):
+        r = subprocess.run(
+            [str(gateway), mode, udp_opt, f"127.0.0.1:{udp_port}",
+             "--leg-a", "listener:192.0.2.1:19001", "--stats-interval-ms", "0"],
+            capture_output=True, text=True, timeout=15,
+        )
+        assert r.returncode == 2, (mode, r.returncode, r.stdout, r.stderr)
+        assert "leg_listen_error" in r.stderr, (mode, r.stderr)
+
+    # With --reconnect off the gateway ends once its only leg has given up.
+    srt_port = free_udp_port(socket.AF_INET, "127.0.0.1", used)
+    for mode, udp_opt in (("rx", "--udp-out"), ("tx", "--udp-in")):
+        r = subprocess.run(
+            [str(gateway), mode, udp_opt, f"127.0.0.1:{udp_port}",
+             "--leg-a", f"caller:127.0.0.1:{srt_port}", "--reconnect", "off",
+             "--conn-timeout-ms", "300", "--stats-interval-ms", "0"],
+            capture_output=True, text=True, timeout=15,
+        )
+        assert r.returncode == 0, (mode, r.returncode, r.stdout, r.stderr)
+        assert '"event":"complete"' in r.stdout, (mode, r.stdout)
+
+
 def run_loopback_suite(gateway: Path) -> None:
     run_cli_validation_checks(gateway)
+    run_dead_leg_checks(gateway)
 
     with tempfile.TemporaryDirectory() as tmp:
         prom = Path(tmp) / "rx.prom"

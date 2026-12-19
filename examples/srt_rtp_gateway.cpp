@@ -66,6 +66,7 @@ using SteadyClock = std::chrono::steady_clock;
 
 std::atomic<bool> g_stop {false};
 std::atomic<bool> g_auth_fatal {false};
+std::atomic<bool> g_setup_fatal {false};
 std::mutex g_log_mu;
 
 void emit_stdout_line(const std::string& line)
@@ -83,6 +84,23 @@ void emit_stderr_line(const std::string& line)
 void handle_signal(int)
 {
     g_stop.store(true, std::memory_order_relaxed);
+}
+
+// A leg that cannot be set up at all (listener socket, options, bind or
+// listen) is a startup error: stop the gateway rather than report "ready"
+// with a leg that will never carry media.
+void fail_setup() noexcept
+{
+    g_setup_fatal.store(true, std::memory_order_relaxed);
+    g_stop.store(true, std::memory_order_relaxed);
+}
+
+[[nodiscard]] int exit_code() noexcept
+{
+    if (g_auth_fatal.load(std::memory_order_relaxed)) {
+        return 3;
+    }
+    return g_setup_fatal.load(std::memory_order_relaxed) ? 2 : 0;
 }
 
 [[nodiscard]] int64_t mono_ns() noexcept
@@ -1235,13 +1253,18 @@ void print_usage()
         << "  --rtp-clock-hz N             RTP timestamp clock Hz (default "
            "90000)\n"
         << "  --max-ts-jump-ms N           Reject RTP timestamp jump > N ms "
-           "(default 10000)\n"
+           "(default 10000);\n"
+        << "                               a sustained jump re-anchors only "
+           "with\n"
+        << "                               --reanchor confirm\n"
         << "  --drift-tracking on|off      Lower-envelope clock drift tracker "
            "(default on)\n"
         << "  --hold-ms N                  Wall-clock safety hold bound in ms "
            "(default 300)\n"
         << "  --max-window-pkts N          Merge/playout window bound (default "
-           "2048)\n"
+           "2048);\n"
+        << "                               size >= packets/s x playout "
+           "delay\n"
         << "  --history-pkts N             Post-emit byte-conflict ring cap "
            "(default 4096)\n"
         << "  --failover-silence-ms N      Failover silence threshold in ms "
@@ -1250,8 +1273,9 @@ void print_usage()
            "(default first)\n"
         << "  --failback-ms N              Failover primary failback hold, "
            "0=off (default 0)\n"
-        << "  --reanchor reject|confirm    SSRC restart policy (default "
-           "reject)\n"
+        << "  --reanchor reject|confirm    SSRC restart / timestamp "
+           "discontinuity\n"
+        << "                               policy (default reject)\n"
         << "  --reanchor-confirm-pkts N    Consecutive pkts for confirm policy "
            "(default 8)\n"
         << "  --max-seq-jump N             Reject sequence jump > N pkts "
@@ -1467,7 +1491,10 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
         if (listener_sock == SRT_INVALID_SOCK
             || !configure_srt_socket(
                 listener_sock, *cfg, leg->spec, true, false)) {
+            emit_stderr_line("{\"event\":\"leg_setup_error\",\"leg\":"
+                + std::to_string(leg->id) + "}");
             close_listener();
+            fail_setup();
             return;
         }
         const bool syn = false;
@@ -1482,6 +1509,7 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
               << ",\"message\":" << json_escape(srt_getlasterror_str()) << "}";
             emit_stderr_line(o.str());
             close_listener();
+            fail_setup();
             return;
         }
         {
@@ -1684,10 +1712,17 @@ int run_tx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
     st_b.id = 1;
     st_b.spec = leg_b;
 
-    std::thread ta(tx_leg_manager, &st_a, &cfg);
+    // The gateway ends once no leg thread is left (startup failure, or every
+    // leg finished with --reconnect off) instead of idling without a leg.
+    std::atomic<int> legs_running {leg_b.set ? 2 : 1};
+    auto run_leg = [&cfg, &legs_running](TxLegState* st) {
+        tx_leg_manager(st, &cfg);
+        legs_running.fetch_sub(1, std::memory_order_release);
+    };
+    std::thread ta(run_leg, &st_a);
     std::thread tb;
     if (leg_b.set) {
-        tb = std::thread(tx_leg_manager, &st_b, &cfg);
+        tb = std::thread(run_leg, &st_b);
     }
 
     {
@@ -1783,7 +1818,8 @@ int run_tx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
         ? (mono_ns() + static_cast<int64_t>(stats_interval_ms) * 1'000'000LL)
         : 0;
 
-    while (!g_stop.load(std::memory_order_relaxed)) {
+    while (!g_stop.load(std::memory_order_relaxed)
+        && legs_running.load(std::memory_order_acquire) > 0) {
 #if defined(_WIN32)
         WSAPOLLFD pfd {};
         pfd.fd = udp;
@@ -1838,7 +1874,7 @@ int run_tx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
     }
     emit_stats("complete", mono_ns());
     close_udp_fd(udp);
-    return g_auth_fatal.load(std::memory_order_relaxed) ? 3 : 0;
+    return exit_code();
 }
 
 // ============================================================================
@@ -1967,7 +2003,10 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
             ls = srt_create_socket();
             if (ls == SRT_INVALID_SOCK
                 || !configure_srt_socket(ls, cfg, st->spec, false, false)) {
+                emit_stderr_line("{\"event\":\"leg_setup_error\",\"leg\":"
+                    + std::to_string(st->id) + "}");
                 close_ls();
+                fail_setup();
                 return;
             }
             const bool syn = false;
@@ -1983,6 +2022,7 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
                   << "}";
                 emit_stderr_line(o.str());
                 close_ls();
+                fail_setup();
                 return;
             }
             {
@@ -2131,10 +2171,18 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
         engine_cv.notify_one();
     };
 
-    std::thread ta(rx_leg_fn, &st_a);
+    // The gateway ends once no leg thread is left (startup failure, or every
+    // leg finished with --reconnect off) instead of idling without a leg.
+    std::atomic<int> legs_running {use_b ? 2 : 1};
+    auto run_leg = [&rx_leg_fn, &legs_running, &engine_cv](RxLegState* st) {
+        rx_leg_fn(st);
+        legs_running.fetch_sub(1, std::memory_order_release);
+        engine_cv.notify_one();
+    };
+    std::thread ta(run_leg, &st_a);
     std::thread tb;
     if (use_b) {
-        tb = std::thread(rx_leg_fn, &st_b);
+        tb = std::thread(run_leg, &st_b);
     }
 
     {
@@ -2247,6 +2295,8 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
               << "\n"
               << "rtp_srt_gw_rx_playout_late_emissions_total "
               << es.playout_late_emissions << "\n"
+              << "rtp_srt_gw_rx_playout_window_evictions_total "
+              << es.playout_window_evictions << "\n"
               << "rtp_srt_gw_rx_drift_corrections_total "
               << es.drift_correction_count << "\n"
               << "rtp_srt_gw_rx_payload_conflicts_total "
@@ -2280,7 +2330,8 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
         : 0;
 
     std::deque<std::vector<uint8_t>> local_batch;
-    while (!g_stop.load(std::memory_order_relaxed)) {
+    while (!g_stop.load(std::memory_order_relaxed)
+        && legs_running.load(std::memory_order_acquire) > 0) {
         int64_t now = mono_ns();
         std::optional<int64_t> next_dl;
         {
@@ -2332,7 +2383,7 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
     flush_udp_batch(local_batch);
     emit_stats("complete");
     close_udp_fd(udp);
-    return g_auth_fatal.load(std::memory_order_relaxed) ? 3 : 0;
+    return exit_code();
 }
 
 } // namespace

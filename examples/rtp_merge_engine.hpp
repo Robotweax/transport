@@ -452,6 +452,7 @@ struct EngineStats {
     uint64_t deadline_miss_window = 0;
     uint64_t deadline_miss_eos = 0;
     uint64_t playout_late_emissions = 0;
+    uint64_t playout_window_evictions = 0;
     uint64_t drift_correction_count = 0;
     double total_drift_correction_ms = 0.0;
     uint64_t failover_switches = 0;
@@ -648,6 +649,7 @@ public:
         s.deadline_miss_window = deadline_miss_window_;
         s.deadline_miss_eos = deadline_miss_eos_;
         s.playout_late_emissions = playout_late_emissions_;
+        s.playout_window_evictions = playout_window_evictions_;
         s.drift_correction_count = playout_clock_.drift_correction_count();
         s.total_drift_correction_ms =
             static_cast<double>(playout_clock_.total_drift_correction_ns())
@@ -753,6 +755,7 @@ public:
           << ",\"deadline_miss_window\":" << s.deadline_miss_window
           << ",\"deadline_miss_eos\":" << s.deadline_miss_eos
           << ",\"playout_late_emissions\":" << s.playout_late_emissions
+          << ",\"playout_window_evictions\":" << s.playout_window_evictions
           << ",\"drift_correction_count\":" << s.drift_correction_count
           << ",\"total_drift_correction_ms\":" << s.total_drift_correction_ms
           << ",\"failover_switches\":" << s.failover_switches
@@ -800,8 +803,126 @@ private:
         int leg = 0;
         int64_t rx_ns = 0;
         uint16_t seq = 0;
+        uint32_t timestamp = 0;
         std::vector<uint8_t> data;
     };
+
+    // Packets held while a new SSRC or a new RTP timestamp base is being
+    // confirmed, keyed by sequence position so that two legs delivering the
+    // same stream at different offsets extend one run instead of resetting
+    // each other.
+    using CandMap = std::map<int64_t, CandPkt>;
+
+    [[nodiscard]] size_t confirm_pkts() const noexcept
+    {
+        return static_cast<size_t>(std::max(1, cfg_.reanchor_confirm_pkts));
+    }
+
+    [[nodiscard]] bool ts_step_ok(uint32_t from, uint32_t to) const noexcept
+    {
+        if (cfg_.max_ts_jump_ms <= 0) {
+            return true;
+        }
+        const auto delta = static_cast<int32_t>(to - from);
+        const int64_t ns =
+            rtp_ticks_to_ns(static_cast<int64_t>(delta), cfg_.rtp_clock_hz);
+        return (ns < 0 ? -ns : ns)
+            <= static_cast<int64_t>(cfg_.max_ts_jump_ms) * 1'000'000LL;
+    }
+
+    // First key of a run of confirm_pkts() consecutive sequence positions
+    // (with mutually plausible timestamps when check_ts is set), if any.
+    [[nodiscard]] std::optional<int64_t> confirmed_run_start(
+        const CandMap& cand, bool check_ts) const
+    {
+        const size_t need = confirm_pkts();
+        size_t run = 0;
+        int64_t run_start = 0;
+        int64_t prev_key = 0;
+        const CandPkt* prev = nullptr;
+        for (const auto& kv : cand) {
+            const bool extends = prev != nullptr && kv.first == prev_key + 1
+                && (!check_ts
+                    || ts_step_ok(prev->timestamp, kv.second.timestamp));
+            if (extends) {
+                ++run;
+            } else {
+                run = 1;
+                run_start = kv.first;
+            }
+            if (run >= need) {
+                return run_start;
+            }
+            prev = &kv.second;
+            prev_key = kv.first;
+        }
+        return std::nullopt;
+    }
+
+    void trim_candidates(CandMap& cand) const
+    {
+        const size_t cap = std::max<size_t>(64U, confirm_pkts() * 4U);
+        while (cand.size() > cap) {
+            cand.erase(cand.begin());
+        }
+    }
+
+    // Start a new generation at first_key and replay the held packets from
+    // there in arrival order, so the playout clock anchors on the earliest
+    // arrival exactly as it would for a fresh stream.
+    void adopt_candidates(
+        CandMap cand, int64_t first_key, uint32_t ssrc, int64_t now_ns)
+    {
+        cand.erase(cand.begin(), cand.lower_bound(first_key));
+        if (cand.empty()) {
+            return;
+        }
+        const uint16_t seq0 = cand.begin()->second.seq;
+        std::vector<CandPkt> replay;
+        replay.reserve(cand.size());
+        for (auto& kv : cand) {
+            replay.push_back(std::move(kv.second));
+        }
+        std::stable_sort(replay.begin(), replay.end(),
+            [](const CandPkt& a, const CandPkt& b) {
+                return a.rx_ns < b.rx_ns;
+            });
+        flush_eos(now_ns);
+        anchor_generation(ssrc, seq0, now_ns, true);
+        for (auto& cp : replay) {
+            const RtpHeader ch =
+                parse_rtp_header(cp.data.data(), cp.data.size(), false);
+            insert_merge_packet(cp.leg, cp.rx_ns, ch, std::move(cp.data));
+        }
+    }
+
+    // A packet of the active SSRC whose RTP timestamp is beyond
+    // max_ts_jump_ms. One such packet is noise and stays rejected; under the
+    // confirm policy a sustained run on a new timestamp base is a source
+    // discontinuity and starts a new generation.
+    void hold_ts_candidate(int leg, int64_t rx_ns, const RtpHeader& h,
+        int64_t ext, std::vector<uint8_t> data)
+    {
+        ts_cand_.erase(ts_cand_.begin(), ts_cand_.lower_bound(next_emit_seq_));
+        const auto it = ts_cand_.find(ext);
+        if (it != ts_cand_.end()) {
+            if (it->second.data != data) {
+                record_conflict(generation_, ext, it->second.leg, leg,
+                    it->second.data, data, false);
+            }
+            ++duplicates_suppressed_;
+            return;
+        }
+        ts_cand_.emplace(
+            ext, CandPkt {leg, rx_ns, h.seq, h.timestamp, std::move(data)});
+        trim_candidates(ts_cand_);
+        const auto start = confirmed_run_start(ts_cand_, true);
+        if (start.has_value()) {
+            CandMap confirmed = std::move(ts_cand_);
+            ts_cand_.clear();
+            adopt_candidates(std::move(confirmed), *start, active_ssrc_, rx_ns);
+        }
+    }
 
     void anchor_generation(
         uint32_t ssrc, uint16_t seq, int64_t rx_ns, bool is_reanchor)
@@ -819,9 +940,12 @@ private:
                 cb_.on_reanchor(ev);
             }
 
-            retired_ssrcs_[active_ssrc_] = generation_;
-            if (retired_ssrcs_.size() > 256U) {
-                retired_ssrcs_.erase(retired_ssrcs_.begin());
+            // A timestamp re-base keeps the SSRC, which must stay usable.
+            if (ssrc != active_ssrc_) {
+                retired_ssrcs_[active_ssrc_] = generation_;
+                if (retired_ssrcs_.size() > 256U) {
+                    retired_ssrcs_.erase(retired_ssrcs_.begin());
+                }
             }
             ++generation_;
             buf_.clear();
@@ -849,6 +973,7 @@ private:
         seen_max_leg_[1] = -1;
         cand_active_ = false;
         cand_pkts_.clear();
+        ts_cand_.clear();
     }
 
     [[nodiscard]] int64_t extend_seq(uint16_t seq) const noexcept
@@ -957,51 +1082,39 @@ private:
                 ++stale_gen_rejected_;
                 return;
             }
-            auto maybe_confirm_candidate = [&]() {
-                if (static_cast<int>(cand_pkts_.size())
-                    >= std::max(1, cfg_.reanchor_confirm_pkts)) {
-                    auto confirmed = std::move(cand_pkts_);
-                    const uint32_t new_ssrc = cand_ssrc_;
-                    const uint16_t seq0 = confirmed.front().seq;
-                    flush_eos(rx_ns);
-                    anchor_generation(new_ssrc, seq0, rx_ns, true);
-                    for (auto& cp : confirmed) {
-                        const RtpHeader ch = parse_rtp_header(
-                            cp.data.data(), cp.data.size(), false);
-                        insert_merge_packet(
-                            cp.leg, cp.rx_ns, ch, std::move(cp.data));
-                    }
-                }
-            };
             if (!cand_active_ || cand_ssrc_ != h.ssrc) {
                 cand_active_ = true;
                 cand_ssrc_ = h.ssrc;
-                cand_expected_seq_ = static_cast<uint16_t>(h.seq + 1U);
+                cand_base_seq_ = h.seq;
                 cand_pkts_.clear();
-                cand_pkts_.push_back({leg, rx_ns, h.seq, std::move(data)});
-                maybe_confirm_candidate();
+            }
+            auto offset = static_cast<int64_t>(
+                static_cast<int16_t>(h.seq - cand_base_seq_));
+            if (std::abs(offset) > cfg_.max_seq_jump) {
+                // Unrelated numbering: start over from this packet.
+                cand_base_seq_ = h.seq;
+                cand_pkts_.clear();
+                offset = 0;
+            }
+            const auto cit = cand_pkts_.find(offset);
+            if (cit != cand_pkts_.end()) {
+                if (cit->second.data != data) {
+                    record_conflict(static_cast<uint16_t>(generation_ + 1U),
+                        h.seq, cit->second.leg, leg, cit->second.data, data,
+                        false);
+                }
+                ++duplicates_suppressed_;
                 return;
             }
-            for (const auto& cp : cand_pkts_) {
-                if (cp.seq == h.seq) {
-                    if (cp.data != data) {
-                        record_conflict(static_cast<uint16_t>(generation_ + 1U),
-                            h.seq, cp.leg, leg, cp.data, data, false);
-                    }
-                    ++duplicates_suppressed_;
-                    return;
-                }
-            }
-            if (h.seq == cand_expected_seq_) {
-                cand_expected_seq_ =
-                    static_cast<uint16_t>(cand_expected_seq_ + 1U);
-                cand_pkts_.push_back({leg, rx_ns, h.seq, std::move(data)});
-                maybe_confirm_candidate();
-            } else {
+            cand_pkts_.emplace(offset,
+                CandPkt {leg, rx_ns, h.seq, h.timestamp, std::move(data)});
+            trim_candidates(cand_pkts_);
+            if (confirmed_run_start(cand_pkts_, false).has_value()) {
+                CandMap confirmed = std::move(cand_pkts_);
                 cand_pkts_.clear();
-                cand_expected_seq_ = static_cast<uint16_t>(h.seq + 1U);
-                cand_pkts_.push_back({leg, rx_ns, h.seq, std::move(data)});
-                maybe_confirm_candidate();
+                const int64_t first_key = confirmed.begin()->first;
+                adopt_candidates(
+                    std::move(confirmed), first_key, cand_ssrc_, rx_ns);
             }
             return;
         }
@@ -1081,6 +1194,9 @@ private:
                 playout_clock_.map_arrival(h.timestamp, rx_ns, forward_first);
             if (!mapped.valid) {
                 ++ts_jump_rejected_;
+                if (cfg_.reanchor_policy == ReanchorPolicy::confirm) {
+                    hold_ts_candidate(leg, rx_ns, h, ext, std::move(data));
+                }
                 return;
             }
             release_ns = mapped.release_ns;
@@ -1126,9 +1242,11 @@ private:
         enforce_bounds(now_ns);
     }
 
-    void emit_contiguous(int64_t now_ns, bool force_flush)
+    void emit_contiguous(int64_t now_ns, bool force_flush,
+        size_t max_pkts = std::numeric_limits<size_t>::max())
     {
-        while (!buf_.empty()) {
+        for (size_t emitted = 0; emitted < max_pkts && !buf_.empty();
+            ++emitted) {
             auto it = buf_.begin();
             if (it->first != next_emit_seq_) {
                 break;
@@ -1194,31 +1312,30 @@ private:
     void enforce_bounds(int64_t now_ns)
     {
         // 1. Packet-window bound (hard memory ceiling, independent of time).
+        //    Only the overflow is released, oldest first, so a stream faster
+        //    than max_window_pkts / playout_delay keeps a steady output at a
+        //    shorter effective delay instead of emptying the queue in bursts.
         while (!buf_.empty() && cfg_.max_window_pkts > 0) {
-            const int64_t highest = buf_.rbegin()->first;
-            if ((highest - next_emit_seq_) < cfg_.max_window_pkts) {
+            emit_contiguous(now_ns, false);
+            if (buf_.empty()) {
                 break;
             }
-            const int64_t target = highest - cfg_.max_window_pkts + 1;
+            const int64_t excess = buf_.rbegin()->first - next_emit_seq_
+                - cfg_.max_window_pkts + 1;
+            if (excess <= 0) {
+                break;
+            }
             const int64_t first_avail = buf_.begin()->first;
-            const int64_t skip_to = std::min(target, first_avail);
-            if (skip_to > next_emit_seq_) {
+            if (first_avail > next_emit_seq_) {
+                const int64_t skip_to =
+                    std::min(next_emit_seq_ + excess, first_avail);
                 record_missing(next_emit_seq_, skip_to - 1, "packet_window");
                 next_emit_seq_ = skip_to;
+                continue;
             }
-            // In rtp-ts mode, if buffer exceeds max_window_pkts while packets are
-            // still ahead of release_ns, force-emit the oldest contiguous packet
-            // so queue size remains strictly bounded.
-            const bool force_evict = (cfg_.playout_mode == PlayoutMode::rtp_ts)
-                && (buf_.begin()->first == next_emit_seq_)
-                && (now_ns < buf_.begin()->second.release_ns);
-            emit_contiguous(now_ns, force_evict);
-            if (!force_evict && !buf_.empty()
-                && (buf_.rbegin()->first - next_emit_seq_)
-                    >= cfg_.max_window_pkts) {
-                // Force release of oldest contiguous item to guarantee termination.
-                emit_contiguous(now_ns, true);
-            }
+            const uint64_t before = emitted_total_;
+            emit_contiguous(now_ns, true, static_cast<size_t>(excess));
+            playout_window_evictions_ += emitted_total_ - before;
         }
 
         // 2. RTP-timestamp playout deadline bound (rtp-ts mode): skip a gap once
@@ -1385,8 +1502,9 @@ private:
     std::unordered_map<uint32_t, uint16_t> retired_ssrcs_;
     bool cand_active_ = false;
     uint32_t cand_ssrc_ = 0;
-    uint16_t cand_expected_seq_ = 0;
-    std::vector<CandPkt> cand_pkts_;
+    uint16_t cand_base_seq_ = 0;
+    CandMap cand_pkts_;
+    CandMap ts_cand_;
 
     std::map<int64_t, BufferedPkt> buf_;
     size_t buf_bytes_ = 0;
@@ -1417,6 +1535,7 @@ private:
     uint64_t deadline_miss_window_ = 0;
     uint64_t deadline_miss_eos_ = 0;
     uint64_t playout_late_emissions_ = 0;
+    uint64_t playout_window_evictions_ = 0;
     uint64_t failover_switches_ = 0;
     uint64_t failback_switches_ = 0;
     uint64_t conflict_total_ = 0;

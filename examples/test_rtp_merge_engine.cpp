@@ -2,6 +2,7 @@
 
 #include "rtp_merge_engine.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -594,6 +595,133 @@ void test_rtp_ts_reanchor_resets_playout_clock()
     CHECK((emitted == std::vector<int64_t> {1, 500, 501}));
 }
 
+void test_reanchor_confirm_survives_loss_with_skewed_legs()
+{
+    // Leg B runs three packets behind leg A. One packet lost on leg A while
+    // the new SSRC is being confirmed must not let the two legs keep
+    // resetting each other's candidate run.
+    EngineConfig cfg;
+    cfg.playout_mode = PlayoutMode::immediate;
+    cfg.reanchor_policy = ReanchorPolicy::confirm;
+    RtpMergeEngine eng(cfg);
+    int64_t t = 1000 * kMs;
+    for (uint16_t i = 0U; i < 50U; ++i) {
+        eng.on_packet(0, t, make_rtp_ts(1U, i, i * 90U));
+        eng.on_packet(1, t + kMs / 2, make_rtp_ts(1U, i, i * 90U));
+        t += kMs;
+    }
+    const uint16_t count = 400U;
+    for (uint16_t i = 0U; i < count; ++i) {
+        if (i != 5U) {
+            eng.on_packet(0, t,
+                make_rtp_ts(2U, static_cast<uint16_t>(1000U + i), i * 90U));
+        }
+        if (i >= 3U) {
+            eng.on_packet(1, t + kMs / 2,
+                make_rtp_ts(
+                    2U, static_cast<uint16_t>(1000U + i - 3U), (i - 3U) * 90U));
+        }
+        t += kMs;
+    }
+    const auto s = eng.stats();
+    CHECK(s.reanchor_count == 1U && s.active_ssrc == 2U);
+    CHECK(s.emitted_total == 50U + count);
+    CHECK(s.missing_skipped_total == 0U);
+}
+
+void test_rtp_ts_discontinuity_rebase_follows_reanchor_policy()
+{
+    const uint32_t jump = 20U * 90000U; // 20 s, beyond the 10 s default
+    for (const bool confirm : {false, true}) {
+        int rebases = 0;
+        EngineConfig cfg;
+        cfg.playout_delay_ms = 20;
+        cfg.hold_ms = 20;
+        cfg.drift_tracking = false;
+        cfg.reanchor_policy =
+            confirm ? ReanchorPolicy::confirm : ReanchorPolicy::reject;
+        EngineCallbacks cb;
+        cb.on_reanchor = [&](const ReanchorEvent& ev) {
+            ++rebases;
+            CHECK(
+                ev.old_ssrc == 1U && ev.new_ssrc == 1U && ev.new_seq0 == 101U);
+        };
+        RtpMergeEngine eng(cfg, cb);
+        int64_t t = 1000 * kMs;
+        uint32_t ts = 5000U;
+        auto feed = [&](uint16_t seq, uint32_t rtp_ts) {
+            eng.on_packet(0, t, make_rtp_ts(1U, seq, rtp_ts));
+            eng.on_tick(t);
+            t += kMs;
+        };
+        for (uint16_t seq = 0U; seq < 50U; ++seq, ts += 90U) {
+            feed(seq, ts);
+        }
+        // One packet with a wild timestamp is noise under either policy.
+        feed(50U, ts + jump);
+        ts += 90U;
+        for (uint16_t seq = 51U; seq < 101U; ++seq, ts += 90U) {
+            feed(seq, ts);
+        }
+        CHECK(rebases == 0 && eng.stats().ts_jump_rejected == 1U);
+        // The source moves to a new timestamp base and stays there.
+        ts += jump;
+        for (uint16_t seq = 101U; seq < 301U; ++seq, ts += 90U) {
+            feed(seq, ts);
+        }
+        eng.on_tick(t + 1000 * kMs);
+        const auto s = eng.stats();
+        if (confirm) {
+            CHECK(rebases == 1 && s.reanchor_count == 1U);
+            CHECK(s.active_ssrc == 1U && s.active_generation == 1U);
+            CHECK(s.emitted_total == 300U); // all but the noise packet
+            CHECK(s.stale_gen_rejected == 0U);
+        } else {
+            CHECK(rebases == 0 && s.reanchor_count == 0U);
+            CHECK(s.emitted_total == 100U && s.ts_jump_rejected == 201U);
+        }
+    }
+}
+
+void test_rtp_ts_window_overflow_releases_only_the_excess()
+{
+    // 1,000 packets/s against a 64-packet window and a 300 ms playout delay:
+    // the window fills long before the first packet is due.
+    size_t burst = 0;
+    size_t max_burst = 0;
+    int64_t last_emit_ns = -1;
+    int64_t max_gap_ns = 0;
+    EngineConfig cfg;
+    cfg.max_window_pkts = 64;
+    cfg.drift_tracking = false;
+    EngineCallbacks cb;
+    cb.on_emit = [&](const uint8_t*, size_t, int, uint16_t, int64_t, bool,
+                     int64_t emit_ns, int64_t) {
+        if (emit_ns == last_emit_ns) {
+            ++burst;
+        } else {
+            burst = 1U;
+            if (last_emit_ns >= 0) {
+                max_gap_ns = std::max(max_gap_ns, emit_ns - last_emit_ns);
+            }
+        }
+        max_burst = std::max(max_burst, burst);
+        last_emit_ns = emit_ns;
+    };
+    RtpMergeEngine eng(cfg, cb);
+    int64_t t = 1000 * kMs;
+    for (uint16_t i = 0U; i < 2000U; ++i) {
+        eng.on_packet(0, t, make_rtp_ts(1U, i, i * 90U));
+        eng.on_tick(t);
+        t += kMs;
+    }
+    const auto s = eng.stats();
+    CHECK(max_burst <= 2U && max_gap_ns <= 2 * kMs);
+    CHECK(s.peak_queue_pkts <= 64U && s.current_queue_pkts <= 64U);
+    CHECK(s.playout_window_evictions > 0U && s.missing_skipped_total == 0U);
+    CHECK(s.emitted_total + s.current_queue_pkts == 2000U);
+}
+
 } // namespace
 
 int main()
@@ -611,6 +739,9 @@ int main()
     test_rtp_ts_drift_tracking_100ppm_and_outage_immunity();
     test_rtp_ts_playout_gap_skip_and_ts_jump_reject();
     test_rtp_ts_reanchor_resets_playout_clock();
-    std::cout << "ALL 13 rtp_merge_engine unit tests PASSED\n";
+    test_reanchor_confirm_survives_loss_with_skewed_legs();
+    test_rtp_ts_discontinuity_rebase_follows_reanchor_policy();
+    test_rtp_ts_window_overflow_releases_only_the_excess();
+    std::cout << "ALL 16 rtp_merge_engine unit tests PASSED\n";
     return 0;
 }

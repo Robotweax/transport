@@ -33,7 +33,7 @@ dual-path merge pattern.
   (AES-GCM + ACP1), dual-stack IPv4/IPv6, per-leg option overrides, and
   `v0.5.2` wire-budget / transport telemetry (`SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP`,
   `SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY`). Verified with deterministic merge/clock
-  unit tests (`13/13`), loopback + IPv6 + PeerAuth/ACP1 + single-bad-leg
+  unit tests (`16/16`), loopback + IPv6 + PeerAuth/ACP1 + single-bad-leg
   resilience CTests on both default (`AEAD+PeerAuth+ACP1 ON`) and minimal
   (`AEAD=OFF`) `v0.5.2` builds, plus standalone compilation and bidirectional
   cleartext/AES-CTR loopback interop against unmodified Haivision SRT `v1.5.7`.
@@ -275,10 +275,39 @@ Sizing `--playout-delay-ms` to cover `max(latency_a, latency_b) + skew_margin`
 runs both legs' ARQ windows in parallel inside a single end-to-end playout
 budget without double-buffering and prevents burst emission when a faster leg
 recovers ahead of a slower leg. A two-window 1st-percentile lower-envelope
-tracker bounds long-term clock-drift correction (`±5 ms` per 10 s window,
-`±1,000 ppm` max slew) without drifting during single-leg outages.
+tracker bounds long-term clock-drift correction (windows of `1,000` packets,
+at most `±5 ms` per correction and `±1,000 ppm` slew) without drifting during
+single-leg outages.
 `--playout-mode immediate` remains available as an explicit opt-in for `v0.5.0`
 Gate B regression comparisons.
+
+`--max-window-pkts` (default `2,048`) must cover the packet rate multiplied by
+`--playout-delay-ms`; `2,048` packets at `300 ms` is about `6,800` packets/s.
+A faster stream keeps a steady output, but the receiver releases the oldest
+packet early for each one that overflows the window, which shortens the
+effective playout delay. `playout_window_evictions` in the stats and
+`rtp_srt_gw_rx_playout_window_evictions_total` count those early releases.
+
+### Stream restarts and timestamp discontinuities
+
+The receiver fails closed by default (`--reanchor reject`): packets from a new
+SSRC, and packets whose RTP timestamp is more than `--max-ts-jump-ms` (default
+`10,000`) away from the playout clock, are rejected until the gateway is
+restarted. With `--reanchor confirm`, `--reanchor-confirm-pkts` (default `8`)
+consecutive sequence numbers on the new SSRC, or on a new timestamp base of
+the same SSRC, start a new generation: buffered packets are flushed, the
+playout clock is re-anchored, and an `ssrc_reanchor` event is logged (with
+equal `old_ssrc` and `new_ssrc` for a timestamp re-base). The run may be
+assembled from both legs, so a loss on one leg during confirmation does not
+delay it. A single packet with a wild timestamp is rejected under either
+policy.
+
+### Exit status
+
+The gateway exits `0` on a signal, or when every leg has finished with
+`--reconnect off`; `1` on invalid options; `2` when a UDP socket or a listener
+leg cannot be set up (for example a bind failure); and `3` on an
+authentication rejection with `--fail-on-auth-reject`.
 
 ### Security, dual-stack, and operational controls
 
