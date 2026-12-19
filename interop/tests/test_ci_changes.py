@@ -1261,6 +1261,8 @@ class CiChangeClassifierTests(unittest.TestCase):
             "src/compat/hybrid/hybrid_coordinator.cpp",
             "tools/qualify_hybrid_soak.py",
             "interop/run_peer_authentication_compat.py",
+            "interop/run_crypto_session_peers.py",
+            "tests/crypto_provider_peer/session_peer.cpp",
         ):
             with self.subTest(path=path):
                 exp = ci_changes.classify([path])
@@ -1278,6 +1280,13 @@ class CiChangeClassifierTests(unittest.TestCase):
                 selected = ci_changes.classify([path])
                 self.assertTrue(selected.bcrypt)
                 self.assertTrue(selected.experimental)
+
+        for path in (
+            "interop/run_crypto_session_peers.py",
+            "tests/crypto_provider_peer/session_peer.cpp",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(ci_changes.classify([path]).experimental_interop)
 
         win_timer = ci_changes.classify(["src/compat/runtime_scheduler.cpp"])
         self.assertTrue(win_timer.experimental)

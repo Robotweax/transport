@@ -2929,7 +2929,7 @@ jobs:
           "$RUNNER_TEMP/exp-peer/peer_authentication_wire" \
             > "$RUNNER_TEMP/experimental-evidence/legacy-wire.txt"
           python3 -c 'import hashlib,os,pathlib; expected=pathlib.Path("tests/peer_authentication_peer/legacy-wire.sha256").read_text().split()[0]; actual=hashlib.sha256((pathlib.Path(os.environ["RUNNER_TEMP"])/"experimental-evidence/legacy-wire.txt").read_bytes()).hexdigest(); assert actual == expected, (actual, expected)'
-      - name: Run legacy PeerAuth compatibility (Linux)
+      - name: Run ACP1 session peers and legacy PeerAuth compatibility (Linux)
         if: >-
           runner.os == 'Linux'
           && (needs.changes.outputs.experimental_interop == 'true'
@@ -2937,6 +2937,26 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Two processes of the installed OpenSSL build exchange rotated ACP1
+          # traffic in Caller/Listener, Rendezvous and both group modes.
+          cmake -S tests/crypto_provider_peer -B "$RUNNER_TEMP/acp1-session-peer" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/exp-stage"
+          cmake --build "$RUNNER_TEMP/acp1-session-peer" --target crypto_session_peer --parallel 4
+          python3 interop/run_crypto_session_peers.py --acp1 \
+            --peer "$RUNNER_TEMP/acp1-session-peer/crypto_session_peer" \
+            --output "$RUNNER_TEMP/experimental-evidence/acp1-session-peers.json"
+          python3 interop/run_crypto_session_peers.py --acp1 --rendezvous \
+            --peer "$RUNNER_TEMP/acp1-session-peer/crypto_session_peer" \
+            --output "$RUNNER_TEMP/experimental-evidence/acp1-rendezvous.json"
+          for group in broadcast backup; do
+            python3 interop/run_crypto_session_peers.py --acp1 --group "$group" \
+              --peer "$RUNNER_TEMP/acp1-session-peer/crypto_session_peer" \
+              --output "$RUNNER_TEMP/experimental-evidence/acp1-$group.json"
+            python3 interop/run_crypto_session_peers.py --acp1 --rendezvous --group "$group" \
+              --peer "$RUNNER_TEMP/acp1-session-peer/crypto_session_peer" \
+              --output "$RUNNER_TEMP/experimental-evidence/acp1-$group-rendezvous.json"
+          done
           git init -q "$RUNNER_TEMP/peerauth-ref-src"
           git -C "$RUNNER_TEMP/peerauth-ref-src" fetch --depth 1 https://github.com/Haivision/srt.git "$REFERENCE_SRT_COMMIT"
           git -C "$RUNNER_TEMP/peerauth-ref-src" checkout -q --detach FETCH_HEAD

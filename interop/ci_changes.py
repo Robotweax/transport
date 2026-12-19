@@ -69,6 +69,13 @@ HYBRID_TOOLING_FILES = {
 PEERAUTH_COMPAT_FILES = {
     "interop/run_peer_authentication_compat.py",
 }
+# The Linux experimental job runs the ACP1 session peers with this runner.
+SESSION_PEER_FILES = {
+    "interop/run_crypto_session_peers.py",
+    "interop/tests/test_crypto_session_peer_rendezvous_ports.py",
+    "interop/tests/test_crypto_session_peer_scenario_timeout.py",
+}
+SESSION_PEER_SOURCE = "tests/crypto_provider_peer/session_peer.cpp"
 GOSRT_TOOLING_FILES = {
     "interop/run_gosrt_interop.py",
     "interop/tests/test_gosrt_interop.py",
@@ -1080,6 +1087,12 @@ def classify(
             change_set.aead_platform = True
             change_set.bcrypt = True
             continue
+        if path in SESSION_PEER_FILES:
+            change_set.code = True
+            change_set.python = True
+            change_set.experimental = True
+            change_set.experimental_interop = True
+            continue
         if path.startswith("tests/peer_authentication_peer/"):
             suffix = PurePosixPath(path).suffix.lower()
             change_set.code = True
@@ -1232,6 +1245,9 @@ def classify(
         # Unknown non-documentation paths are deliberately broad.
         change_set.enable_broad_validation(include_formal=True)
 
+    if SESSION_PEER_SOURCE in paths:
+        change_set.experimental = True
+        change_set.experimental_interop = True
     return change_set
 
 
