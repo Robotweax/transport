@@ -12,6 +12,10 @@
 #error "pkg-config did not propagate the PEERAUTH_V2 compat macro"
 #endif
 
+#if defined(ROBOTWEAX_SRT_EXPECT_NO_PQC) && defined(ROBOTWEAX_SRT_PQC)
+#error "pkg-config unexpectedly propagated ROBOTWEAX_SRT_PQC"
+#endif
+
 #include <srt/access_control.h>
 #include <srt/srt.h>
 

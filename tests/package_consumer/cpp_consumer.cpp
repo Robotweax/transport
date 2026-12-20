@@ -12,6 +12,10 @@
 #error "the installed target did not propagate the PEERAUTH_V2 compat macro"
 #endif
 
+#if defined(ROBOTWEAX_SRT_EXPECT_NO_PQC) && defined(ROBOTWEAX_SRT_PQC)
+#error "the installed target unexpectedly propagated ROBOTWEAX_SRT_PQC"
+#endif
+
 #include <srt/access_control.h>
 #include <srt/srt.h>
 
@@ -91,6 +95,34 @@ int main()
         (void)srt_close(socket);
         return 3;
     }
+#ifdef ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
+#if defined(ROBOTWEAX_SRT_EXPECT_PQC)
+    {
+        std::int32_t v2_suite = -1;
+        int v2_suite_size = static_cast<int>(sizeof(v2_suite));
+        if (srt_getsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, &v2_suite,
+                &v2_suite_size)
+                != 0
+            || v2_suite_size != static_cast<int>(sizeof(v2_suite))
+            || v2_suite != ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF) {
+            (void)srt_close(socket);
+            return 7;
+        }
+    }
+#elif defined(ROBOTWEAX_SRT_EXPECT_NO_PQC)
+    {
+        std::int32_t v2_suite = -1;
+        int v2_suite_size = static_cast<int>(sizeof(v2_suite));
+        if (srt_getsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, &v2_suite,
+                &v2_suite_size)
+                != SRT_ERROR
+            || srt_getlasterror(nullptr) != SRT_EINVOP) {
+            (void)srt_close(socket);
+            return 8;
+        }
+    }
+#endif
+#endif
     return srt_close(socket) == SRT_ERROR ? 4 : 0;
 }
 

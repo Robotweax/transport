@@ -25,8 +25,15 @@ cp /build/rpmbuild/RPMS/*/*.rpm /out/
 
 # Install from RPMS/, which never contains the source RPM.
 dnf install -y /build/rpmbuild/RPMS/*/robotweax-srt-0.5.2-1*.rpm /build/rpmbuild/RPMS/*/robotweax-srt-devel-0.5.2-1*.rpm
-test "$(pkg-config --modversion robotweax-srt)" = 0.5.2
-cmake -S /work/packaging/tests -B /build/standalone -DTEST_HAIVISION=OFF -DCMAKE_BUILD_TYPE=Release
+pkg_version=$(pkg-config --modversion robotweax-srt)
+test "$pkg_version" = 0.5.2
+pkg_cflags=$(pkg-config --cflags robotweax-srt)
+if [[ "$pkg_version" != 0.* ]]; then
+  grep -Eq '(^|[[:space:]])-DROBOTWEAX_SRT_PQC([[:space:]]|$)' <<< "$pkg_cflags"
+else
+  ! grep -Eq '(^|[[:space:]])-DROBOTWEAX_SRT_PQC([[:space:]]|$)' <<< "$pkg_cflags"
+fi
+cmake -S /work/packaging/tests -B /build/standalone -DTEST_HAIVISION=OFF -DTEST_PQC=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build /build/standalone
 ctest --test-dir /build/standalone --output-on-failure
 

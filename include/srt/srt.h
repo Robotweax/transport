@@ -658,7 +658,7 @@ typedef struct ROBOTWEAX_SRT_PeerAuthSignerV1_ {
     void* user_data;
 } ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1;
 
-/* Experimental PEERAUTH v2-KEM options and structures (0x01000033..0x0100003a). */
+/* Post-quantum PEERAUTH v2-KEM options and structures (0x01000033..0x0100003a). */
 #define ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF 0
 #define ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_X25519_MLKEM768_SHA384 0x0002
 #define ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_P384_MLKEM1024_SHA384 0x0003
@@ -761,7 +761,7 @@ typedef struct ROBOTWEAX_SRT_PeerIdentityV1_ {
 /* Values returned by SRTO_ROBOTWEAX_CRYPTO_BACKEND (not cipher modes). */
 #define ROBOTWEAX_SRT_CRYPTO_BACKEND_OPENSSL 1
 #define ROBOTWEAX_SRT_CRYPTO_BACKEND_BCRYPT 2
-/* Retired in 0.6.0 (Mbed TLS removed); reserved for ABI stability. */
+/* Retired in 1.0.0 (Mbed TLS removed); reserved for ABI stability. */
 #define ROBOTWEAX_SRT_CRYPTO_BACKEND_MBEDTLS 3
 
 /* Sender MPEG-TS bytes since the last service selection change. Shared

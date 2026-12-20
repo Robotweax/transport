@@ -4,7 +4,11 @@ This SDK is for application developers. Separate OpenSSL and
 [BCrypt](../../docs/windows-bcrypt.md) installers contain static
 Robotweax Transport for Debug/Release × Win32/x64/Arm64. Consumers use `/MDd` for Debug
 and `/MD` for Release. Debug binaries are development-only. Applications must
-deploy the appropriate Microsoft runtime for Release. AES-GCM preview is disabled.
+deploy the appropriate Microsoft runtime for Release. AES-GCM, ACP1, and P-256
+peer authentication are compiled into both installers (off by default on new
+sockets). The OpenSSL installer pins `ROBOTWEAX_SRT_ENABLE_PQC=ON` (post-quantum
+PEERAUTH v2-KEM, ACP1 v2, and session key exporter); the BCrypt installer pins
+`ROBOTWEAX_SRT_ENABLE_PQC=OFF`.
 The library's complete public documentation, including the current release notes,
 is installed under `share/doc/robotweax_srt/` and included in payload checksums.
 

@@ -66,7 +66,7 @@ the installed public SRT interface.
 The [standalone installed consumer](installed-consumer/README.md) is a small
 downstream CMake project that integrators can copy or adapt. It
 uses only `<srt/srt.h>`, discovers an already installed package with
-`find_package(RobotweaxSRT 0.5 CONFIG REQUIRED)`, and links
+`find_package(RobotweaxSRT 1.0 CONFIG REQUIRED)`, and links
 `RobotweaxSRT::srt`. The package-consumer CI test installs Robotweax Transport into
 an isolated prefix and then configures, builds, and runs this exact public
 source from the staged installation.
@@ -160,13 +160,11 @@ secret's lifetime in process memory.
 
 ### AES-GCM extension
 
-AES-GCM is available only when the library and demo are built together with
-the released Robotweax 0.2 extension enabled:
+AES-GCM is compiled into every build and requires no extra CMake flag:
 
 ```sh
 cmake -S . -B build-examples-gcm \
   -DCMAKE_BUILD_TYPE=Release \
-  -DENABLE_AEAD_API_PREVIEW=ON \
   -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
   -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF \
   -DROBOTWEAX_SRT_BUILD_TOOLS=OFF
@@ -175,10 +173,10 @@ cmake --build build-examples-gcm \
     robotweax_srt_group_demo --parallel
 ```
 
-Use `--crypto gcm` with `--passphrase-env` on both peers. A default build
-rejects `--crypto gcm` rather than silently falling back to AES-CTR. Do not mix
-default and GCM-enabled headers or binaries. Read the
-[AES-GCM extension contract](../docs/aes-gcm-contract.md) before integration.
+Use `--crypto gcm` with `--passphrase-env` on both peers. Do not mix headers
+or binaries from a `0.5.2` or earlier minimal-profile build with this library.
+Read the [AES-GCM extension contract](../docs/aes-gcm-contract.md) before
+integration.
 
 In all three demos, `--crypto ctr` (the default mode) and `--crypto gcm` are
 explicit selections, not AUTO negotiation. A GCM-enabled demo sets
@@ -293,8 +291,8 @@ retry, resumability, authentication, atomic-output, and file-name policy.
 
 The File demo uses the same `--passphrase-env`, `--pbkeylen`, and
 `--crypto ctr|gcm` options as the Message demo. Both peers must select the same
-profile. AES-GCM requires `ENABLE_AEAD_API_PREVIEW=ON`. A default build rejects
-it explicitly. GCM with File mode and packet-filter FEC is not supported.
+profile. AES-GCM is compiled into every build. GCM with File mode and
+packet-filter FEC is not supported.
 
 ## Connection Group API demo
 
@@ -363,8 +361,8 @@ qualify failover on their deployment topology. See the
 [Connection Group guide](../docs/connection-groups.md).
 
 The Group demo accepts the same passphrase-environment, key-length, and crypto
-options as the other examples. GCM requires `ENABLE_AEAD_API_PREVIEW=ON` on
-both peers.
+options as the other examples. AES-GCM is compiled into every build and must be
+selected on both peers when used.
 
 ## Automated smoke tests
 

@@ -43,6 +43,7 @@ def main() -> None:
                 f'-DVCPKG_INSTALLED_DIR={prefix_root}',
                 f'-DVCPKG_TARGET_TRIPLET={triplet}',
                 f'-DHAIVISION_PREFIX={prefix_root / triplet}',
+                '-DTEST_PQC=ON',
                 f'-DTEST_HAIVISION={"ON" if coexist else "OFF"}', *options)
             run('cmake', '--build', build, '--config', config)
             env = runtime_env(prefix_root, config)

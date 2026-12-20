@@ -1,7 +1,7 @@
 # Compatibility status
 
 This document describes the public compatibility boundary of Robotweax Transport
-0.5.2. A listed capability is part of the supported boundary only for the
+1.0.0. A listed capability is part of the supported boundary only for the
 roles, transport mode, address family, and encryption profile stated here.
 
 Robotweax Transport is an independent implementation. Compatibility means that the
@@ -9,22 +9,24 @@ documented public behavior and wire exchange have been validated against the
 stated SRT profile. It does not imply shared implementation code or universal
 drop-in compatibility with every `libsrt` deployment.
 
-See the [0.5.2 release notes](release-notes-0.5.2.md) for changes and migration.
-Applications linked to ABI line 0.4 must rebuild for 0.5, which adds the 11
-`robotweax_srt_group_admission_*_v1` C exports while preserving existing 0.4 C
-exports and layouts. Source-tree C++ consumers must rebuild.
+See the [1.0.0 release notes](release-notes-1.0.0.md) for changes and migration.
+Applications linked to pre-1.0 ABI line 0.5 must rebuild for ABI line 1
+(`SOVERSION=1`), which preserves all 97 exported C symbols and frozen struct
+layouts. Future 1.x releases maintain binary drop-in compatibility under the
+[stability policy](stability-policy.md). Source-tree C++ consumers must rebuild.
 
 ## Version boundary
 
-| Axis | Robotweax Transport 0.5.2 |
+| Axis | Robotweax Transport 1.0.0 |
 | --- | --- |
-| Project version | `0.5.2` |
-| Shared-library ABI line | `0.5` |
+| Project version | `1.0.0` |
+| Shared-library ABI line | `1` |
 | Default public SRT API profile | Haivision SRT `1.5.7` |
 | `srt_getversion()` | `1.5.7` |
 | Production handshake | HSv5 |
 | Default encryption | AES-CTR |
 | Authenticated-encryption extension | AES-GCM, explicit and default-off |
+| Peer authentication extensions | Pinned-key P-256 (all builds) and post-quantum PEERAUTH v2-KEM (OpenSSL 3.5+); runtime opt-in, default-off |
 
 Project version, shared-library ABI, public SRT API version, handshake
 generation, and encryption profile are independent. In particular,
@@ -36,7 +38,7 @@ v1.5.7 tag at commit
 `899348d8318eb9a3c5a5b6ec43c4a1114288773a`. Focused 1.5.5 backward and 1.5.6
 security lanes remain separate evidence. They do not replace the 1.5.7 gate.
 
-Robotweax Transport 0.5.2 does not establish positive HSv4 sessions. Applications
+Robotweax Transport 1.0.0 does not establish positive HSv4 sessions. Applications
 that require genuine HSv4 must remain on the immutable 0.1 line or upgrade the
 peer. Valid unsupported legacy establishment attempts fail deterministically
 instead of causing an automatic downgrade.
@@ -54,7 +56,7 @@ instead of causing an automatic downgrade.
 
 ## Transport and protocol matrix
 
-| Capability | Status | Public scope in 0.5.2 |
+| Capability | Status | Public scope in 1.0.0 |
 | --- | --- | --- |
 | HSv5 Caller/Listener | Supported | Blocking and nonblocking establishment, admission callbacks, connection completion, Stream ID, IPv4 and IPv6 |
 | HSv5 Rendezvous | Supported | IPv4 and IPv6 simultaneous open with deterministic role resolution |
@@ -141,11 +143,14 @@ by [Encryption and key rotation](encryption.md).
 
 ## Known limits
 
-- Robotweax Transport 0.5.2 is a pre-1.0 release and does not promise binary
-  compatibility with 0.1, 0.2, 0.3 or 0.4. Applications must be rebuilt against ABI line 0.5.
+- Robotweax Transport 1.0.0 starts shared-library ABI line 1 (`SOVERSION=1`)
+  and does not promise binary compatibility with pre-1.0 ABI lines (`0.1`
+  through `0.5`). Applications must rebuild against ABI line 1; future `1.x`
+  releases maintain binary drop-in compatibility under the
+  [stability policy](stability-policy.md).
 - The default public header intentionally matches the SRT 1.5.7 profile.
   AES-GCM does not constitute a complete SRT 1.6 API or ABI claim.
-- Positive HSv4 establishment is not supported in the 0.5 release.
+- Positive HSv4 establishment is not supported in 1.0.
 - Complete behavioral parity for every lifecycle, epoll, statistics,
   congestion-control, and uncommon flag combination is not claimed.
 - AES-GCM combinations outside the explicit matrix above are not qualified.
@@ -214,7 +219,7 @@ See [session authentication](session-authentication.md) for the wire contract,
 
 ## Established endpoints and NAT rebinding
 
-An established 0.5.2 connection retains its peer IP address and UDP port.
+An established 1.0.0 connection retains its peer IP address and UDP port.
 Packets from another endpoint cannot migrate it or refresh its idle timer,
 including when their destination socket ID matches. Applications recover through
 a new handshake or replacement group member after ordinary transport failure.
@@ -336,11 +341,26 @@ when connecting to Robotweax v0.2.9. The CONFIG identifier `0x7f13` remains
 provisional. Third-party identity exchange is outside the supported scope.
 See the [identity contract and qualification results](implementation-identity.md).
 
+## Post-quantum peer authentication (`PEERAUTH v2-KEM`)
+
+Starting in 1.0.0, [PEERAUTH v2-KEM](experimental-peerauth-v2.md) (`0x7f1a`,
+suites `0x0002` `X25519+ML-KEM-768+SHA-384` and `0x0003`
+`P-384+ML-KEM-1024+SHA-384`, `ACP1 v2` runtime controls, and
+`SRTO_ROBOTWEAX_EXPORTER`) is part of the stable 1.x interface when built with
+`ROBOTWEAX_SRT_ENABLE_PQC=ON` (or `AUTO` on OpenSSL 3.5 or newer). It is
+runtime opt-in (`SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE` defaults to `0`), supports
+Robotweax-to-Robotweax Caller/Listener connections only, and is outside the
+Haivision SRT interoperability boundary.
+
 ## Experimental ACP1 prototype
 
-A separate default-off [experimental ACP1 build](experimental-acp1.md) adds
+Standard builds compile in [experimental standalone ACP1](experimental-acp1.md)
+by default (off on new sockets, `SRTO_ROBOTWEAX_ACP1_REQUIRED=false`). It adds
 strict session-authentication version 3 for Caller/Listener, version 4 for
 Rendezvous, version 5 for Broadcast/Backup Caller/Listener group members, or
-version 6 for Group Rendezvous members, with authenticated runtime controls. It is experimental and outside the supported
-security and Haivision interoperability boundary. SESSIONAUTH alone continues
-to use version 2. Ordinary connections retain their existing behavior.
+version 6 for Group Rendezvous members, with authenticated runtime controls.
+Standalone ACP1 requires AES-GCM and remains experimental and outside the
+supported security and Haivision interoperability boundary (distinct from the
+stable `0x7f05` control authentication integrated into P-256 and v2-KEM peer
+authentication). SESSIONAUTH alone continues to use version 2. Ordinary
+connections retain their existing behavior.

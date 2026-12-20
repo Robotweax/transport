@@ -56,8 +56,21 @@ dpkg-deb --ctrl-tarfile "${runtime_deb[0]}" | tar -xOf - ./shlibs > /build/robot
 grep -Eq '^librobotweax-srt 0[.]5 librobotweax-srt0[.]5([[:space:]]|$)' /build/robotweax-shlibs
 
 apt-get install -y "${runtime_deb[0]}" "${dev_deb[0]}"
-test "$(pkg-config --modversion robotweax-srt)" = 0.5.2
-cmake -S /work/packaging/tests -B /build/standalone -DTEST_HAIVISION=OFF -DCMAKE_BUILD_TYPE=Release
+pkg_version=$(pkg-config --modversion robotweax-srt)
+test "$pkg_version" = 0.5.2
+expect_pqc=OFF
+if [[ "$ID" == ubuntu ]]; then
+  if dpkg --compare-versions "${VERSION_ID:-0}" ge 26.04; then expect_pqc=ON; fi
+elif [[ "$ID" == debian || "$ID" == raspbian ]]; then
+  if [[ -z "${VERSION_ID:-}" ]] || dpkg --compare-versions "$VERSION_ID" ge 13; then expect_pqc=ON; fi
+fi
+pkg_cflags=$(pkg-config --cflags robotweax-srt)
+if dpkg --compare-versions "$pkg_version" ge 1.0.0 && [[ "$expect_pqc" == ON ]]; then
+  grep -Eq '(^|[[:space:]])-DROBOTWEAX_SRT_PQC([[:space:]]|$)' <<< "$pkg_cflags"
+else
+  ! grep -Eq '(^|[[:space:]])-DROBOTWEAX_SRT_PQC([[:space:]]|$)' <<< "$pkg_cflags"
+fi
+cmake -S /work/packaging/tests -B /build/standalone -DTEST_HAIVISION=OFF -DTEST_PQC="$expect_pqc" -DCMAKE_BUILD_TYPE=Release
 cmake --build /build/standalone
 ctest --test-dir /build/standalone --output-on-failure
 

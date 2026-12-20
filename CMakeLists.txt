@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(robotweax_srt VERSION 0.5.2 LANGUAGES C CXX)
+project(robotweax_srt VERSION 1.0.0 LANGUAGES C CXX)
 
 include(CMakePackageConfigHelpers)
 include(GNUInstallDirs)
@@ -17,8 +17,7 @@ else()
     message(FATAL_ERROR "ROBOTWEAX_SRT_INSTALL_LAYOUT must be namespaced or legacy")
 endif()
 
-set(ROBOTWEAX_SRT_ABI_VERSION
-    "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
+set(ROBOTWEAX_SRT_ABI_VERSION "${PROJECT_VERSION_MAJOR}")
 set(ROBOTWEAX_SRT_COMPATIBLE_SRT_VERSION "1.5.7")
 set(ROBOTWEAX_SRT_INSTALL_CMAKEDIR
     "${CMAKE_INSTALL_LIBDIR}/cmake/RobotweaxSRT"
@@ -3424,7 +3423,7 @@ configure_package_config_file(
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/RobotweaxSRTConfigVersion.cmake"
     VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMinorVersion)
+    COMPATIBILITY SameMajorVersion)
 
 if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
     set(ROBOTWEAX_SRT_PC_PREFIX "${CMAKE_INSTALL_PREFIX}")

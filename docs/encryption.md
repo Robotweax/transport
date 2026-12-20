@@ -60,7 +60,7 @@ inherit the Listener's policy and complete negotiation during HSv5 setup.
 | `SRTO_KMSTATE` | read-only | Legacy: `SRTO_SNDKMSTATE` on a socket with `SRTO_SENDER` set, otherwise `SRTO_RCVKMSTATE` |
 | `SRTO_SNDKMSTATE` | read-only | Transmit key-material state |
 | `SRTO_RCVKMSTATE` | read-only | Receive key-material state |
-| `SRTO_CRYPTOMODE` | conditional `int32_t` | Extension build only: `0` AUTO, `1` CTR, `2` GCM; after connecting, the active suite or `0` without encryption |
+| `SRTO_CRYPTOMODE` | `int32_t` | `0` AUTO, `1` CTR, `2` GCM; compiled into every build; after connecting, the active suite or `0` without encryption |
 
 The library rejects invalid passphrase lengths before it copies or derives
 key material. It never truncates a value longer than 80 bytes into a
@@ -107,7 +107,7 @@ the selected key length and key-material state after establishment.
 
 ### AES-GCM example
 
-This code is available only to a consumer compiled for the extension profile:
+AES-GCM is compiled into every build and selected per socket with `SRTO_CRYPTOMODE`:
 
 ```c
 const char passphrase[] = "replace-with-a-high-entropy-secret";
@@ -907,7 +907,7 @@ profiles.
 Positive GCM interoperability with the pinned capable reference profile is
 limited to AES-128 Live/Message. Cross-implementation GCM File/Stream,
 AES-192/256 transfer, encrypted mixed-implementation groups, and
-reference-side Caller/Listener rotation are not claimed in the current 0.3.5 boundary.
+reference-side Caller/Listener rotation are not claimed in the current 1.0.0 boundary.
 
 Validate passphrase policy, mode selection, MSS, latency, loss recovery,
 rotation intervals, and failover behavior under the intended deployment's

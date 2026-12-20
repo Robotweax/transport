@@ -26,17 +26,20 @@ dual-path merge pattern.
   + DF checks (`1,328 B` and `1,140 B`, `passwordless`, `hybrid-psk`, 16-bit
   sequence rollover, and untrusted-key rejection).
 
-- **`v0.5.2` gateway integration (19 December 2026):** Added the public-API
-  `robotweax_srt_rtp_gateway` example (`examples/srt_rtp_gateway.cpp`,
+- **`v0.5.2` gateway integration (19 December 2026) and `1.0.0` updates:** Added
+  the public-API `robotweax_srt_rtp_gateway` example (`examples/srt_rtp_gateway.cpp`,
   `examples/rtp_merge_engine.hpp`) with a default `90 kHz` RTP-timestamp
   playout/dejitter clock (`--playout-mode rtp-ts`), P-256 Peer Authentication
   (AES-GCM + ACP1), dual-stack IPv4/IPv6, per-leg option overrides, and
   `v0.5.2` wire-budget / transport telemetry (`SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP`,
-  `SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY`). Verified with deterministic merge/clock
-  unit tests (`16/16`), loopback + IPv6 + PeerAuth/ACP1 + single-bad-leg
-  resilience CTests on both default (`AEAD+PeerAuth+ACP1 ON`) and minimal
-  (`AEAD=OFF`) `v0.5.2` builds, plus standalone compilation and bidirectional
-  cleartext/AES-CTR loopback interop against unmodified Haivision SRT `v1.5.7`.
+  `SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY`). Initial `v0.5.2` verification covered
+  merge/clock unit tests and loopback + IPv6 + PeerAuth/ACP1 + single-bad-leg
+  resilience CTests on both default and (then-available) minimal `AEAD=OFF`
+  builds, plus standalone compilation and bidirectional cleartext/AES-CTR
+  loopback interop against unmodified Haivision SRT `v1.5.7`. In `1.0.0`,
+  AES-GCM, ACP1, and P-256 PeerAuth are unconditionally compiled in, and
+  `--reanchor confirm` recovers from same-SSRC sequence-base restarts in both
+  `merge` and `failover` modes.
 
 All single-leg and dual-path Gate A/B Docker tests to date used unencrypted,
 non-FEC, constant-bitrate H.264/AAC MPEG-TS (`20 Mbit/s` CBR, `90 kHz` RTP

@@ -6,159 +6,60 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
-- Multicast dispatch: receivers no longer adopt the sender's wire
-  `interface_hint` from extension `0x7f14` as their own local interface when
-  `SRTO_ROBOTWEAX_MCAST_IFACE` is unset. Each receiver now uses its own
-  `SRTO_ROBOTWEAX_MCAST_IFACE` or the operating system default route, avoiding
-  `IP_ADD_MEMBERSHIP` failures on cross-host multihomed senders and preventing
-  cross-host IPv6 scope-index confusion.
-- RTP gateway (`examples/rtp_merge_engine.hpp`): `--reanchor confirm` now
-  recovers from same-SSRC sequence-base restarts beyond `max_seq_jump` in
-  `merge` mode (both `immediate` and `rtp-ts` playout) and supports SSRC and
-  sequence-base re-anchoring in `failover` mode while keeping `--reanchor reject`
-  fail-closed and rejecting single stray jumps.
-- CI: `.github/workflows/ci.yml` now sets
-  `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` and gives
-  every event other than a pull request a concurrency group per commit, so
-  pushes to `main` and release tags no longer cancel earlier post-merge CI
-  runs, whether those are running or still waiting.
-- Packaging & release security:
-  - `.github/workflows/packaging.yml` (`source_manifest` and `release_assets`)
-    and `.github/workflows/windows-portable-backfill.yml` (`publish`) now
-    require `refs/heads/main` before attaching release assets.
-  - `tools/sign_github_release.py sign` now verifies every draft release asset
-    against immutable digests collected from protected CI build runs
-    (`--ci-run-id`) and/or explicit checksum files (`--expected-checksums`),
-    failing closed if no provenance input is provided (unless
-    `--allow-unverified-draft` is passed explicitly) or if any draft asset
-    differs from or is absent from the trusted CI outputs.
-- Build: `cmake --install` now refuses to install builds configured with test
-  hooks or private AG1 options (`ROBOTWEAX_SRT_ENABLE_TEST_HOOKS`,
-  `ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_*`, `ROBOTWEAX_SRT_ENABLE_AG1_*`) unless
-  `-DROBOTWEAX_SRT_ALLOW_UNSAFE_INSTALL=ON` is explicitly set.
-- PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): callers configured with
-  multiple matching trusted pins (such as a `sim-binding-set-2` during key
-  rollover) now skip their own key when `SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY`
-  is off and run one handshake attempt per eligible pin within
-  `SRTO_CONNTIMEO`. The attempts start 500 ms apart (250 ms when the timeout is
-  too short for that) and stay alive until one completes. Each attempt has its
-  own caller socket ID, Induction, nonce and ephemeral classical and ML-KEM
-  keys, so the listener treats it as a separate setup and a late reply to an
-  earlier pin still completes that attempt. Previously a caller only
-  encapsulated to the first pin and timed out if the listener held another
-  pinned key.
-- PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): `sim-binding-set-2` `state`
-  (requiring active state `1`) and `not_after_unix_sec` expiry are now enforced
-  fail-closed at `SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED`, at `srt_connect()` and
-  `srt_listen()`, and before admitting new listener handshakes.
-- PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): unwrapped `0x7f1a` handshake
-  datagrams received by a connected v2 runtime are still ignored without
-  aborting, but no longer count as accepted peer activity or refresh the
-  peer-idle timer.
-- Receive buffer: a peer `DROPREQ` spanning a missing head, a rejected message
-  (from optional encryption with mixed encrypted and plain DATA), and a
-  following good message no longer advances the receive frontier past the good
-  message, leaks its slot, or over-counts dropped packets.
-- C API: `srt_getsockflag(..., SRTO_STATE, ...)` now refreshes socket state via
-  the same live check as `srt_getsockstate()` instead of returning a stale
-  `SRTS_CONNECTED` value after the peer closes.
-- C API: aligned two single-socket error and boundary behaviors with Haivision
-  SRT 1.5.7: zero-length `srt_send()` / `srt_sendmsg()` / `srt_sendmsg2()`
-  checks socket connection state first and returns `0` on a connected socket
-  (instead of failing with `SRT_EINVPARAM`), and `srt_connect()` on a
-  `SRTS_BROKEN` or `SRTS_CLOSING` socket now reports `SRT_ECONNSOCK` (instead
-  of `SRT_ESCLOSED`).
-- C API: `robotweax_srt_group_admission_watch_open_v1()` now accepts a null
-  `poll_fd` pointer as documented, and header and documentation references to
-  `ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED` no longer describe peer
-  authentication as compiled out (the enum constant `-6` stays reserved for ABI
-  compatibility).
-- Async connect: `AsyncCallerHandshakeActor` and
-  `AsyncRendezvousHandshakeActor` now keep `scheduled_` set across scheduler
-  submission-failure teardown so a concurrent timer wake cannot race teardown.
-- Crypto: a four-byte error `KMRSP` can now only record an error key-material
-  state (`SRT_KM_S_NOSECRET`, `SRT_KM_S_BADSECRET`, or `SRT_KM_S_BADCRYPTOMODE`)
-  into the sender KM state; any other 4-byte state value (such as
-  `SRT_KM_S_SECURED`) records `SRT_KM_S_BADSECRET`.
-- Backup groups: the `"replay copies discarded, delivery unknown"` warning is
-  now limited to one per second while ring eviction repeats, as it already
-  was for storage failure. A full replay history discards on every send, so
-  the warning reached the log handler once per packet. The
-  `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS` counters still count every discard.
-- Docs: `docs/connection-groups.md` said an unanswering failback probe stops
-  bounding replay retirement without saying that this holds for ordinary
-  Backup groups only. A GROUP_BOUND group keeps waiting for the probe; the
-  page now describes both.
-- Docs: added a draft [stability policy](docs/stability-policy.md) for 1.0.
-  It defines the stable surface (installed C headers, exported C symbols,
-  values and layouts), what patch, minor and major releases may change, how
-  experimental features are treated, and which value ranges are reserved. It
-  also promises that Robotweax's own non-experimental wire extensions
-  (including P-256 and post-quantum v2-KEM peer authentication) interoperate
-  between any two 1.x releases. It is not in force before 1.0.0.
-- Packaging: every recipe now states `ROBOTWEAX_SRT_ENABLE_PQC` explicitly
-  instead of leaving it to the `AUTO` probe. Homebrew, vcpkg (requiring
-  `openssl` 3.5.0 or later), and the Fedora/Enterprise Linux RPM recipe
-  (requiring `openssl-devel >= 3.5`) set `ON`. The Debian/Ubuntu recipe pins
-  `ON` on Debian/Raspbian 13+ and Ubuntu 26.04+ and `OFF` on older OpenSSL 3.0
-  releases such as Ubuntu 24.04; the FreeBSD port pins `ON` on FreeBSD 15+ and
-  `OFF` on FreeBSD 14. Until now a package built from the same recipe could
-  contain PEERAUTH v2-KEM or not, depending on the OpenSSL of the build machine.
-- C API: `SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS` and
-  `SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY` are no longer declared in the
-  installed `srt/srt.h`. They only ever worked in a library built with
-  `-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON` and now live in a header that is not
-  installed. Their values `0x0100002f` and `0x01000030` stay reserved, and
-  every build still answers them with `SRT_EINVOP` unless the test hooks are
-  compiled in. Source that names either option no longer compiles.
-- Docs: documented the AES-GCM failed-verification limit. A receive key that
-  sees 2^24 DATA packets with a failing tag is erased; when it is the current
-  key for either selector the connection is broken and cannot be recovered.
-  `SECURITY.md` and `docs/aes-gcm-contract.md` previously described repeated
-  authentication failures as nonterminal. No behavior changes.
-- C API: `srt_rejectreason_msg[]` now has an entry for every library reason
-  `srt_getrejectreason()` can return. The Robotweax reasons
-  `ROBOTWEAX_SRT_REJ_SIGNER_FAILED` (64) and `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT`
-  (65) lie above `SRT_REJ_E_SIZE` (18), so an application that indexed the
-  18-entry table with the returned value read past its end. The table now has
-  66 entries; indexes 18 to 63 hold the `SRT_REJ_UNKNOWN` text. No value,
-  `SRT_REJ_E_SIZE`, or `srt_rejectreason_str()` result changes.
-- AES-CTR: a replayed `KMREQ` followed by DATA no longer stops key rotation
-  for the rest of the session. Key material from another session with the same
-  passphrase, or this session's own from beyond the bounded history, displaced
-  the real receive key; the next DATA packet then marked the replayed key as
-  received, and the rollback guard refused every later announcement that
-  tried to restore the real key. Payload was delivered as wrong plaintext and
-  the sender ran out of key budget. The guard now counts AES-CTR reception
-  only on a generation announced in a chain from the session's own keys, so
-  the sender's next announcement repairs the session. AES-GCM and the existing
-  refusal to roll back a live key are unchanged.
-- Build: a build tree configured before the `ENABLE_AEAD_API_PREVIEW`,
-  `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1`, `…_PEERAUTH`, and `…_PEERAUTH_V2`
-  options were removed no longer keeps their cached defaults. Previously the
-  cached `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=OFF` silently turned
-  `ROBOTWEAX_SRT_ENABLE_PQC=AUTO` into `OFF` in such a tree. Values passed
-  with `-D` are still honored or rejected as before.
-- Docs: removed build instructions that no longer configure
-  (`-DENABLE_AEAD_API_PREVIEW=OFF` and the other removed toggles) and
-  statements that AES-GCM, ACP1, peer authentication, or PEERAUTH v2-KEM are
-  build-time opt-in.
-- PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): the listener now requires
-  its SYN cookie before it opens a setup slot. An `M1` addressed to any socket
-  ID other than the discovery ID skipped the cookie check, so a source that
-  could not receive replies could fill or churn the 64-slot setup pool. The
-  listener also refuses to start when it cannot draw a random cookie secret,
-  and a digest failure no longer yields a fixed cookie value.
-- Backup groups: a failback probe that stays connected but answers nothing no
-  longer holds back replay retirement after it misses its response deadline.
-  Above about 1,600 packets per second it could fill the 8,192-packet replay
-  history within the peer idle timeout, evict packets the active member had
-  already confirmed and report them as sender loss.
-- Backup groups: a send that fails on every member for good now closes those
-  members and removes them from the group, as a failed member already is when
-  another member succeeds. Previously a surviving standby whose gap the replay
-  history no longer covered stayed connected, and every later send failed with
-  `SRT_EINVOP`. Later sends now report `SRT_ENOCONN` until a member connects.
+## 1.0.0 — SRT, Peer Authentication, and Post-Quantum Cryptography
+
+### Added
+
+- Post-quantum hybrid peer authentication (**PEERAUTH v2-KEM**, wire extension
+  `0x7f1a`, suites `0x0002` `X25519+ML-KEM-768+SHA-384` and `0x0003`
+  `P-384+ML-KEM-1024+SHA-384`), authenticated `ACP1 v2` runtime controls
+  (`0x7f05`, envelope version 2), `KMREQ_V2`/`KMRSP_V2` (`0x7f18`/`0x7f19`) key
+  rotation, and the transcript-bound session key exporter. Controlled at build
+  time by `ROBOTWEAX_SRT_ENABLE_PQC` (`AUTO`, `ON`, or `OFF`, default `AUTO`:
+  enabled automatically when OpenSSL `>= 3.5` provides ML-KEM-768/1024, X25519,
+  P-384, and HKDF-SHA384; disabled automatically on older OpenSSL or Windows
+  `bcrypt`). When enabled, CMake and `pkg-config` export `ROBOTWEAX_SRT_PQC`
+  (and the compatibility macro `ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2`);
+  `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2` is accepted as a deprecated
+  CMake compatibility alias. Runtime activation remains opt-in and off by
+  default on new sockets. See
+  [PEERAUTH v2-KEM](docs/experimental-peerauth-v2.md).
+- Eight installed public C socket options (`0x01000033`–`0x0100003a`) and their
+  versioned structures in `<srt/srt.h>` for PEERAUTH v2-KEM and key export:
+  `SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE`, `SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS`
+  (`ROBOTWEAX_SRT_PEERAUTH_V2_CREDENTIALS_V1`),
+  `SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED` (`ROBOTWEAX_SRT_PEERAUTH_V2_PIN_V1` and
+  canonical `sim-binding-set-2` blobs),
+  `SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION`,
+  `SRTO_ROBOTWEAX_PEERAUTH_V2_IPV6_PREFIX_BITS`,
+  `SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY`,
+  `SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID`, and `SRTO_ROBOTWEAX_EXPORTER`
+  (`ROBOTWEAX_SRT_EXPORTER_V1`), together with v2 key generation and bridge
+  support in `robotweax_srt_peer_auth_keygen` and `robotweax_srt_udp_bridge`.
+  Builds without PQC keep the identical 97-symbol C ABI and return `SRT_EINVOP`
+  for all eight options.
+- Public-API dual-path RTP-over-SRT gateway example
+  (`robotweax_srt_rtp_gateway`, `examples/srt_rtp_gateway.cpp`,
+  `examples/rtp_merge_engine.hpp`) supporting redundant RFC 2250 §2
+  RTP/MPEG-TS carriage, 90 kHz RTP-timestamp playout (`--playout-mode rtp-ts`),
+  dual-stack IPv4/IPv6, P-256 PeerAuth + ACP1, per-leg overrides,
+  `SRTO_ROBOTWEAX_DONTFRAG`, and wire-budget telemetry.
+- Active 1.0 [stability policy](docs/stability-policy.md) defining the stable
+  installed C API/ABI surface, semantic versioning rules, wire-compatibility
+  guarantees for Robotweax's non-experimental extensions (including P-256 and
+  post-quantum v2-KEM peer authentication), reserved value ranges, and
+  automated enforcement gates, plus the frozen 97-symbol release snapshot
+  `cmake/abi/robotweax-srt-1.0.0.txt`.
+
+### Changed
+
+- Bumped project version to `1.0.0`, shared-library ABI `SOVERSION` from `0.5`
+  to `1` (`librobotweax-srt.so.1` / `librobotweax-srt.1.dylib`), and CMake
+  `RobotweaxSRTConfigVersion.cmake` compatibility from `SameMinorVersion` to
+  `SameMajorVersion` while preserving all 97 exported C symbols and frozen
+  public struct layouts. Applications linked against `0.5.x` must rebuild
+  against ABI line `1` (`find_package(RobotweaxSRT 1.0 CONFIG REQUIRED)`).
+  See the [1.0.0 release notes](docs/release-notes-1.0.0.md).
 - Made AES-GCM (`SRTO_CRYPTOMODE` / `SRT_REJ_CRYPTO`), ACP1 authenticated
   runtime controls, and pinned-key P-256 peer authentication unconditionally
   compiled into `librobotweax-srt` across both supported crypto backends
@@ -170,25 +71,8 @@ version returned by `srt_getversion()`.
   remains unconditionally defined in `<srt/srt.h>`, CMake package metadata, and
   `pkg-config` flags for Haivision SRT and downstream source compatibility;
   explicitly passing `=OFF` for any of the removed toggles fails fast at CMake
-  configure time.
-- Promoted post-quantum peer authentication (`PEERAUTH v2-KEM`, `ACP1 v2`, and
-  `SRTO_ROBOTWEAX_EXPORTER`) from
-  `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2` to
-  `ROBOTWEAX_SRT_ENABLE_PQC` (`AUTO`, `ON`, or `OFF`, default `AUTO`: enabled
-  automatically when `openssl >= 3.5` with ML-KEM-768/1024, X25519, P-384, and
-  HKDF-SHA384 is available, and disabled automatically on older OpenSSL or
-  Windows `bcrypt`). When enabled, CMake and `pkg-config` export
-  `ROBOTWEAX_SRT_PQC` alongside the compatibility define
-  `ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2`.
-
-- Socket and group creation no longer fails for the rest of the process
-  lifetime once a registry has issued all IDs of the positive 30-bit space.
-  Allocation continues with a new, independent keyed permutation and skips IDs
-  that are open or still in the closed-status history. A listener whose
-  callback rejects cookie-valid handshakes, or a long-running high-churn
-  server, could otherwise run out of IDs. IDs are still never reissued before
-  the space has been used once.
-
+  configure time, and pre-existing build trees automatically drop stale cached
+  defaults for the removed toggles.
 - Removed the deprecated `ROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` (`Mbed TLS 3.6.x`)
   crypto backend, its `FindMbedTLS.cmake` module, qualification harnesses, and
   CI jobs ahead of the March 2027 Mbed TLS 3.6 LTS upstream end-of-life.
@@ -196,6 +80,129 @@ version returned by `srt_getversion()`.
   a migration diagnostic pointing to the default `openssl` backend or Windows
   x64 `bcrypt`. `ROBOTWEAX_SRT_CRYPTO_BACKEND_MBEDTLS` (`3`) remains defined in
   `<srt/srt.h>` as a retired, reserved constant for ABI stability.
+- C API: `SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS` and
+  `SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY` are no longer declared in the
+  installed `srt/srt.h`. They only ever worked in a library built with
+  `-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON` and now live in a header that is not
+  installed. Their values `0x0100002f` and `0x01000030` stay reserved, and
+  every build still answers them with `SRT_EINVOP` unless the test hooks are
+  compiled in. Source that names either option no longer compiles.
+- C API: `srt_rejectreason_msg[]` now has an entry for every library reason
+  `srt_getrejectreason()` can return (66 entries, covering
+  `ROBOTWEAX_SRT_REJ_SIGNER_FAILED` (`64`) and `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT`
+  (`65`); indexes `18` to `63` hold the `SRT_REJ_UNKNOWN` text). No value,
+  `SRT_REJ_E_SIZE`, or `srt_rejectreason_str()` result changes.
+- C API: aligned single-socket error and boundary behaviors with Haivision
+  SRT 1.5.7: `srt_getsockflag(..., SRTO_STATE, ...)` refreshes socket state via
+  the same live check as `srt_getsockstate()`; zero-length `srt_send()` /
+  `srt_sendmsg()` / `srt_sendmsg2()` checks connection state first and returns
+  `0` on a connected socket (instead of `SRT_EINVPARAM`); and `srt_connect()`
+  on a `SRTS_BROKEN` or `SRTS_CLOSING` socket reports `SRT_ECONNSOCK` (instead
+  of `SRT_ESCLOSED`).
+- C API: `robotweax_srt_group_admission_watch_open_v1()` now accepts a null
+  `poll_fd` pointer as documented, and header and documentation references to
+  `ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED` no longer describe peer
+  authentication as compiled out (the enum constant `-6` stays reserved for ABI
+  compatibility).
+
+### Security & Fixed
+
+- PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`):
+  - Listeners require a valid SYN cookie before opening a setup slot, refuse to
+    start when they cannot draw a random cookie secret, and never fall back to
+    a fixed cookie value on digest failure.
+  - Callers configured with multiple matching trusted pins (such as a
+    `sim-binding-set-2` during key rollover) skip their own key when
+    `SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY` is off and run staggered
+    per-pin handshake attempts within `SRTO_CONNTIMEO` (500 ms apart, or 250 ms
+    under short timeouts), each with its own caller socket ID, Induction, nonce,
+    and ephemeral keys, so a listener holding any pinned key succeeds.
+  - `sim-binding-set-2` `state` (requiring active state `1`) and
+    `not_after_unix_sec` expiry are enforced fail-closed at
+    `SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED`, at `srt_connect()` and `srt_listen()`,
+    and before admitting new listener handshakes.
+  - Unwrapped `0x7f1a` handshake datagrams received by a connected v2 runtime
+    are ignored without aborting and no longer refresh the peer-idle timer.
+- Receive buffer: a peer `DROPREQ` spanning a missing head, a rejected message
+  (from optional encryption with mixed encrypted and plain DATA), and a
+  following good message no longer advances the receive frontier past the good
+  message, leaks its slot, or over-counts dropped packets.
+- Multicast dispatch: receivers no longer adopt the sender's wire
+  `interface_hint` from extension `0x7f14` as their own local interface when
+  `SRTO_ROBOTWEAX_MCAST_IFACE` is unset. Each receiver uses its own
+  `SRTO_ROBOTWEAX_MCAST_IFACE` or the operating system default route, avoiding
+  `IP_ADD_MEMBERSHIP` failures on cross-host multihomed senders and preventing
+  cross-host IPv6 scope-index confusion.
+- RTP gateway (`examples/rtp_merge_engine.hpp`): `--reanchor confirm` now
+  recovers from same-SSRC sequence-base restarts beyond `max_seq_jump` in
+  `merge` mode (both `immediate` and `rtp-ts` playout) and supports SSRC and
+  sequence-base re-anchoring in `failover` mode while keeping `--reanchor reject`
+  fail-closed and rejecting single stray jumps.
+- Crypto: a four-byte error `KMRSP` can now only record an error key-material
+  state (`SRT_KM_S_NOSECRET`, `SRT_KM_S_BADSECRET`, or `SRT_KM_S_BADCRYPTOMODE`)
+  into the sender KM state; any other 4-byte state value (such as
+  `SRT_KM_S_SECURED`) records `SRT_KM_S_BADSECRET`.
+- AES-CTR: a replayed `KMREQ` followed by DATA no longer stops key rotation
+  for the rest of the session; the rollback guard now counts AES-CTR reception
+  only on a generation announced in a chain from the session's own keys so the
+  sender's next announcement repairs the session.
+- Async connect: `AsyncCallerHandshakeActor` and
+  `AsyncRendezvousHandshakeActor` now keep `scheduled_` set across scheduler
+  submission-failure teardown so a concurrent timer wake cannot race teardown.
+- Handle allocation: socket and group creation no longer fails for the rest of
+  the process lifetime once a registry has issued all IDs of the positive
+  30-bit space; allocation continues with a new, independent keyed permutation
+  while skipping open and closed-history IDs.
+- Backup groups:
+  - A failback probe that stays connected but answers nothing no longer holds
+    back replay retirement after it misses its response deadline.
+  - A send that fails permanently on every member closes those members and
+    removes them from the group so later sends report `SRT_ENOCONN` instead of
+    `SRT_EINVOP`.
+  - The `"replay copies discarded, delivery unknown"` warning is now limited to
+    one per second while ring eviction repeats; `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS`
+    still counts every discard.
+
+### Build, Packaging & CI
+
+- Build: `cmake --install` now refuses to install builds configured with test
+  hooks or private AG1 options (`ROBOTWEAX_SRT_ENABLE_TEST_HOOKS`,
+  `ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_*`, `ROBOTWEAX_SRT_ENABLE_AG1_*`) unless
+  `-DROBOTWEAX_SRT_ALLOW_UNSAFE_INSTALL=ON` is explicitly set.
+- Packaging: every recipe and Windows SDK build script now states
+  `ROBOTWEAX_SRT_ENABLE_PQC` explicitly instead of leaving it to `AUTO`:
+  Homebrew, vcpkg (`openssl >= 3.5.0`), Fedora/Enterprise Linux RPMs
+  (`openssl-devel >= 3.5`), Debian/Raspbian 13+, Ubuntu 26.04+, FreeBSD 15+,
+  and Windows OpenSSL SDK pin `ON`; OpenSSL 3.0 targets (Ubuntu 24.04 and
+  FreeBSD 14) and Windows BCrypt SDK pin `OFF`. `packaging/windows/build-sdk.ps1`,
+  Windows SDK consumers, and the Linux/FreeBSD/Homebrew/vcpkg qualification
+  scripts assert the built package's PQC state directly, and
+  `packaging/tests/test_pqc_pin.py` covers `windows/build-sdk.ps1` and all
+  qualification checks.
+- CI: `.github/workflows/ci.yml` sets
+  `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` with
+  per-commit concurrency groups for non-PR events so pushes to `main` and
+  release tags never cancel earlier post-merge CI runs; `REG-ABI-01`
+  (`tests/verify_v050_abi_dropin.py`) verifies ABI `1` SONAME, exact 97 exports,
+  lifecycle probe, and `v1.0.0` drop-in compatibility.
+- Release security: `.github/workflows/packaging.yml` (`source_manifest` and
+  `release_assets`) and `.github/workflows/windows-portable-backfill.yml`
+  (`publish`) require `refs/heads/main` before attaching release assets, and
+  `tools/sign_github_release.py sign` verifies every draft release asset
+  against immutable digests from protected CI runs (`--ci-run-id`) and/or
+  explicit checksum files (`--expected-checksums`).
+
+### Documentation
+
+- Graduated [PEERAUTH v2-KEM](docs/experimental-peerauth-v2.md) and the
+  [stability policy](docs/stability-policy.md) for `1.0.0`, added
+  [1.0.0 release notes](docs/release-notes-1.0.0.md), updated `SECURITY.md`
+  supported-version policy to `1.x`, documented the AES-GCM `2^24`
+  failed-verification limit and Backup vs `GROUP_BOUND` failback-probe rules,
+  completed the 56-option `SRTO_ROBOTWEAX_*` inventory in
+  `docs/socket-options.md`, updated `skills/robotweax-srt` with the `1.0.0`
+  profile, and removed obsolete build-toggle instructions left over from
+  pre-1.0 releases.
 
 ## 0.5.2 — Broadcast Platform extensions, transport hardening, and ABI 0.5 drop-in gates
 

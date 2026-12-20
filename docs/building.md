@@ -139,8 +139,10 @@ cmake --build build-shared --parallel
 ctest --test-dir build-shared --output-on-failure
 ```
 
-Robotweax Transport 0.5.2 uses shared-library ABI line 0.5. Rebuild applications
-and dependencies when moving from ABI line 0.4 to 0.5. The shared artifact
+Robotweax Transport 1.0.0 uses shared-library ABI line 1 (`SOVERSION=1`).
+Rebuild applications and dependencies when upgrading from pre-1.0 ABI line 0.5
+to ABI line 1. Future 1.x releases maintain binary drop-in compatibility on ABI
+line 1 under the [stability policy](stability-policy.md). The shared artifact
 exports the supported public C ABI. Source-tree C++ implementation symbols are
 not a stable binary interface.
 
@@ -151,7 +153,7 @@ When `BUILD_SHARED_LIBS=ON` on Unix platforms, `ROBOTWEAX_SRT_INSTALL_RELATIVE_R
 for non-system install prefixes:
 
 - **Linux / ELF:** `DT_RUNPATH` set to `$ORIGIN`, so sibling shared dependencies
-  placed in the same `lib/` directory as `librobotweax-srt.so.0.5` resolve
+  placed in the same `lib/` directory as `librobotweax-srt.so.1` resolve
   without setting `LD_LIBRARY_PATH`.
 - **macOS:** `LC_RPATH` set to `@loader_path` alongside the `@rpath` install name.
 - **System and distribution packages:** installing to `/usr` (Debian, Ubuntu,
@@ -232,7 +234,7 @@ metadata.
 cmake_minimum_required(VERSION 3.20)
 project(example LANGUAGES C CXX)
 
-find_package(RobotweaxSRT 0.5 CONFIG REQUIRED)
+find_package(RobotweaxSRT 1.0 CONFIG REQUIRED)
 
 add_executable(example main.cpp)
 target_link_libraries(example PRIVATE RobotweaxSRT::srt)
@@ -251,8 +253,9 @@ The complete, CI-tested version of this pattern is the
 also shipped below the installed documentation directory so an integrator can
 build it without access to the Robotweax Transport source tree.
 
-The package version policy is same-minor compatibility. Before 1.0, do not
-assume a consumer built for one minor ABI line can load another.
+The package version policy is `SameMajorVersion` compatibility from 1.0.0: any
+later 1.x release satisfies a `1.0` requirement and maintains binary drop-in
+compatibility on ABI line 1. See the [stability policy](stability-policy.md).
 
 ## Consume with pkg-config
 

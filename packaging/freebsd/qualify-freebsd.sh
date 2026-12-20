@@ -46,9 +46,27 @@ abi=$(pkg config ABI | tr ':' '\n' | sed -n '2p;3p' | paste -sd- -)
 cp "$package" "$out/robotweax-srt-0.5.2-freebsd$abi.pkg"
 
 pkg add "$package"
-test "$(pkg-config --modversion robotweax-srt)" = 0.5.2
+pkg_version=$(pkg-config --modversion robotweax-srt)
+test "$pkg_version" = 0.5.2
 test "$(pkg-config --variable=libdir robotweax-srt)" -ef /usr/local/lib
-cmake -S "$work/packaging/tests" -B /tmp/standalone -DTEST_HAIVISION=OFF -DCMAKE_BUILD_TYPE=Release
+osversion=$(uname -U)
+expect_pqc=OFF
+if [ "$osversion" -ge 1500000 ]; then
+  expect_pqc=ON
+fi
+pkg_cflags=$(pkg-config --cflags robotweax-srt)
+case "$pkg_version:$expect_pqc" in
+  0.*:*|*:OFF)
+    if printf '%s\n' "$pkg_cflags" | grep -Eq '(^|[[:space:]])-DROBOTWEAX_SRT_PQC([[:space:]]|$)'; then
+      echo "Unexpected ROBOTWEAX_SRT_PQC in pkg-config flags for $pkg_version ($expect_pqc)" >&2
+      exit 1
+    fi
+    ;;
+  *:ON)
+    printf '%s\n' "$pkg_cflags" | grep -Eq '(^|[[:space:]])-DROBOTWEAX_SRT_PQC([[:space:]]|$)'
+    ;;
+esac
+cmake -S "$work/packaging/tests" -B /tmp/standalone -DTEST_HAIVISION=OFF -DTEST_PQC="$expect_pqc" -DCMAKE_BUILD_TYPE=Release
 cmake --build /tmp/standalone
 ctest --test-dir /tmp/standalone --output-on-failure
 

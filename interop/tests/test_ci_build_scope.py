@@ -240,7 +240,7 @@ class CiBuildScopeTests(unittest.TestCase):
         body = re.split(r"\n  [a-z_]+:\n", body, maxsplit=1)[0]
         self.assertIn("fetch-depth: 0", body)
         step = body.split(
-            "- name: Verify v0.5.0 ABI 0.5 binary drop-in compatibility (REG-ABI-01)\n",
+            "- name: Verify ABI 1 binary drop-in compatibility (REG-ABI-01)\n",
             1,
         )[1]
         step = step.split("      - name:", 1)[0]
@@ -250,7 +250,7 @@ class CiBuildScopeTests(unittest.TestCase):
         )
         self.assertIn("cmake --install build-aead-shared", step)
         self.assertIn("python3 tests/verify_v050_abi_dropin.py", step)
-        self.assertIn("--baseline-ref v0.5.0", step)
+        self.assertIn("--baseline-ref v1.0.0", step)
 
     def test_windows_bcrypt_exercises_peerauth_public_api_interop(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()

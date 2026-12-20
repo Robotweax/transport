@@ -2,24 +2,23 @@
 
 ## Supported versions
 
-Robotweax Transport is a pre-1.0 project. The maintainers provide security fixes
-for the current `main` branch and the latest published release line. The cutover from
-`0.4.x` to `0.5.x` takes effect when the 0.5.0 release and its upgrade
-artifacts are published.
+The maintainers provide security fixes for `main` and the active `1.x` release
+line. Pre-1.0 series (`0.5.x` and earlier) are historical; upgrade to `1.0.x`
+for security fixes.
 
 | Version | Security support |
 | --- | --- |
 | `main` | Active development |
-| `0.5.x` | Supported from the 0.5.0 publication |
-| `0.4.x` | Supported until the 0.5.0 publication, then historical |
+| `1.0.x` | Supported |
+| `0.5.x` | Historical; upgrade to `1.0.x` |
+| `0.4.x` | Historical; upgrade required |
 | `0.3.x` | Historical; upgrade required |
 | `0.2.x` | Historical; upgrade required |
 | `0.1.x` | Historical; upgrade required |
 
-The supported pre-1.0 series consists of development releases. Security support
-is not a claim of universal production readiness or drop-in suitability for
-every `libsrt` deployment. Evaluate the documented [compatibility](docs/compatibility.md),
-[limitations](docs/limitations.md), and deployment threat model before use.
+Evaluate the documented [compatibility](docs/compatibility.md),
+[stability policy](docs/stability-policy.md), [limitations](docs/limitations.md),
+and your deployment threat model before production use.
 
 ## Reporting a vulnerability
 
@@ -49,7 +48,7 @@ packet captures, or confidential application data.
 
 The maintainers will acknowledge the report, reproduce it, determine affected
 versions, and coordinate a fix and disclosure. They offer no fixed
-response-time or embargo guarantee for this pre-1.0 release line.
+response-time or embargo guarantee.
 
 ## Security model
 
@@ -77,12 +76,17 @@ CTR. Both the library and consumer must use the matching public header
 contract. Explicit GCM negotiation fails closed and never silently falls back
 to CTR.
 
-Starting in 0.5.0, builds also compile in opt-in ACP1 runtime-control
-authentication and (on OpenSSL and Windows BCrypt) pinned-key P-256 peer
-authentication and authenticated `GROUP_BOUND` groups. All remain off by default
-on new sockets. The Stage B security audit for 0.5.0 was a project-owner
-security review, not an independent third-party audit. An independent external
-security audit is planned for a later release.
+Every build compiles in opt-in ACP1 runtime-control authentication and (on
+OpenSSL and Windows BCrypt) pinned-key P-256 peer authentication and
+authenticated `GROUP_BOUND` groups. Builds with OpenSSL 3.5 or newer
+(`ROBOTWEAX_SRT_ENABLE_PQC=AUTO|ON`) also include opt-in hybrid post-quantum
+[PEERAUTH v2-KEM](docs/experimental-peerauth-v2.md) (`X25519+ML-KEM-768` and
+`P-384+ML-KEM-1024`), `ACP1 v2` runtime controls, and the session key exporter.
+All remain off by default on new sockets. The Stage B security review of P-256
+peer authentication, ACP1, and authenticated groups, as well as the ProVerif
+and fuzzing review of PEERAUTH v2-KEM, were conducted by the project owner, not
+an independent third party. An independent external security audit remains
+planned for a later release.
 
 [Encryption and key rotation](docs/encryption.md) and the
 [AES-GCM extension contract](docs/aes-gcm-contract.md) document the supported
