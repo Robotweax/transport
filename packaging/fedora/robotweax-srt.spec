@@ -7,7 +7,7 @@ URL:            https://github.com/Robotweax/transport
 Source0:        https://github.com/Robotweax/transport/archive/0b8b60e12790be13a0065166e0e1c3eb26e15a38.tar.gz
 BuildRequires:  cmake
 BuildRequires:  gcc-c++
-BuildRequires:  openssl-devel >= 3.0
+BuildRequires:  openssl-devel >= 3.5
 BuildRequires:  pkgconfig
 
 %description
@@ -36,7 +36,8 @@ Consumers explicitly select this provider at build time.
   -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
   -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF \
   -DROBOTWEAX_SRT_WARNINGS_AS_ERRORS=OFF \
-  -DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl
+  -DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl \
+  -DROBOTWEAX_SRT_ENABLE_PQC=ON
 %cmake_build
 
 %install

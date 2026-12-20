@@ -6,7 +6,7 @@
   "license": "MIT",
   "supports": "(windows & !uwp & !mingw & !xbox) | linux | osx",
   "dependencies": [
-    "openssl",
+    { "name": "openssl", "version>=": "3.5.0" },
     { "name": "vcpkg-cmake", "host": true },
     { "name": "vcpkg-cmake-config", "host": true }
   ]
