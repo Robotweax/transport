@@ -3497,13 +3497,109 @@ TEST(srt_compat_broken_socket_cannot_be_reconnected)
                    reinterpret_cast<const sockaddr*>(&peer),
                    static_cast<int>(sizeof(peer))),
         SRT_ERROR);
-    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ESCLOSED);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ECONNSOCK);
     REQUIRE_EQ(srt_getsockstate(broken), SRTS_BROKEN);
+
+    {
+        std::lock_guard lock(record->mutex);
+        record->state = SRTS_CLOSING;
+    }
+    REQUIRE_EQ(srt_connect(broken, reinterpret_cast<const sockaddr*>(&peer),
+                   static_cast<int>(sizeof(peer))),
+        SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ECONNSOCK);
     REQUIRE_EQ(srt_getsockstate(replacement), SRTS_INIT);
 
     REQUIRE_EQ(srt_close(replacement), 0);
     REQUIRE_EQ(srt_close(broken), 0);
     REQUIRE_EQ(srt_cleanup(), 0);
+}
+
+TEST(srt_compat_srto_state_refreshes_after_peer_close_and_zero_length_send)
+{
+    ScopedSrtRuntime runtime;
+    REQUIRE_EQ(runtime.startup_result, 0);
+
+    constexpr char sample[] = "ping";
+    REQUIRE_EQ(srt_send(987'654'321, sample, 0), SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVSOCK);
+
+    const SRTSOCKET listener = srt_create_socket();
+    const SRTSOCKET caller = srt_create_socket();
+    REQUIRE(listener != SRT_INVALID_SOCK);
+    REQUIRE(caller != SRT_INVALID_SOCK);
+
+    REQUIRE_EQ(srt_send(caller, sample, 0), SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ENOCONN);
+
+    sockaddr_in bind_address {};
+    bind_address.sin_family = AF_INET;
+    bind_address.sin_port = 0;
+    bind_address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE_EQ(
+        srt_bind(listener, reinterpret_cast<const sockaddr*>(&bind_address),
+            static_cast<int>(sizeof(bind_address))),
+        0);
+    sockaddr_in listener_address {};
+    int listener_address_size = static_cast<int>(sizeof(listener_address));
+    REQUIRE_EQ(srt_getsockname(listener,
+                   reinterpret_cast<sockaddr*>(&listener_address),
+                   &listener_address_size),
+        0);
+    REQUIRE_EQ(srt_listen(listener, 1), 0);
+
+    std::atomic<SRTSOCKET> accepted {SRT_INVALID_SOCK};
+    std::thread accept_thread([&] {
+        accepted.store(srt_accept(listener, nullptr, nullptr));
+    });
+    const int connect_result = srt_connect(caller,
+        reinterpret_cast<const sockaddr*>(&listener_address),
+        static_cast<int>(sizeof(listener_address)));
+    if (connect_result == SRT_ERROR) {
+        (void)srt_close(listener);
+    }
+    accept_thread.join();
+    REQUIRE_EQ(connect_result, 0);
+    REQUIRE(accepted.load() != SRT_INVALID_SOCK);
+
+    // Zero-length single-socket sends succeed with 0 while connected, whereas
+    // negative lengths and non-empty null buffers still fail with SRT_EINVPARAM.
+    REQUIRE_EQ(srt_send(caller, sample, 0), 0);
+    REQUIRE_EQ(srt_send(caller, nullptr, 0), 0);
+    REQUIRE_EQ(srt_sendmsg2(caller, sample, 0, nullptr), 0);
+    REQUIRE_EQ(srt_send(caller, sample, -1), SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVPARAM);
+    REQUIRE_EQ(srt_send(caller, nullptr, 1), SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVPARAM);
+
+    std::int32_t state = SRTS_INIT;
+    int state_size = static_cast<int>(sizeof(state));
+    REQUIRE_EQ(srt_getsockflag(caller, SRTO_STATE, &state, &state_size), 0);
+    REQUIRE_EQ(state, static_cast<std::int32_t>(SRTS_CONNECTED));
+
+    // Close the peer and verify SRTO_STATE refreshes to SRTS_BROKEN without
+    // calling srt_getsockstate() first.
+    REQUIRE_EQ(srt_close(accepted.load()), 0);
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds {2};
+    while (state != static_cast<std::int32_t>(SRTS_BROKEN)
+        && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds {5});
+        state_size = static_cast<int>(sizeof(state));
+        REQUIRE_EQ(srt_getsockflag(caller, SRTO_STATE, &state, &state_size), 0);
+    }
+    REQUIRE_EQ(state, static_cast<std::int32_t>(SRTS_BROKEN));
+
+    REQUIRE_EQ(srt_send(caller, sample, 0), SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ECONNLOST);
+    REQUIRE_EQ(srt_connect(caller,
+                   reinterpret_cast<const sockaddr*>(&listener_address),
+                   static_cast<int>(sizeof(listener_address))),
+        SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ECONNSOCK);
+
+    REQUIRE_EQ(srt_close(caller), 0);
+    REQUIRE_EQ(srt_close(listener), 0);
 }
 
 namespace {
