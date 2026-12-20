@@ -16,6 +16,16 @@ version returned by `srt_getversion()`.
   only on a generation announced in a chain from the session's own keys, so
   the sender's next announcement repairs the session. AES-GCM and the existing
   refusal to roll back a live key are unchanged.
+- Build: a build tree configured before the `ENABLE_AEAD_API_PREVIEW`,
+  `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1`, `…_PEERAUTH`, and `…_PEERAUTH_V2`
+  options were removed no longer keeps their cached defaults. Previously the
+  cached `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=OFF` silently turned
+  `ROBOTWEAX_SRT_ENABLE_PQC=AUTO` into `OFF` in such a tree. Values passed
+  with `-D` are still honored or rejected as before.
+- Docs: removed build instructions that no longer configure
+  (`-DENABLE_AEAD_API_PREVIEW=OFF` and the other removed toggles) and
+  statements that AES-GCM, ACP1, peer authentication, or PEERAUTH v2-KEM are
+  build-time opt-in.
 - PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): the listener now requires
   its SYN cookie before it opens a setup slot. An `M1` addressed to any socket
   ID other than the discovery ID skipped the cookie check, so a source that

@@ -33,11 +33,13 @@ These values are intentionally independent:
 | Default payload cipher | AES-CTR |
 | Optional authenticated extension | Robotweax AES-GCM profile |
 
-The optional AES-GCM surface is compiled with the historical flag
-`ENABLE_AEAD_API_PREVIEW=ON`. It is a released, default-off extension and does
-not change the default v1.5.7 API claim. The upstream-preview
-`SRTO_CRYPTOMODE` and `SRT_REJ_CRYPTO` declarations therefore remain guarded;
-`SRT_KM_S_BADCRYPTOMODE` and the `SRT_KM_S_E_SIZE = 6` sentinel are part of
+The optional AES-GCM surface is compiled into every build and is off on a
+socket until selected. The upstream-preview `SRTO_CRYPTOMODE` and
+`SRT_REJ_CRYPTO` declarations are therefore unconditional, which matches a
+Haivision v1.5.7 build configured with its AEAD preview option and differs
+from its default build (`SRTO_E_SIZE` and `SRT_REJ_E_SIZE` are one higher).
+The header defines the historical `ENABLE_AEAD_API_PREVIEW` macro for source
+compatibility. `SRT_KM_S_BADCRYPTOMODE` and the `SRT_KM_S_E_SIZE = 6` sentinel are part of
 the unconditional v1.5.7 key-management enum.
 
 ## Remote implementation identity API
@@ -455,7 +457,7 @@ The `robotweax_srt_group_admission_*_v1` functions in `include/srt/srt.h`
 additive Robotweax extension for deferred listener admission of authenticated
 `GROUP_BOUND` Broadcast and Backup members.
 
-- In builds with `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`, a listener
+- A listener
   opens a watch before `srt_listen()`, selects deferred admission inside
   `srt_listen_callback()`, inspects the verified identity snapshot via
   `take_prepared_v1`, and commits or cancels each member before its deadline

@@ -129,10 +129,9 @@ members joined together stops delivering at the end of the lifetime. A switch
 between members is not hitless: data that a member accepted beyond its lifetime
 is not sent.
 
-This profile requires a test build with `ENABLE_AEAD_API_PREVIEW`,
-`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH`,
-`ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1`, and
-`ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE` enabled. The live option adds the
+This profile requires a test build with `ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1`
+and `ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE` enabled (AES-GCM and peer
+authentication are compiled into every build). The live option adds the
 private C interface in `robotweax/srt/private/ag1_live_member_v1.h`.
 Use synthetic keys for this experimental profile. In a default build, the
 private interface is absent and listener group admission remains off.
@@ -630,8 +629,8 @@ Every member owns independent:
 - receiver socket identity; and
 - immutable ciphertext.
 
-The AES-GCM extension is available to Robotweax groups only when the library
-and consumer are built with `ENABLE_AEAD_API_PREVIEW=ON`. It is default-off.
+The AES-GCM extension is available to Robotweax groups in every build. It is
+off until selected with `SRTO_CRYPTOMODE`.
 Cross-implementation encrypted-group behavior outside the matrix in
 [Compatibility status](compatibility.md) is not claimed.
 

@@ -58,10 +58,11 @@ but does not authenticate the payload. Applications requiring authenticated
 payloads should evaluate the released Robotweax 0.2 AES-GCM extension and its
 peer compatibility.
 
-AES-GCM is opt-in at build time through the historical
-`ENABLE_AEAD_API_PREVIEW` flag. Default and GCM-enabled builds have different
-header-visible contracts and must not be mixed. The extension is version-pinned
-and does not imply a general SRT 1.6 compatibility claim.
+AES-GCM is compiled into every build and is selected per socket with
+`SRTO_CRYPTOMODE`. Builds of 0.5.2 or earlier configured without it have a
+different header-visible contract and must not be mixed with this one. The
+extension is version-pinned and does not imply a general SRT 1.6 compatibility
+claim.
 
 Current positive cross-implementation GCM evidence is narrower than
 Robotweax-to-Robotweax coverage. In particular, do not infer positive

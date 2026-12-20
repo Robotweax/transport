@@ -4,8 +4,8 @@ Since 0.2.0, Robotweax Transport provides two encryption profiles:
 
 | Profile | Availability | Security property |
 | --- | --- | --- |
-| AES-CTR | Two AUTO peers with encryption configured, forced CTR (`SRTO_CRYPTOMODE=1`), or the minimal `-DENABLE_AEAD_API_PREVIEW=OFF` SRT 1.5.7 profile | Payload confidentiality |
-| AES-GCM | Included in development builds by default. Select with `SRTO_CRYPTOMODE=2` | Payload confidentiality and authentication |
+| AES-CTR | Two AUTO peers with encryption configured, or forced CTR (`SRTO_CRYPTOMODE=1`) | Payload confidentiality |
+| AES-GCM | Included in every build. Select with `SRTO_CRYPTOMODE=2` | Payload confidentiality and authentication |
 
 Compiling GCM support does not enable encryption on its own. Configure
 credentials before connecting. A new GCM-capable socket reports
@@ -19,7 +19,8 @@ GCM wire and negotiation rules are defined in the
 
 ## Building
 
-Fresh development builds default to `ENABLE_AEAD_API_PREVIEW=ON`.
+AES-GCM, ACP1, and peer authentication are compiled into every build and stay
+off on a socket until the application selects them. No build option is needed:
 
 ```sh
 cmake -S . -B build \
@@ -27,20 +28,15 @@ cmake -S . -B build \
 cmake --build build --parallel
 ```
 
-To build the minimal SRT 1.5.7 profile without the AES-GCM, ACP1, or peer
-authentication extensions:
+The build options `ENABLE_AEAD_API_PREVIEW`,
+`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1`, and
+`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH` were removed after 0.5.2. Setting
+any of them to `OFF` is a configure error, so the former minimal SRT 1.5.7
+profile without these extensions can no longer be built.
 
-```sh
-cmake -S . -B build-minimal \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DENABLE_AEAD_API_PREVIEW=OFF
-cmake --build build-minimal --parallel
-```
-
-An extension-enabled CMake package propagates the matching compile definition
-to consumers. The Linux pkg-config metadata includes it in `Cflags`. Library
-and consumer must use the same profile; mixing default-profile headers with an
-extension-enabled binary interface is unsupported.
+The public header always defines `ENABLE_AEAD_API_PREVIEW`, and the CMake
+package and the pkg-config `Cflags` also export it, for source compatibility
+with Haivision SRT.
 
 OpenSSL 3 is the default cryptographic provider. Windows x64 supports
 `ROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt` as an opt-in. The loaded library
@@ -586,7 +582,7 @@ protection must opt into one of the authenticated profiles:
 | --- | --- | --- | --- |
 | Default passphrase (`SRTO_ROBOTWEAX_SESSIONAUTH = false`) | All Haivision-compatible modes | `AES-CTR` or `AES-GCM` | Bounded-history rejection (4 retired generations per selector) + recovery on subsequent rotation |
 | `SRTO_ROBOTWEAX_SESSIONAUTH = true` ([session-authentication.md](session-authentication.md)) | Caller/Listener | `AES-CTR` or `AES-GCM` | Unbounded monotonic `uint64` `0x7f03`/`0x7f04` MAC counters; fail-closed negotiation without downgrade |
-| `SRTO_ROBOTWEAX_PEERAUTH` (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`) | Caller/Listener (and Backup groups when enabled) | `AES-GCM` | Unbounded monotonic `uint64` `0x7f03`/`0x7f04` MAC counters bound to mutual peer identity |
+| `SRTO_ROBOTWEAX_PEERAUTH` | Caller/Listener (and Backup groups when enabled) | `AES-GCM` | Unbounded monotonic `uint64` `0x7f03`/`0x7f04` MAC counters bound to mutual peer identity |
 | `SRTO_ROBOTWEAX_ACP1_REQUIRED = true` ([experimental-acp1.md](experimental-acp1.md)) | Caller/Listener (`v3`), Rendezvous (`v4`), Broadcast/Backup Groups (`v5`), Group Rendezvous (`v6`) | `AES-GCM` mandatory | Unbounded monotonic `0x7f03`/`0x7f04` counters inside `0x7f05` directional control envelopes, with per-member group isolation |
 
 Key material the receiver does not remember is accepted as a new key. That

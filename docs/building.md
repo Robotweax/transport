@@ -180,25 +180,25 @@ do not break established connections.
 
 New sockets use AUTO (`SRTO_CRYPTOMODE=0`). With encryption configured,
 two AUTO peers use CTR. An AUTO listener can negotiate GCM with a caller
-that selects mode `2`. To pin the development build default explicitly,
-use a separate build directory.
+that selects mode `2`. AES-GCM is compiled into every build, so no build
+option is needed.
 
 ```sh
-cmake -S . -B build-gcm \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DENABLE_AEAD_API_PREVIEW=ON
-cmake --build build-gcm --parallel
-ctest --test-dir build-gcm --output-on-failure
+cmake -S . -B build \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
 ```
 
-`ENABLE_AEAD_API_PREVIEW` is the historical name of the build flag.
-It selects the released, version-pinned extension surface. The installed
-CMake target propagates the compile definition, and the generated pkg-config
-metadata publishes it in `Cflags`.
+`ENABLE_AEAD_API_PREVIEW` is the historical macro name retained for source
+compatibility with Haivision SRT. The public header defines it
+unconditionally, the installed CMake target propagates the compile
+definition, and the generated pkg-config metadata publishes it in `Cflags`.
 
 Use matching headers, compile definitions, and libraries across the entire
-consumer graph. A minimal-profile consumer must not load or link against a GCM-enabled
-binary as though the two interfaces were interchangeable.
+consumer graph. Do not mix headers or binaries from a 0.5.2 or earlier
+minimal-profile (`ENABLE_AEAD_API_PREVIEW=OFF`) build with this binary
+interface.
 
 ## Install
 
