@@ -6,6 +6,25 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): callers configured with
+  multiple matching trusted pins (such as a `sim-binding-set-2` during key
+  rollover) now skip their own key when `SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY`
+  is off and run one handshake attempt per eligible pin within
+  `SRTO_CONNTIMEO`. The attempts start 500 ms apart (250 ms when the timeout is
+  too short for that) and stay alive until one completes. Each attempt has its
+  own caller socket ID, Induction, nonce and ephemeral classical and ML-KEM
+  keys, so the listener treats it as a separate setup and a late reply to an
+  earlier pin still completes that attempt. Previously a caller only
+  encapsulated to the first pin and timed out if the listener held another
+  pinned key.
+- PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): `sim-binding-set-2` `state`
+  (requiring active state `1`) and `not_after_unix_sec` expiry are now enforced
+  fail-closed at `SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED`, at `srt_connect()` and
+  `srt_listen()`, and before admitting new listener handshakes.
+- PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): unwrapped `0x7f1a` handshake
+  datagrams received by a connected v2 runtime are still ignored without
+  aborting, but no longer count as accepted peer activity or refresh the
+  peer-idle timer.
 - Receive buffer: a peer `DROPREQ` spanning a missing head, a rejected message
   (from optional encryption with mixed encrypted and plain DATA), and a
   following good message no longer advances the receive frontier past the good

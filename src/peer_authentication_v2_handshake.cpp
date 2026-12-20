@@ -790,13 +790,22 @@ PeerAuthenticationV2Handshake::start_caller(TimePoint now) noexcept
         result.error = Error::invalid_state;
         return result;
     }
-    const TrustedPinV2& target_pin = config_.trusted_pins.front();
-    if (!config_.allow_self_key
-        && constant_time_equal(
-            config_.local_credentials->key_id(), target_pin.key_id)) {
+    // One handshake targets one pin: the first that is not the caller's own
+    // key. A caller that trusts several keys runs one handshake per pin.
+    const TrustedPinV2* first_eligible = nullptr;
+    for (const auto& pin : config_.trusted_pins) {
+        if (config_.allow_self_key
+            || !constant_time_equal(
+                config_.local_credentials->key_id(), pin.key_id)) {
+            first_eligible = &pin;
+            break;
+        }
+    }
+    if (first_eligible == nullptr) {
         fail(Error::invalid_key_material, result);
         return result;
     }
+    const TrustedPinV2& target_pin = *first_eligible;
     matched_pin_ = &target_pin;
     peer_key_id_ = target_pin.key_id;
 
