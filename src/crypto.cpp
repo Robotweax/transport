@@ -2124,7 +2124,11 @@ Error CryptoSession::acknowledge_key_material(
     if (response.size() == 4U) {
         const auto state = decode_key_material_state(response);
         if (!preserve_secured_state) {
-            sender_state_ = state.value_or(CryptoState::bad_secret);
+            const bool error_state = state.has_value()
+                && (*state == CryptoState::no_secret
+                    || *state == CryptoState::bad_secret
+                    || *state == CryptoState::bad_crypto_mode);
+            sender_state_ = error_state ? *state : CryptoState::bad_secret;
         }
         return Error::cryptographic_failure;
     }

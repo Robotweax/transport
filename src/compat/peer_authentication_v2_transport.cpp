@@ -2726,13 +2726,12 @@ int connect_peer_auth_v2_socket(std::shared_ptr<SocketRecord> socket,
         if (socket->state == SRTS_CLOSED) {
             return fail(SRT_EINVSOCK);
         }
-        if (socket->state == SRTS_BROKEN || socket->state == SRTS_CLOSING) {
-            return fail(SRT_ESCLOSED);
-        }
         if (socket->state != SRTS_INIT && socket->state != SRTS_OPENED) {
             return fail(socket->state == SRTS_LISTENING
                         || socket->state == SRTS_CONNECTING
                         || socket->state == SRTS_CONNECTED
+                        || socket->state == SRTS_BROKEN
+                        || socket->state == SRTS_CLOSING
                     ? SRT_ECONNSOCK
                     : SRT_EINVOP);
         }

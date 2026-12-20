@@ -3305,6 +3305,33 @@ TEST(key_material_state_uses_the_reference_byte_layout)
     REQUIRE_EQ(sender.sender_state(), CryptoState::no_secret);
 }
 
+TEST(four_byte_kmrsp_only_records_error_states)
+{
+    for (const CryptoState non_error :
+        {CryptoState::unsecured, CryptoState::securing, CryptoState::secured}) {
+        CryptoSession sender {{
+            .passphrase = "four-byte kmrsp error state fixture",
+        }};
+        REQUIRE_EQ(sender.start_initiator(), Error::none);
+        const auto encoded = encode_key_material_state(non_error);
+        REQUIRE_EQ(sender.acknowledge_key_material(encoded, false),
+            Error::cryptographic_failure);
+        REQUIRE_EQ(sender.sender_state(), CryptoState::bad_secret);
+    }
+
+    for (const CryptoState error_state : {CryptoState::no_secret,
+             CryptoState::bad_secret, CryptoState::bad_crypto_mode}) {
+        CryptoSession sender {{
+            .passphrase = "four-byte kmrsp error state fixture",
+        }};
+        REQUIRE_EQ(sender.start_initiator(), Error::none);
+        const auto encoded = encode_key_material_state(error_state);
+        REQUIRE_EQ(sender.acknowledge_key_material(encoded, false),
+            Error::cryptographic_failure);
+        REQUIRE_EQ(sender.sender_state(), error_state);
+    }
+}
+
 TEST(crypto_session_erases_pending_announcement_before_optional_fallback)
 {
     CtrOnlyCryptoProvider provider;

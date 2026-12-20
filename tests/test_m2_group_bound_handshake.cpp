@@ -364,6 +364,17 @@ TEST(m2_group_bound_option_validation_and_timeout_bounds)
     REQUIRE_EQ(robotweax_srt_group_admission_wait_v1(nullptr, 0),
         ROBOTWEAX_SRT_GROUP_ADMISSION_INVALID);
 
+    // Watch accepts an omitted poll_fd as documented.
+    {
+        SocketCloser no_poll_sock {srt_create_socket()};
+        REQUIRE(no_poll_sock.handle != SRT_INVALID_SOCK);
+        WatchCloser no_poll_watch;
+        REQUIRE_EQ(robotweax_srt_group_admission_watch_open_v1(
+                       no_poll_sock.handle, &no_poll_watch.watch, nullptr),
+            ROBOTWEAX_SRT_GROUP_ADMISSION_OK);
+        REQUIRE(no_poll_watch.watch != nullptr);
+    }
+
     // Watch requires listen_callback and GROUPCONNECT=1 at srt_listen().
     WatchCloser watch;
     int poll_fd = -1;

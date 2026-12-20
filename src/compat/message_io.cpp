@@ -1656,7 +1656,7 @@ int send_message(
     int length,
     SRT_MSGCTRL* control) noexcept
 {
-    if (buffer == nullptr || length <= 0) {
+    if (length < 0 || (buffer == nullptr && length > 0)) {
         return fail(SRT_EINVPARAM);
     }
     if (socket == nullptr) {
@@ -1677,8 +1677,9 @@ int send_message(
     bool blocking = true;
     std::int32_t timeout_milliseconds = -1;
     std::int32_t maximum_payload_size = 0;
-    auto bytes =
-        std::as_bytes(std::span {buffer, static_cast<std::size_t>(length)});
+    auto bytes = length > 0
+        ? std::as_bytes(std::span {buffer, static_cast<std::size_t>(length)})
+        : std::span<const std::byte> {};
 #if ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER
     std::array<std::byte, maximum_data_payload_size> filtered;
     std::shared_ptr<const PidPacketFilter> filter;
@@ -1707,6 +1708,16 @@ int send_message(
 #ifdef ROBOTWEAX_SRT_PQC
         v2_runtime = socket->peer_auth_v2_runtime;
 #endif
+        if (length == 0) {
+            if ((runtime != nullptr && runtime->terminal())
+#ifdef ROBOTWEAX_SRT_PQC
+                || (v2_runtime != nullptr && v2_runtime->terminal())
+#endif
+            ) {
+                return fail(SRT_ECONNLOST);
+            }
+            return 0;
+        }
         open_time = socket->open_time_microseconds;
         blocking = socket->public_options.send_synchronous;
         timeout_milliseconds =

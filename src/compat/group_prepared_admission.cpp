@@ -840,7 +840,7 @@ int32_t robotweax_srt_group_admission_watch_open_v1(SRTSOCKET listener,
     ROBOTWEAX_SRT_GROUP_ADMISSION_WATCH_V1** out, int32_t* poll_fd)
 {
     using namespace robotweax::srt::compat;
-    if (!out || !poll_fd) {
+    if (!out) {
         return ROBOTWEAX_SRT_GROUP_ADMISSION_INVALID;
     }
     const auto record = SocketRegistry::instance().find(listener);
@@ -868,7 +868,9 @@ int32_t robotweax_srt_group_admission_watch_open_v1(SRTSOCKET listener,
             }
             record->group_admission_watch = handle->watch;
         }
-        *poll_fd = fd;
+        if (poll_fd != nullptr) {
+            *poll_fd = fd;
+        }
         *out = handle.release();
         return ROBOTWEAX_SRT_GROUP_ADMISSION_OK;
     } catch (...) {

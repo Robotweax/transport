@@ -1308,7 +1308,8 @@ std::optional<std::size_t> ReceiveBuffer::complete_message_last_offset(
 {
     const auto slot_at = [this](std::size_t index) -> const Slot* {
         const auto& slot = slots_[wrap(head_, index)];
-        return slot.occupied
+        return slot.occupied && !slot.rejected_payload
+                && !message_rejected(slot.header.message_number)
                 && slot.header.sequence
                     == first_stored_sequence_.advanced(
                         static_cast<std::uint32_t>(index))
@@ -1394,7 +1395,6 @@ Error ReceiveBuffer::drop_range_impl(SequenceRange& range,
         start_offset > 0 ? static_cast<std::size_t>(start_offset) : 0U;
     const std::size_t final_offset = std::min<std::size_t>(
         static_cast<std::size_t>(end_offset), capacity() - 1U);
-    std::optional<SequenceNumber> first_preserved_sequence;
     std::optional<std::size_t> preserve_through_offset;
     // Number 0 is the wire value for "no message"; a range starting at the
     // buffer head has nothing stored behind it.
@@ -1434,12 +1434,14 @@ Error ReceiveBuffer::drop_range_impl(SequenceRange& range,
         }
         if (preservation == DropPreservation::received_packets && slot.occupied
             && !slot.rejected_payload
+            && !message_rejected(slot.header.message_number)
+            && !(discarding_message_.has_value()
+                && slot.header.message_number == *discarding_message_
+                && slot.header.boundary != MessageBoundary::first
+                && slot.header.boundary != MessageBoundary::solo)
             && slot.header.sequence
                 == first_stored_sequence_.advanced(
                     static_cast<std::uint32_t>(offset))) {
-            if (!first_preserved_sequence.has_value()) {
-                first_preserved_sequence = slot.header.sequence;
-            }
             continue;
         }
         if (preservation == DropPreservation::complete_messages) {
@@ -1449,9 +1451,6 @@ Error ReceiveBuffer::drop_range_impl(SequenceRange& range,
             }
             if (const auto last = complete_message_last_offset(offset);
                 last.has_value()) {
-                if (!first_preserved_sequence.has_value()) {
-                    first_preserved_sequence = slot.header.sequence;
-                }
                 preserve_through_offset = *last;
                 if (slot.header.message_number == message_number) {
                     // The named message completed before the request
@@ -1493,15 +1492,9 @@ Error ReceiveBuffer::drop_range_impl(SequenceRange& range,
 
     advance_acknowledgement();
     trim_dropped_prefix();
-    if (start_offset <= 0
+    if (start_offset <= 0 && occupied_ == 0U
         && range.last.distance_from(first_stored_sequence_) >= 0) {
-        SequenceNumber target = range.last.next();
-        if (first_preserved_sequence.has_value()
-            && first_preserved_sequence->distance_from(first_stored_sequence_)
-                >= 0
-            && target.distance_from(*first_preserved_sequence) > 0) {
-            target = *first_preserved_sequence;
-        }
+        const SequenceNumber target = range.last.next();
         const auto additional_advance = static_cast<std::size_t>(
             target.distance_from(first_stored_sequence_));
         if (newly_dropped_packets != nullptr) {

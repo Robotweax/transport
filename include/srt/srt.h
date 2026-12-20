@@ -2090,6 +2090,7 @@ enum {
     ROBOTWEAX_SRT_GROUP_ADMISSION_STALE = -3,
     ROBOTWEAX_SRT_GROUP_ADMISSION_INVALID = -4,
     ROBOTWEAX_SRT_GROUP_ADMISSION_RESOURCE = -5,
+    /* Retained for ABI compatibility with builds without peer authentication. */
     ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED = -6,
 };
 
@@ -2146,9 +2147,8 @@ SRT_API uint64_t robotweax_srt_group_admission_now_ns_v1(void);
  * @param listener Listener socket to observe.
  * @param[out] out Caller-owned watch handle on success.
  * @param[out] poll_fd Optional borrowed non-blocking readability descriptor.
- * @return `ROBOTWEAX_SRT_GROUP_ADMISSION_OK`,
- * `ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED` when peer authentication is
- * compiled out, or a negative status code on failure.
+ * @return `ROBOTWEAX_SRT_GROUP_ADMISSION_OK`, or a negative status code on
+ * failure.
  */
 SRT_API int32_t robotweax_srt_group_admission_watch_open_v1(SRTSOCKET listener,
     ROBOTWEAX_SRT_GROUP_ADMISSION_WATCH_V1** out, int32_t* poll_fd);
@@ -2159,9 +2159,8 @@ SRT_API int32_t robotweax_srt_group_admission_watch_open_v1(SRTSOCKET listener,
  * @param child Provisional child socket passed to the listener callback.
  * @param selection Caller selection with ticket identifier and deadline.
  * @param selection_size Size in bytes of `*selection`.
- * @return `ROBOTWEAX_SRT_GROUP_ADMISSION_OK`,
- * `ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED` when peer authentication is
- * compiled out, or a negative status code on failure.
+ * @return `ROBOTWEAX_SRT_GROUP_ADMISSION_OK`, or a negative status code on
+ * failure.
  */
 SRT_API int32_t robotweax_srt_group_admission_select_v1(SRTSOCKET child,
     const ROBOTWEAX_SRT_GROUP_ADMISSION_SELECTION_V1* selection,
@@ -2175,9 +2174,8 @@ SRT_API int32_t robotweax_srt_group_admission_select_v1(SRTSOCKET child,
  * peer identity.
  * @param snapshot_size Size in bytes of `*snapshot`.
  * @return `ROBOTWEAX_SRT_GROUP_ADMISSION_OK`,
- * `ROBOTWEAX_SRT_GROUP_ADMISSION_EMPTY` when none are queued,
- * `ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED` when peer authentication is
- * compiled out, or a negative status code on failure.
+ * `ROBOTWEAX_SRT_GROUP_ADMISSION_EMPTY` when none are queued, or a negative
+ * status code on failure.
  */
 SRT_API int32_t robotweax_srt_group_admission_take_prepared_v1(
     ROBOTWEAX_SRT_GROUP_ADMISSION_WATCH_V1* watch,
@@ -2190,9 +2188,8 @@ SRT_API int32_t robotweax_srt_group_admission_take_prepared_v1(
  * @param member Borrowed prepared-member handle.
  * @return `ROBOTWEAX_SRT_GROUP_ADMISSION_OK`,
  * `ROBOTWEAX_SRT_GROUP_ADMISSION_ALREADY_COMMITTED`,
- * `ROBOTWEAX_SRT_GROUP_ADMISSION_EXPIRED`,
- * `ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED` when peer authentication is
- * compiled out, or a negative status code on failure.
+ * `ROBOTWEAX_SRT_GROUP_ADMISSION_EXPIRED`, or a negative status code on
+ * failure.
  */
 SRT_API int32_t robotweax_srt_group_admission_commit_v1(
     ROBOTWEAX_SRT_GROUP_PREPARED_MEMBER_V1* member);
@@ -2202,9 +2199,8 @@ SRT_API int32_t robotweax_srt_group_admission_commit_v1(
  * retires its provisional socket.
  * @param member Borrowed prepared-member handle.
  * @return `ROBOTWEAX_SRT_GROUP_ADMISSION_OK`,
- * `ROBOTWEAX_SRT_GROUP_ADMISSION_ALREADY_COMMITTED`,
- * `ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED` when peer authentication is
- * compiled out, or a negative status code on failure.
+ * `ROBOTWEAX_SRT_GROUP_ADMISSION_ALREADY_COMMITTED`, or a negative status code
+ * on failure.
  */
 SRT_API int32_t robotweax_srt_group_admission_cancel_v1(
     ROBOTWEAX_SRT_GROUP_PREPARED_MEMBER_V1* member);
@@ -2223,9 +2219,8 @@ SRT_API void robotweax_srt_group_admission_release_v1(
  * @param[out] out Ended-member notification record.
  * @param out_size Size in bytes of `*out`.
  * @return `ROBOTWEAX_SRT_GROUP_ADMISSION_OK`,
- * `ROBOTWEAX_SRT_GROUP_ADMISSION_EMPTY` when none are queued,
- * `ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED` when peer authentication is
- * compiled out, or a negative status code on failure.
+ * `ROBOTWEAX_SRT_GROUP_ADMISSION_EMPTY` when none are queued, or a negative
+ * status code on failure.
  */
 SRT_API int32_t robotweax_srt_group_admission_take_ended_v1(
     ROBOTWEAX_SRT_GROUP_ADMISSION_WATCH_V1* watch,
@@ -2239,9 +2234,8 @@ SRT_API int32_t robotweax_srt_group_admission_take_ended_v1(
  * or ready.
  * @return `ROBOTWEAX_SRT_GROUP_ADMISSION_OK`,
  * `ROBOTWEAX_SRT_GROUP_ADMISSION_EMPTY` on timeout,
- * `ROBOTWEAX_SRT_GROUP_ADMISSION_CLOSED` when closed,
- * `ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED` when peer authentication is
- * compiled out, or a negative status code on failure.
+ * `ROBOTWEAX_SRT_GROUP_ADMISSION_CLOSED` when closed, or a negative status code
+ * on failure.
  */
 SRT_API int32_t robotweax_srt_group_admission_wait_v1(
     ROBOTWEAX_SRT_GROUP_ADMISSION_WATCH_V1* watch, int32_t timeout_ms);
