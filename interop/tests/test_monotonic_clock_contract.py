@@ -24,8 +24,13 @@ FORBIDDEN_PATTERNS = (
     ),
     (
         re.compile(r"\bstd::chrono::system_clock\b"),
-        "system_clock is permitted only for log timestamps in src/compat/logging.cpp",
-        {"src/compat/logging.cpp"},
+        "system_clock is permitted only for log timestamps in src/compat/logging.cpp "
+        "and SimBindingSet2 not_after_unix_sec expiry checks in "
+        "src/compat/peer_authentication_v2_transport.cpp",
+        {
+            "src/compat/logging.cpp",
+            "src/compat/peer_authentication_v2_transport.cpp",
+        },
     ),
     (
         re.compile(r"\bCLOCK_REALTIME\b"),

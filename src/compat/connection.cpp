@@ -3167,14 +3167,15 @@ private:
         {
             std::lock_guard lock(state_mutex_);
             if (completed_ || finishing_) {
+                scheduled_ = false;
                 return;
             }
             pending_ = false;
-            scheduled_ = false;
             active_thread_ = std::this_thread::get_id();
         }
         finish_dispatch_failure(status);
         std::lock_guard lock(state_mutex_);
+        scheduled_ = false;
         active_thread_ = {};
     }
 
@@ -5378,14 +5379,15 @@ private:
         {
             std::lock_guard lock(state_mutex_);
             if (completed_ || finishing_) {
+                scheduled_ = false;
                 return;
             }
             pending_ = false;
-            scheduled_ = false;
             active_thread_ = std::this_thread::get_id();
         }
         finish_dispatch_failure(status);
         std::lock_guard lock(state_mutex_);
+        scheduled_ = false;
         active_thread_ = {};
     }
 
@@ -5721,17 +5723,15 @@ int connect_socket(
         if (socket->state == SRTS_CLOSED) {
             return fail(SRT_EINVSOCK);
         }
-        if (socket->state == SRTS_BROKEN
-            || socket->state == SRTS_CLOSING) {
-            return fail(SRT_ESCLOSED);
-        }
         if (socket->state != SRTS_INIT
             && socket->state != SRTS_OPENED) {
             return fail(socket->state == SRTS_LISTENING
-                    || socket->state == SRTS_CONNECTING
-                    || socket->state == SRTS_CONNECTED
-                ? SRT_ECONNSOCK
-                : SRT_EINVOP);
+                        || socket->state == SRTS_CONNECTING
+                        || socket->state == SRTS_CONNECTED
+                        || socket->state == SRTS_BROKEN
+                        || socket->state == SRTS_CLOSING
+                    ? SRT_ECONNSOCK
+                    : SRT_EINVOP);
         }
         if (socket->peer_auth_v2_requested()) {
             return fail(SRT_EINVOP);

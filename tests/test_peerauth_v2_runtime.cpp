@@ -773,6 +773,31 @@ TEST(peerauth_v2_runtime_fec_mac_v2_and_acp1_allowlist)
     const auto ok_ka = listener_rt.on_runtime_control(wrapped_ka, 1012ULL);
     REQUIRE(ok_ka.accepted);
     REQUIRE_EQ(ok_ka.authenticated_inner_control, inner_ka);
+
+    // An unwrapped 0x7f1a handshake datagram passes the allow-list without
+    // aborting, but must NOT return accepted == true (otherwise unauthenticated
+    // datagrams could refresh the transport peer-idle timer).
+    const auto pair = make_peer_pair(provider, SuiteId::x25519_mlkem768_sha384);
+    HandshakeV2Config hs_cfg {};
+    hs_cfg.is_caller = true;
+    hs_cfg.suite_id = SuiteId::x25519_mlkem768_sha384;
+    hs_cfg.local_credentials = pair.caller_creds;
+    hs_cfg.trusted_pins = {pair.listener_pin};
+    hs_cfg.local_socket_id = 0x10002001U;
+    hs_cfg.listener_discovery_socket_id = 0x20002001U;
+    hs_cfg.initial_seq_31 = 1U;
+    hs_cfg.syn_cookie = 0x12345678U;
+    PeerAuthenticationV2Handshake hs(provider);
+    REQUIRE_EQ(hs.configure(hs_cfg), Error::none);
+    const auto m1 = hs.start_caller(SteadyClock::now());
+    REQUIRE_EQ(m1.error, Error::none);
+    REQUIRE(!m1.outgoing.empty());
+    REQUIRE(Acp1V2Authenticator::is_allowed_unwrapped_control(m1.outgoing[0]));
+    const auto unwrapped_hs_res =
+        listener_rt.on_runtime_control(m1.outgoing[0], 1013ULL);
+    REQUIRE(!unwrapped_hs_res.accepted);
+    REQUIRE(!unwrapped_hs_res.aborted);
+    REQUIRE(unwrapped_hs_res.outgoing_controls.empty());
 }
 
 TEST(peerauth_v2_c_api_refuses_incomplete_transport_setup)
@@ -1283,4 +1308,118 @@ TEST(peerauth_v2_c_api_socket_options_lifecycle_and_exporter)
     sock = SRT_INVALID_SOCK;
     REQUIRE_EQ(ctx2.release_calls.load(), 1);
     // CleanupGuard runs srt_cleanup() cleanly.
+}
+
+TEST(peerauth_v2_sim_binding_set_2_state_and_expiry_enforcement)
+{
+    CryptoProvider& provider = default_crypto_provider();
+    std::shared_ptr<const PeerCredentialsV2> k1;
+    REQUIRE_EQ(MemoryPeerCredentialsV2::generate(
+                   provider, SuiteId::x25519_mlkem768_sha384, k1),
+        Error::none);
+
+    auto make_entry = [](const PeerCredentialsV2& creds) {
+        SimBindingKeyEntry2 entry {};
+        entry.key_id = creds.key_id();
+        entry.suite_id = creds.suite_id();
+        entry.static_pk_t.assign(creds.static_public_key_t().begin(),
+            creds.static_public_key_t().end());
+        entry.static_ek_pq.assign(creds.static_encapsulation_key_pq().begin(),
+            creds.static_encapsulation_key_pq().end());
+        return entry;
+    };
+
+    SimBindingSet2 set {};
+    set.workspace_id = "ws-policy-test";
+    set.binding_set_id = "bs-policy-test";
+    set.binding_generation = 1ULL;
+    set.state = sim_binding_set_state_active;
+    set.not_after_unix_sec = 2000ULL;
+    set.keys = {make_entry(*k1)};
+
+    REQUIRE_EQ(validate_sim_binding_set_2_policy(set, 1999ULL), Error::none);
+    REQUIRE_EQ(validate_sim_binding_set_2_policy(set, 2000ULL),
+        Error::invalid_key_material);
+    REQUIRE_EQ(validate_sim_binding_set_2_policy(set, 2001ULL),
+        Error::invalid_key_material);
+    REQUIRE_EQ(validate_sim_binding_set_2_policy(set, 0ULL),
+        Error::invalid_key_material);
+
+    SimBindingSet2 zero_expiry = set;
+    zero_expiry.not_after_unix_sec = 0ULL;
+    REQUIRE_EQ(validate_sim_binding_set_2_policy(zero_expiry, 100ULL),
+        Error::invalid_key_material);
+
+    for (const std::uint8_t bad_state : {std::uint8_t {0U}, std::uint8_t {2U},
+             std::uint8_t {3U}, std::uint8_t {255U}}) {
+        SimBindingSet2 non_active = set;
+        non_active.state = bad_state;
+        REQUIRE_EQ(validate_sim_binding_set_2_policy(non_active, 100ULL),
+            Error::invalid_key_material);
+    }
+
+    // C API: SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED rejects inactive and expired
+    // binding sets fail-closed without displacing a previously valid set.
+    REQUIRE_EQ(srt_startup(), 0);
+    SRTSOCKET sock = srt_create_socket();
+    REQUIRE(sock != SRT_INVALID_SOCK);
+    struct Guard {
+        SRTSOCKET& s;
+        ~Guard()
+        {
+            if (s != SRT_INVALID_SOCK) {
+                (void)srt_close(s);
+            }
+            (void)srt_cleanup();
+        }
+    } guard {sock};
+
+    const auto now_unix = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count());
+
+    auto set_blob = [&](const SimBindingSet2& candidate) {
+        std::vector<std::byte> blob;
+        REQUIRE_EQ(serialize_sim_binding_set_2(provider, candidate, blob),
+            Error::none);
+        return srt_setsockflag(sock, SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED,
+            blob.data(), static_cast<int>(blob.size()));
+    };
+
+    SimBindingSet2 inactive = set;
+    inactive.state = 0U;
+    inactive.not_after_unix_sec = now_unix + 3600ULL;
+    REQUIRE_EQ(set_blob(inactive), SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVPARAM);
+
+    SimBindingSet2 revoked_state = set;
+    revoked_state.state = 2U;
+    revoked_state.not_after_unix_sec = now_unix + 3600ULL;
+    REQUIRE_EQ(set_blob(revoked_state), SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVPARAM);
+
+    SimBindingSet2 expired = set;
+    expired.state = sim_binding_set_state_active;
+    expired.not_after_unix_sec = now_unix - 1ULL;
+    REQUIRE_EQ(set_blob(expired), SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVPARAM);
+
+    SimBindingSet2 valid = set;
+    valid.state = sim_binding_set_state_active;
+    valid.not_after_unix_sec = now_unix + 3600ULL;
+    REQUIRE_EQ(set_blob(valid), 0);
+
+    // Rejecting a newer expired generation preserves the previously installed
+    // generation.
+    SimBindingSet2 gen2_expired = valid;
+    gen2_expired.binding_generation = 2ULL;
+    gen2_expired.not_after_unix_sec = now_unix - 10ULL;
+    REQUIRE_EQ(set_blob(gen2_expired), SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVPARAM);
+
+    SimBindingSet2 gen2_valid = valid;
+    gen2_valid.binding_generation = 2ULL;
+    gen2_valid.not_after_unix_sec = now_unix + 7200ULL;
+    REQUIRE_EQ(set_blob(gen2_valid), 0);
 }

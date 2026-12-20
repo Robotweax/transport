@@ -147,7 +147,7 @@ TEST(
     REQUIRE_EQ(srt_connect(socket, reinterpret_cast<const sockaddr*>(&address),
                    sizeof(address)),
         SRT_ERROR);
-    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ESCLOSED);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ECONNSOCK);
     REQUIRE_EQ(srt_close(socket), 0);
 }
 

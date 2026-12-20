@@ -17,6 +17,69 @@ version returned by `srt_getversion()`.
   `merge` mode (both `immediate` and `rtp-ts` playout) and supports SSRC and
   sequence-base re-anchoring in `failover` mode while keeping `--reanchor reject`
   fail-closed and rejecting single stray jumps.
+- CI: `.github/workflows/ci.yml` now sets
+  `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` and gives
+  every event other than a pull request a concurrency group per commit, so
+  pushes to `main` and release tags no longer cancel earlier post-merge CI
+  runs, whether those are running or still waiting.
+- Packaging & release security:
+  - `.github/workflows/packaging.yml` (`source_manifest` and `release_assets`)
+    and `.github/workflows/windows-portable-backfill.yml` (`publish`) now
+    require `refs/heads/main` before attaching release assets.
+  - `tools/sign_github_release.py sign` now verifies every draft release asset
+    against immutable digests collected from protected CI build runs
+    (`--ci-run-id`) and/or explicit checksum files (`--expected-checksums`),
+    failing closed if no provenance input is provided (unless
+    `--allow-unverified-draft` is passed explicitly) or if any draft asset
+    differs from or is absent from the trusted CI outputs.
+- Build: `cmake --install` now refuses to install builds configured with test
+  hooks or private AG1 options (`ROBOTWEAX_SRT_ENABLE_TEST_HOOKS`,
+  `ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_*`, `ROBOTWEAX_SRT_ENABLE_AG1_*`) unless
+  `-DROBOTWEAX_SRT_ALLOW_UNSAFE_INSTALL=ON` is explicitly set.
+- PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): callers configured with
+  multiple matching trusted pins (such as a `sim-binding-set-2` during key
+  rollover) now skip their own key when `SRTO_ROBOTWEAX_PEERAUTH_V2_ALLOW_SELF_KEY`
+  is off and run one handshake attempt per eligible pin within
+  `SRTO_CONNTIMEO`. The attempts start 500 ms apart (250 ms when the timeout is
+  too short for that) and stay alive until one completes. Each attempt has its
+  own caller socket ID, Induction, nonce and ephemeral classical and ML-KEM
+  keys, so the listener treats it as a separate setup and a late reply to an
+  earlier pin still completes that attempt. Previously a caller only
+  encapsulated to the first pin and timed out if the listener held another
+  pinned key.
+- PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): `sim-binding-set-2` `state`
+  (requiring active state `1`) and `not_after_unix_sec` expiry are now enforced
+  fail-closed at `SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED`, at `srt_connect()` and
+  `srt_listen()`, and before admitting new listener handshakes.
+- PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): unwrapped `0x7f1a` handshake
+  datagrams received by a connected v2 runtime are still ignored without
+  aborting, but no longer count as accepted peer activity or refresh the
+  peer-idle timer.
+- Receive buffer: a peer `DROPREQ` spanning a missing head, a rejected message
+  (from optional encryption with mixed encrypted and plain DATA), and a
+  following good message no longer advances the receive frontier past the good
+  message, leaks its slot, or over-counts dropped packets.
+- C API: `srt_getsockflag(..., SRTO_STATE, ...)` now refreshes socket state via
+  the same live check as `srt_getsockstate()` instead of returning a stale
+  `SRTS_CONNECTED` value after the peer closes.
+- C API: aligned two single-socket error and boundary behaviors with Haivision
+  SRT 1.5.7: zero-length `srt_send()` / `srt_sendmsg()` / `srt_sendmsg2()`
+  checks socket connection state first and returns `0` on a connected socket
+  (instead of failing with `SRT_EINVPARAM`), and `srt_connect()` on a
+  `SRTS_BROKEN` or `SRTS_CLOSING` socket now reports `SRT_ECONNSOCK` (instead
+  of `SRT_ESCLOSED`).
+- C API: `robotweax_srt_group_admission_watch_open_v1()` now accepts a null
+  `poll_fd` pointer as documented, and header and documentation references to
+  `ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED` no longer describe peer
+  authentication as compiled out (the enum constant `-6` stays reserved for ABI
+  compatibility).
+- Async connect: `AsyncCallerHandshakeActor` and
+  `AsyncRendezvousHandshakeActor` now keep `scheduled_` set across scheduler
+  submission-failure teardown so a concurrent timer wake cannot race teardown.
+- Crypto: a four-byte error `KMRSP` can now only record an error key-material
+  state (`SRT_KM_S_NOSECRET`, `SRT_KM_S_BADSECRET`, or `SRT_KM_S_BADCRYPTOMODE`)
+  into the sender KM state; any other 4-byte state value (such as
+  `SRT_KM_S_SECURED`) records `SRT_KM_S_BADSECRET`.
 - Backup groups: the `"replay copies discarded, delivery unknown"` warning is
   now limited to one per second while ring eviction repeats, as it already
   was for storage failure. A full replay history discards on every send, so

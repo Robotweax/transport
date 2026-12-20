@@ -93,7 +93,7 @@ public:
         SRT_TRACEBSTATS& output, bool clear, bool instantaneous) noexcept;
     [[nodiscard]] std::uint32_t protocol_socket_id() const noexcept
     {
-        return local_socket_id_;
+        return local_socket_id_.load(std::memory_order_acquire);
     }
     [[nodiscard]] const std::shared_ptr<
         peer_authentication_v2::PeerAuthenticationV2Session>&
@@ -159,7 +159,7 @@ private:
     bool message_api_ = true;
     std::int32_t peer_idle_timeout_ms_ = 5000;
     bool fec_filter_negotiated_ = false;
-    std::uint32_t local_socket_id_ = 0U;
+    std::atomic<std::uint32_t> local_socket_id_ {0U};
 
     mutable std::mutex mutex_;
     MonotonicConditionVariable cv_;
@@ -278,6 +278,8 @@ private:
     bool stop_requested_ = false;
     std::thread worker_;
 };
+
+[[nodiscard]] std::uint64_t current_peer_auth_v2_unix_time_seconds() noexcept;
 
 [[nodiscard]] int listen_peer_auth_v2_socket(
     std::shared_ptr<SocketRecord> socket, int backlog) noexcept;

@@ -624,6 +624,9 @@ struct HandshakeV2Config {
     // Optional group continuity pin (Listener admitting additional group member).
     std::optional<KeyId> expected_group_peer_key_id;
 
+    // Optional binding-set expiry (Unix seconds) enforced at handshake admission.
+    std::optional<std::uint64_t> binding_set_not_after_unix_sec;
+
     // Optional node-scoped outbound caller nonce registry for dual-role
     // self-reflection loopback rejection (§3.5 item 2.3).
     ActiveOutboundNonceRegistry* outbound_nonce_registry = nullptr;

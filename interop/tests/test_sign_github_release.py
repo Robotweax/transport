@@ -105,6 +105,259 @@ class ChecksumAndGuardrailTests(unittest.TestCase):
         )
         self.assertEqual(workflow.count("persist-credentials: false"), 2)
 
+    def test_workflow_concurrency_and_main_branch_publish_guards(self) -> None:
+        ci_yml = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+            ci_yml.split("\njobs:\n", 1)[0],
+        )
+
+        self.assertIn(
+            "github.event_name == 'pull_request' && 'pr' || github.sha }}",
+            ci_yml.split("\njobs:\n", 1)[0],
+        )
+
+        packaging_yml = (ROOT / ".github/workflows/packaging.yml").read_text(encoding="utf-8")
+        self.assertIn('"$GITHUB_REF" != refs/heads/main', packaging_yml)
+        release_assets_job = packaging_yml.split("  release_assets:\n", 1)[1]
+        self.assertIn("github.ref == 'refs/heads/main'", release_assets_job)
+
+        backfill_yml = (
+            ROOT / ".github/workflows/windows-portable-backfill.yml"
+        ).read_text(encoding="utf-8")
+        publish_job = backfill_yml.split("  publish:\n", 1)[1]
+        self.assertIn("github.ref == 'refs/heads/main'", publish_job)
+
+    def test_sign_fails_closed_without_build_provenance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}, clear=False):
+                with self.assertRaisesRegex(ValueError, "--ci-run-id"):
+                    rel_signer.cmd_sign_release(
+                        repo_root=ROOT,
+                        repo="Robotweax/transport",
+                        tag="v0.5.2",
+                        keys_dir=base,
+                        pub_keys_dir=ROOT / "keys",
+                        openssl_bin="openssl",
+                        gh_bin="gh",
+                        out_dir=base / "out",
+                    )
+
+    def test_verify_tag_provenance_rejects_extra_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "tag-provenance.json").write_text(
+                json.dumps(
+                    {"tag": "v0.5.2", "object": "b" * 40, "commit": "a" * 40, "extra": 1}
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "unexpected schema"):
+                rel_signer.verify_tag_provenance_file(root, "v0.5.2", "a" * 40, "b" * 40)
+
+    def test_collect_ci_run_digests_validates_protected_runs_and_rejects_spoofing(self) -> None:
+        commit_sha = "a" * 40
+        win_exe = b"windows-signed-installer-bytes\n"
+        win_zip = b"windows-portable-zip-bytes\n"
+        deb_pkg = b"debian-package-bytes\n"
+        win_sums = f"{_sha256_bytes(win_exe)}  robotweax-srt-0.5.2-windows-sdk-openssl.exe\n"
+        pkg_sums = f"{_sha256_bytes(deb_pkg)}  librobotweax-srt0.5_0.5.2-1.debian13_amd64.deb\n"
+
+        runs = {
+            101: (
+                {
+                    "status": "completed",
+                    "conclusion": "success",
+                    "path": ".github/workflows/windows-sdk.yml",
+                    "event": "push",
+                    "head_branch": "v0.5.2",
+                    "head_sha": commit_sha,
+                    "run_attempt": 1,
+                },
+                [
+                    {"name": "rebuild", "conclusion": "success"},
+                    {"name": "sign", "conclusion": "success"},
+                    {"name": "release-draft", "conclusion": "success"},
+                ],
+                [
+                    {"name": "windows-sdk-signed-installers", "expired": False},
+                    {"name": "windows-sdk-rebuilt-portable", "expired": False},
+                ],
+            ),
+            202: (
+                {
+                    "status": "completed",
+                    "conclusion": "success",
+                    "path": ".github/workflows/packaging.yml",
+                    "event": "workflow_dispatch",
+                    "head_branch": "main",
+                    "head_sha": "c" * 40,
+                    "run_attempt": 2,
+                },
+                [
+                    {"name": "Select packaging source", "conclusion": "success"},
+                    {"name": "Preserve qualified binary packages", "conclusion": "success"},
+                    {"name": "Attach packages to the release", "conclusion": "success"},
+                ],
+                [
+                    {"name": "qualified-release-bundle-1", "expired": False},
+                    {"name": "qualified-release-bundle-2", "expired": False},
+                ],
+            ),
+        }
+
+        def fake_fetch_meta(_gh: str, _repo: str, run_id: int):
+            return runs[run_id]
+
+        def fake_dl_artifact(_gh: str, _repo: str, run_id: int, name: str, dest: Path):
+            if run_id == 101 and name == "windows-sdk-signed-installers":
+                (dest / "robotweax-srt-0.5.2-windows-sdk-openssl.exe").write_bytes(win_exe)
+                (dest / "SHA256SUMS").write_text(win_sums, encoding="utf-8")
+            elif run_id == 101 and name == "windows-sdk-rebuilt-portable":
+                (dest / "robotweax-srt-0.5.2-windows-sdk-openssl-portable.zip").write_bytes(win_zip)
+            elif run_id == 202 and name == "qualified-release-bundle-2":
+                (dest / "librobotweax-srt0.5_0.5.2-1.debian13_amd64.deb").write_bytes(deb_pkg)
+                (dest / "SHA256SUMS-packages").write_text(pkg_sums, encoding="utf-8")
+            else:
+                raise AssertionError(f"unexpected artifact download {run_id}:{name}")
+
+        digests: dict[str, str] = {}
+        with patch.object(
+            rel_signer, "_fetch_workflow_run_metadata", side_effect=fake_fetch_meta
+        ), patch.object(
+            rel_signer, "_download_run_artifact", side_effect=fake_dl_artifact
+        ):
+            rel_signer.collect_ci_run_digests(
+                "gh", "Robotweax/transport", 101, tag="v0.5.2",
+                expected_commit=commit_sha, digests=digests,
+            )
+            rel_signer.collect_ci_run_digests(
+                "gh", "Robotweax/transport", 202, tag="v0.5.2",
+                expected_commit=commit_sha, digests=digests,
+            )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            draft = Path(tmpdir)
+            (draft / "robotweax-srt-0.5.2-windows-sdk-openssl.exe").write_bytes(win_exe)
+            (draft / "SHA256SUMS").write_text(win_sums, encoding="utf-8")
+            (draft / "robotweax-srt-0.5.2-windows-sdk-openssl-portable.zip").write_bytes(win_zip)
+            (draft / "SHA256SUMS-portable").write_text(
+                f"{_sha256_bytes(win_zip)}  robotweax-srt-0.5.2-windows-sdk-openssl-portable.zip\n",
+                encoding="utf-8",
+            )
+            (draft / "librobotweax-srt0.5_0.5.2-1.debian13_amd64.deb").write_bytes(deb_pkg)
+            (draft / "SHA256SUMS-packages").write_text(pkg_sums, encoding="utf-8")
+            (draft / "tag-provenance.json").write_text(
+                json.dumps({"tag": "v0.5.2", "object": "b" * 40, "commit": commit_sha}),
+                encoding="utf-8",
+            )
+            self.assertEqual(rel_signer.verify_expected_asset_digests(draft, digests), 6)
+
+            # Swapping a draft package AND rewriting its draft SHA256SUMS-packages fails closed.
+            trojan = b"trojan-debian-package\n"
+            (draft / "librobotweax-srt0.5_0.5.2-1.debian13_amd64.deb").write_bytes(trojan)
+            (draft / "SHA256SUMS-packages").write_text(
+                f"{_sha256_bytes(trojan)}  librobotweax-srt0.5_0.5.2-1.debian13_amd64.deb\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "trusted CI digest mismatch"):
+                rel_signer.verify_expected_asset_digests(draft, digests)
+
+            # Restoring the package and injecting an extra unapproved file fails closed.
+            (draft / "librobotweax-srt0.5_0.5.2-1.debian13_amd64.deb").write_bytes(deb_pkg)
+            (draft / "SHA256SUMS-packages").write_text(pkg_sums, encoding="utf-8")
+            (draft / "rogue-extra.tar.gz").write_bytes(b"rogue")
+            with self.assertRaisesRegex(RuntimeError, "missing from trusted CI digests"):
+                rel_signer.verify_expected_asset_digests(draft, digests)
+
+        # A re-run of only the upload job leaves the bundle under the attempt
+        # that built it; the newest bundle up to the current attempt is used.
+        retried = (
+            dict(runs[202][0], run_attempt=3),
+            runs[202][1],
+            [
+                {"name": "qualified-release-bundle-1", "expired": False},
+                {"name": "qualified-release-bundle-2", "expired": False},
+                {"name": "qualified-release-bundle-4", "expired": False},
+                {"name": "qualified-release-bundle-x", "expired": False},
+            ],
+        )
+        retried_digests: dict[str, str] = {}
+        with patch.object(
+            rel_signer, "_fetch_workflow_run_metadata", return_value=retried
+        ), patch.object(
+            rel_signer, "_download_run_artifact", side_effect=fake_dl_artifact
+        ):
+            rel_signer.collect_ci_run_digests(
+                "gh", "Robotweax/transport", 202, tag="v0.5.2",
+                expected_commit=commit_sha, digests=retried_digests,
+            )
+        self.assertEqual(
+            retried_digests["librobotweax-srt0.5_0.5.2-1.debian13_amd64.deb"],
+            _sha256_bytes(deb_pkg),
+        )
+
+        # The signer needs these artifacts for as long as a release may wait.
+        windows_sdk_yml = (ROOT / ".github/workflows/windows-sdk.yml").read_text(encoding="utf-8")
+        backfill_yml = (
+            ROOT / ".github/workflows/windows-portable-backfill.yml"
+        ).read_text(encoding="utf-8")
+        for workflow_text, artifact in (
+            (windows_sdk_yml, "windows-sdk-signed-installers"),
+            (windows_sdk_yml, "windows-sdk-rebuilt-portable"),
+            (backfill_yml, "windows-sdk-portable-backfill"),
+        ):
+            upload = next(
+                step
+                for step in workflow_text.split("actions/upload-artifact@")[1:]
+                if f"name: {artifact}\n" in step.split("      - ", 1)[0]
+            ).split("      - ", 1)[0]
+            self.assertIn("retention-days: 90", upload, artifact)
+
+        # Negative provenance checks on CI run metadata.
+        bad_cases = [
+            (
+                "untrusted workflow",
+                (dict(runs[101][0], path=".github/workflows/ci.yml"), runs[101][1], runs[101][2]),
+                "untrusted workflow",
+            ),
+            (
+                "non-main dispatch",
+                (dict(runs[202][0], head_branch="evil-branch"), runs[202][1], runs[202][2]),
+                "dispatched from 'main'",
+            ),
+            (
+                "commit mismatch on tag push",
+                (dict(runs[101][0], head_sha="f" * 40), runs[101][1], runs[101][2]),
+                "commit mismatch",
+            ),
+            (
+                "failed run",
+                (dict(runs[101][0], conclusion="failure"), runs[101][1], runs[101][2]),
+                "did not succeed",
+            ),
+            (
+                "missing required job",
+                (runs[101][0], [{"name": "rebuild", "conclusion": "success"}], runs[101][2]),
+                "missing successful required job 'sign'",
+            ),
+            (
+                "expired artifact",
+                (runs[202][0], runs[202][1], [{"name": "qualified-release-bundle-2", "expired": True}]),
+                "missing non-expired artifact",
+            ),
+        ]
+        for label, fake_meta, regex in bad_cases:
+            with self.subTest(case=label), patch.object(
+                rel_signer, "_fetch_workflow_run_metadata", return_value=fake_meta
+            ):
+                with self.assertRaisesRegex(RuntimeError, regex):
+                    rel_signer.collect_ci_run_digests(
+                        "gh", "Robotweax/transport", 999, tag="v0.5.2",
+                        expected_commit=commit_sha, digests={},
+                    )
+
     def test_sign_fails_clearly_when_commit_and_source_manifest_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             base = Path(tmpdir)
@@ -130,6 +383,7 @@ class ChecksumAndGuardrailTests(unittest.TestCase):
                         openssl_bin="openssl",
                         gh_bin="gh",
                         include_slhdsa=False,
+                        allow_unverified_draft=True,
                         out_dir=out_dir,
                     )
 
@@ -278,6 +532,15 @@ class PqcGitHubReleaseWorkflowTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            trusted_sums = base / "trusted-ci.sha256"
+            trusted_sums.write_text(
+                orig_win_sums
+                + f"{_sha256_bytes(deb_pkg)}  librobotweax-srt0.5_0.5.2-1.debian13_amd64.deb\n"
+                + f"{_sha256_bytes((remote_store / 'SHA256SUMS').read_bytes())}  SHA256SUMS\n"
+                + f"{_sha256_bytes((remote_store / 'SHA256SUMS-packages').read_bytes())}  SHA256SUMS-packages\n",
+                encoding="utf-8",
+            )
+
             release_state = {
                 "databaseId": 42,
                 "isDraft": True,
@@ -352,6 +615,7 @@ class PqcGitHubReleaseWorkflowTests(unittest.TestCase):
                     keys_dir=offline_keys, pub_keys_dir=pub_keys,
                     openssl_bin=self.openssl, gh_bin="gh", out_dir=local_dir,
                     expected_commit=commit_sha, expected_object=tag_obj_sha,
+                    expected_checksums=[trusted_sums],
                 )
                 self.assertEqual(len(local), 5)
                 for path in local:
@@ -371,6 +635,7 @@ class PqcGitHubReleaseWorkflowTests(unittest.TestCase):
                         upload=True,
                         expected_commit=commit_sha,
                         expected_object=tag_obj_sha,
+                        expected_checksums=[trusted_sums],
                     )
 
                 # Simulate changes between the initial download and GitHub's

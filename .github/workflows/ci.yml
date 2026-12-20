@@ -40,10 +40,14 @@ env:
   REFERENCE_SRT_AEAD_COMMIT: d99d2e1a3b1a213b03c7dfbea5133898935fdeea
   REFERENCE_AEAD_CACHE_SCHEMA: "1"
 
+# A pull request keeps one run per ref and cancels the older one. Every other
+# event gets a group per commit: a shared group would hold only one pending
+# run, so a later push would still cancel a waiting post-merge run.
 concurrency:
   group: >-
-    ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+    ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{
+    github.event_name == 'pull_request' && 'pr' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -1451,6 +1455,7 @@ jobs:
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON
           -DROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES=ON
+          -DROBOTWEAX_SRT_ALLOW_UNSAFE_INSTALL=ON
       - name: Verify fatal UBSan enforcement
         run: |
           cmake --build build --target robotweax_srt_ubsan_canary
@@ -1589,6 +1594,7 @@ jobs:
           -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_FILTERS=ON
           -DROBOTWEAX_SRT_ENABLE_PQC=ON
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON
+          -DROBOTWEAX_SRT_ALLOW_UNSAFE_INSTALL=ON
       - name: Build
         run: >-
           cmake --build build --parallel
@@ -2781,6 +2787,7 @@ jobs:
             -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON \
             -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON \
             -DROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES=ON \
+            -DROBOTWEAX_SRT_ALLOW_UNSAFE_INSTALL=ON \
             -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
             -DROBOTWEAX_SRT_BUILD_TOOLS=ON \
             -DROBOTWEAX_SRT_BUILD_BENCHMARKS=ON

@@ -184,7 +184,7 @@ behaviors, which were verified across `v0.3.7` and `v0.5.0` (noting where
 | IPv6 `SRTO_PAYLOADSIZE = 1456` (`MSS=1500`) | Clamps to `1,436 B` (64 B overhead) | Leaves readback at `1,456 B`; `hv→hv` IPv6 self-dropped `1,456 B` in `6/6` probes | Cap IPv6 payload at `<= 1,436 B` |
 | Negotiated reduced `MSS = 1280` vs `PAYLOADSIZE = 1328` | Clamps readback to `1,236 B`; rejects `1,237`/`1,328 B` with `SRT_EINVALMSGAPI` (`5009`) | Keeps readback at `1,328 B`; rejects `1,237`/`1,328 B` with `SRT_ELARGEMSG` (`5012`) | Neither splits Live messages |
 | Listener sends immediately after `srt_accept()` to remote Caller | `0` packet-0 drops when Robotweax is caller | Haivision **as caller** drops immediate packet 0 (`rtx=1` in continuous streams; lost in single-packet probes) | Wait `~25 ms` after `srt_accept()` before sparse/single-packet sends |
-| `0`-byte `srt_sendmsg2` | Fails with `SRT_EINVPARAM` (`5003`) | Returns `0` | Never transmit empty Live messages |
+| `0`-byte `srt_sendmsg2` | Returns `0` on a connected single socket (matches `v1.5.7`; `0.5.x` failed with `SRT_EINVPARAM`; authenticated `GROUP_BOUND` groups still reject `0`-byte messages with `SRT_EINVALMSGAPI`) | Returns `0` | Never transmit empty Live messages |
 | `SRTO_MSS > 1500` | Rejected (fixed receive storage ceiling is `1,500 B`) | Accepted | Do not configure jumbo MSS with Robotweax Transport `0.5.x` |
 
 ## 4. Dual-path RTP merge pattern (external adapter)

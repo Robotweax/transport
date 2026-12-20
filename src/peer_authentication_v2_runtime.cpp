@@ -654,9 +654,9 @@ PeerAuthenticationV2Runtime::on_runtime_control(
     const std::uint32_t outer_w0 = read_u32_be(datagram, 0U);
     const std::uint16_t outer_type =
         static_cast<std::uint16_t>((outer_w0 >> 16U) & 0x7fffU);
-    // Unwrapped 0x7f1a handshake packets are handled idempotently as no-ops at runtime.
+    // Unwrapped 0x7f1a handshake packets are ignored idempotently at runtime
+    // without aborting or counting as authenticated peer activity.
     if (outer_type == 0x0000U) {
-        out.accepted = true;
         return out;
     }
 

@@ -54,6 +54,31 @@ PREEXISTING_CHECKSUM_FILES = (
     "SHA256SUMS-portable",
     "SHA256SUMS-packages",
 )
+TRUSTED_RELEASE_WORKFLOWS: dict[str, dict[str, object]] = {
+    ".github/workflows/windows-sdk.yml": {
+        "allowed_events": ("push", "workflow_dispatch"),
+        "required_jobs": ("rebuild", "sign", "release-draft"),
+        "required_artifacts": ("windows-sdk-signed-installers",),
+        "optional_artifacts": ("windows-sdk-rebuilt-portable",),
+    },
+    ".github/workflows/packaging.yml": {
+        "allowed_events": ("workflow_dispatch", "push"),
+        "required_jobs": (
+            "Select packaging source",
+            "Preserve qualified binary packages",
+            "Attach packages to the release",
+        ),
+        "attempt_artifact_prefix": "qualified-release-bundle-",
+    },
+    ".github/workflows/windows-portable-backfill.yml": {
+        "allowed_events": ("workflow_dispatch",),
+        "required_jobs": (
+            "Build and test portable zips from the signed installers",
+            "Add the portable zips to the release",
+        ),
+        "required_artifacts": ("windows-sdk-portable-backfill",),
+    },
+}
 
 
 def find_gh(explicit: str | None = None) -> str:
@@ -155,9 +180,8 @@ def resolve_source_manifest_commit(repo_root: pathlib.Path, tag: str) -> str | N
     return commit
 
 
-def verify_local_checksum_file(release_dir: pathlib.Path, manifest_name: str) -> int:
-    """Verify every SHA-256 entry in a release checksum file against files in release_dir."""
-    manifest_path = release_dir / manifest_name
+def _parse_checksum_entries(manifest_path: pathlib.Path, label: str) -> list[tuple[str, str]]:
+    """Parse sha256sum lines and reject malformed entries or unsafe filenames."""
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise RuntimeError(f"checksum file must be a regular file: {manifest_path}")
     lines = [
@@ -166,12 +190,12 @@ def verify_local_checksum_file(release_dir: pathlib.Path, manifest_name: str) ->
         if line.strip()
     ]
     if not lines:
-        raise RuntimeError(f"checksum file is empty: {manifest_name}")
-    checked = 0
+        raise RuntimeError(f"checksum file is empty: {label}")
+    entries: list[tuple[str, str]] = []
     for line in lines:
         match = CHECKSUM_LINE_RE.fullmatch(line)
         if not match:
-            raise RuntimeError(f"malformed checksum line in {manifest_name}: {line!r}")
+            raise RuntimeError(f"malformed checksum line in {label}: {line!r}")
         expected_digest = match.group(1).lower()
         target_name = match.group(2)
         if (
@@ -180,9 +204,17 @@ def verify_local_checksum_file(release_dir: pathlib.Path, manifest_name: str) ->
             or target_name in (".", "..")
             or ".." in target_name
         ):
-            raise RuntimeError(
-                f"unsafe target filename in {manifest_name}: {target_name!r}"
-            )
+            raise RuntimeError(f"unsafe target filename in {label}: {target_name!r}")
+        entries.append((expected_digest, target_name))
+    return entries
+
+
+def verify_local_checksum_file(release_dir: pathlib.Path, manifest_name: str) -> int:
+    """Verify every SHA-256 entry in a release checksum file against files in release_dir."""
+    manifest_path = release_dir / manifest_name
+    entries = _parse_checksum_entries(manifest_path, manifest_name)
+    checked = 0
+    for expected_digest, target_name in entries:
         target_path = release_dir / target_name
         if target_path.is_symlink() or not target_path.is_file():
             raise RuntimeError(
@@ -196,6 +228,272 @@ def verify_local_checksum_file(release_dir: pathlib.Path, manifest_name: str) ->
             )
         checked += 1
     return checked
+
+
+def _record_expected_digest(
+    digests: dict[str, str], filename: str, digest: str, source: str
+) -> None:
+    existing = digests.get(filename)
+    if existing is not None and existing != digest:
+        raise RuntimeError(
+            f"conflicting expected SHA-256 for {filename} from {source}: "
+            f"{existing} vs {digest}"
+        )
+    digests[filename] = digest
+
+
+def load_expected_checksums_file(
+    path: pathlib.Path, digests: dict[str, str]
+) -> int:
+    """Load trusted SHA-256 asset digests from an explicit checksum manifest."""
+    entries = _parse_checksum_entries(path, str(path))
+    for digest, filename in entries:
+        _record_expected_digest(digests, filename, digest, str(path))
+    return len(entries)
+
+
+def _fetch_workflow_run_metadata(
+    gh_bin: str, repo: str, run_id: int
+) -> tuple[dict[str, object], list[dict[str, object]], list[dict[str, object]]]:
+    run = _gh_json(gh_bin, "api", f"repos/{repo}/actions/runs/{run_id}")
+    run_attempt = run.get("run_attempt")
+    jobs_endpoint = (
+        f"repos/{repo}/actions/runs/{run_id}/attempts/{run_attempt}/jobs?per_page=100"
+        if isinstance(run_attempt, int) and not isinstance(run_attempt, bool) and run_attempt >= 1
+        else f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"
+    )
+    job_pages = _gh_json(gh_bin, "api", "--paginate", "--slurp", jobs_endpoint)
+    jobs: list[dict[str, object]] = []
+    for page in job_pages:
+        page_jobs = page.get("jobs", []) if isinstance(page, dict) else []
+        jobs.extend(page_jobs)
+    artifact_pages = _gh_json(
+        gh_bin,
+        "api",
+        "--paginate",
+        "--slurp",
+        f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100",
+    )
+    artifacts: list[dict[str, object]] = []
+    for page in artifact_pages:
+        page_artifacts = page.get("artifacts", []) if isinstance(page, dict) else []
+        artifacts.extend(page_artifacts)
+    return run, jobs, artifacts
+
+
+def _download_run_artifact(
+    gh_bin: str, repo: str, run_id: int, artifact_name: str, dest_dir: pathlib.Path
+) -> None:
+    subprocess.run(
+        [
+            gh_bin,
+            "run",
+            "download",
+            str(run_id),
+            "--repo",
+            repo,
+            "--name",
+            artifact_name,
+            "--dir",
+            str(dest_dir),
+        ],
+        check=True,
+        timeout=300,
+    )
+
+
+def collect_ci_run_digests(
+    gh_bin: str,
+    repo: str,
+    run_id: int,
+    *,
+    tag: str,
+    expected_commit: str,
+    digests: dict[str, str],
+) -> list[str]:
+    """Verify a protected CI workflow run and record SHA-256 digests of its built artifacts."""
+    if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
+        raise ValueError(f"invalid CI workflow run ID: {run_id!r}")
+
+    run, jobs, artifacts = _fetch_workflow_run_metadata(gh_bin, repo, run_id)
+    if run.get("status") != "completed" or run.get("conclusion") != "success":
+        raise RuntimeError(
+            f"CI run {run_id} did not succeed "
+            f"(status={run.get('status')!r}, conclusion={run.get('conclusion')!r})"
+        )
+
+    workflow_path = run.get("path")
+    if not isinstance(workflow_path, str) or workflow_path not in TRUSTED_RELEASE_WORKFLOWS:
+        raise RuntimeError(
+            f"CI run {run_id} is from untrusted workflow {workflow_path!r}"
+        )
+    spec = TRUSTED_RELEASE_WORKFLOWS[workflow_path]
+
+    event = run.get("event")
+    head_branch = run.get("head_branch")
+    head_sha = run.get("head_sha")
+    allowed_events = spec["allowed_events"]
+    assert isinstance(allowed_events, tuple)
+    if event not in allowed_events:
+        raise RuntimeError(
+            f"CI run {run_id} ({workflow_path}) used disallowed trigger event {event!r}"
+        )
+    if event == "push":
+        if head_branch != tag:
+            raise RuntimeError(
+                f"CI run {run_id} ({workflow_path}) push ref mismatch: "
+                f"expected tag {tag!r}, got {head_branch!r}"
+            )
+        if head_sha != expected_commit:
+            raise RuntimeError(
+                f"CI run {run_id} ({workflow_path}) commit mismatch: "
+                f"expected {expected_commit!r}, got {head_sha!r}"
+            )
+    elif event == "workflow_dispatch":
+        if head_branch != "main":
+            raise RuntimeError(
+                f"CI run {run_id} ({workflow_path}) must be dispatched from 'main', "
+                f"got {head_branch!r}"
+            )
+
+    jobs_by_name: dict[str, dict[str, object]] = {}
+    for job in jobs:
+        jname = job.get("name")
+        if isinstance(jname, str):
+            jobs_by_name[jname] = job
+    required_jobs = spec["required_jobs"]
+    assert isinstance(required_jobs, tuple)
+    for req_job in required_jobs:
+        info = jobs_by_name.get(req_job)
+        if info is None or info.get("conclusion") != "success":
+            raise RuntimeError(
+                f"CI run {run_id} ({workflow_path}) missing successful required job {req_job!r}"
+            )
+
+    active_artifacts = {
+        str(a["name"]): a
+        for a in artifacts
+        if isinstance(a.get("name"), str) and not a.get("expired")
+    }
+    selected_names: list[str] = []
+    if "attempt_artifact_prefix" in spec:
+        run_attempt = run.get("run_attempt")
+        if not isinstance(run_attempt, int) or isinstance(run_attempt, bool) or run_attempt < 1:
+            raise RuntimeError(f"CI run {run_id} has invalid run_attempt: {run_attempt!r}")
+        # A re-run of only the upload job reuses the bundle an earlier attempt
+        # built, so take the newest bundle up to the current attempt.
+        prefix = str(spec["attempt_artifact_prefix"])
+        expected_name = f"{prefix}{run_attempt}"
+        built_attempts = sorted(
+            int(name[len(prefix):])
+            for name in active_artifacts
+            if name.startswith(prefix)
+            and name[len(prefix):].isascii()
+            and name[len(prefix):].isdigit()
+            and 1 <= int(name[len(prefix):]) <= run_attempt
+        )
+        if not built_attempts:
+            raise RuntimeError(
+                f"CI run {run_id} ({workflow_path}) missing non-expired artifact {expected_name!r}"
+            )
+        selected_names.append(f"{prefix}{built_attempts[-1]}")
+    else:
+        req_artifacts = spec.get("required_artifacts", ())
+        opt_artifacts = spec.get("optional_artifacts", ())
+        assert isinstance(req_artifacts, tuple) and isinstance(opt_artifacts, tuple)
+        for req_name in req_artifacts:
+            if req_name not in active_artifacts:
+                raise RuntimeError(
+                    f"CI run {run_id} ({workflow_path}) missing non-expired artifact {req_name!r}"
+                )
+            selected_names.append(req_name)
+        for opt_name in opt_artifacts:
+            if opt_name in active_artifacts:
+                selected_names.append(opt_name)
+
+    recorded_files: list[str] = []
+    with tempfile.TemporaryDirectory(prefix=f"rwsrt-ci-run-{run_id}-") as tmpdir:
+        tmp_root = pathlib.Path(tmpdir)
+        for idx, artifact_name in enumerate(selected_names):
+            art_dir = tmp_root / f"artifact-{idx}"
+            art_dir.mkdir(parents=True, exist_ok=True)
+            _download_run_artifact(gh_bin, repo, run_id, artifact_name, art_dir)
+            entries = sorted(art_dir.iterdir())
+            if not entries:
+                raise RuntimeError(
+                    f"CI run {run_id} artifact {artifact_name!r} is empty"
+                )
+            for entry in entries:
+                if entry.is_symlink() or not entry.is_file():
+                    raise RuntimeError(
+                        f"CI run {run_id} artifact {artifact_name!r} contains non-regular entry: {entry.name}"
+                    )
+            for checksum_file in PREEXISTING_CHECKSUM_FILES:
+                if (art_dir / checksum_file).exists():
+                    verify_local_checksum_file(art_dir, checksum_file)
+            for entry in entries:
+                _record_expected_digest(
+                    digests,
+                    entry.name,
+                    _sha256_file(entry),
+                    f"CI run {run_id} ({artifact_name})",
+                )
+                recorded_files.append(entry.name)
+    return recorded_files
+
+
+def verify_expected_asset_digests(
+    release_dir: pathlib.Path, expected_digests: dict[str, str]
+) -> int:
+    """Verify every draft release asset against trusted CI/expected SHA-256 digests."""
+    if not expected_digests:
+        raise RuntimeError(
+            "no trusted expected asset digests were collected; provide --ci-run-id "
+            "or --expected-checksums"
+        )
+    verified = 0
+    for entry in sorted(release_dir.iterdir()):
+        if entry.name.startswith(".sign-"):
+            continue
+        if entry.is_symlink() or not entry.is_file():
+            raise RuntimeError(f"release asset must be a regular file: {entry.name}")
+        if entry.name == "tag-provenance.json":
+            continue
+        if entry.name in PREEXISTING_CHECKSUM_FILES:
+            if entry.name in expected_digests:
+                actual = _sha256_file(entry)
+                if actual != expected_digests[entry.name]:
+                    raise RuntimeError(
+                        f"trusted CI digest mismatch for {entry.name}: "
+                        f"expected {expected_digests[entry.name]}, got {actual}"
+                    )
+            else:
+                for line_digest, target_name in _parse_checksum_entries(entry, entry.name):
+                    if target_name not in expected_digests:
+                        raise RuntimeError(
+                            f"checksum file {entry.name} references unprovenanced asset {target_name!r}"
+                        )
+                    if line_digest != expected_digests[target_name]:
+                        raise RuntimeError(
+                            f"checksum file {entry.name} disagrees with trusted CI digest "
+                            f"for {target_name}: expected {expected_digests[target_name]}, got {line_digest}"
+                        )
+            verified += 1
+            continue
+        expected = expected_digests.get(entry.name)
+        if expected is None:
+            raise RuntimeError(
+                f"draft release asset {entry.name!r} is missing from trusted CI digests; "
+                f"refusing to sign unprovenanced asset"
+            )
+        actual = _sha256_file(entry)
+        if actual != expected:
+            raise RuntimeError(
+                f"trusted CI digest mismatch for {entry.name}: "
+                f"expected {expected}, got {actual}"
+            )
+        verified += 1
+    return verified
 
 
 def verify_github_asset_digests(
@@ -274,6 +572,10 @@ def verify_tag_provenance_file(
     if prov_path.is_symlink() or not prov_path.is_file():
         raise RuntimeError("tag-provenance.json must be a regular file")
     data = json.loads(prov_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or set(data.keys()) != {"tag", "object", "commit"}:
+        raise RuntimeError(
+            f"tag-provenance.json has unexpected schema: {sorted(data.keys()) if isinstance(data, dict) else type(data).__name__}"
+        )
     if data.get("tag") != tag:
         raise RuntimeError(
             f"tag-provenance.json tag mismatch: expected {tag!r}, got {data.get('tag')!r}"
@@ -437,6 +739,9 @@ def cmd_sign_release(
     allow_published: bool = False,
     expected_commit: str | None = None,
     expected_object: str | None = None,
+    ci_run_ids: list[int] | None = None,
+    expected_checksums: list[pathlib.Path] | None = None,
+    allow_unverified_draft: bool = False,
     out_dir: pathlib.Path | None = None,
 ) -> list[pathlib.Path]:
     """Download a GitHub release, verify all assets, sign offline, verify, and optionally upload."""
@@ -456,6 +761,11 @@ def cmd_sign_release(
 
     if not upload and out_dir is None:
         raise ValueError("sign requires --out-dir when --upload is omitted")
+    if not ci_run_ids and not expected_checksums and not allow_unverified_draft:
+        raise ValueError(
+            "sign requires trusted build provenance (--ci-run-id and/or --expected-checksums); "
+            "pass --allow-unverified-draft only as an explicit break-glass override"
+        )
 
     mldsa_key = keys_dir / "release-mldsa87.key.pem"
     validate_private_key(mldsa_key)
@@ -501,6 +811,20 @@ def cmd_sign_release(
         gh_bin, repo_root, repo, tag, manifest_commit, expected_object
     )
 
+    expected_digests: dict[str, str] = {}
+    if expected_checksums or ci_run_ids:
+        for checksum_path in expected_checksums or []:
+            load_expected_checksums_file(checksum_path, expected_digests)
+        for run_id in ci_run_ids or []:
+            collect_ci_run_digests(
+                gh_bin,
+                repo,
+                run_id,
+                tag=tag,
+                expected_commit=tag_info["commit"],
+                digests=expected_digests,
+            )
+
     temp_ctx = None
     if out_dir is not None:
         if out_dir.exists() and any(out_dir.iterdir()):
@@ -523,6 +847,8 @@ def cmd_sign_release(
         for checksum_file in PREEXISTING_CHECKSUM_FILES:
             if (work_dir / checksum_file).exists():
                 verify_local_checksum_file(work_dir, checksum_file)
+        if expected_checksums or ci_run_ids or not allow_unverified_draft:
+            verify_expected_asset_digests(work_dir, expected_digests)
 
         orig_windows_sums = (
             (work_dir / "SHA256SUMS").read_bytes()
@@ -682,6 +1008,25 @@ def main(argv: list[str] | None = None) -> int:
     sg.add_argument("--commit", help="Expected 40-char release commit SHA (defaults to packaging/source-<v>.json)")
     sg.add_argument("--object", help="Expected 40-char annotated tag object SHA")
     sg.add_argument(
+        "--ci-run-id",
+        type=int,
+        action="append",
+        default=[],
+        help="Protected GitHub Actions workflow run ID whose artifacts supply trusted asset digests (repeatable)",
+    )
+    sg.add_argument(
+        "--expected-checksums",
+        type=pathlib.Path,
+        action="append",
+        default=[],
+        help="Local SHA-256 checksum manifest from trusted build outputs (repeatable)",
+    )
+    sg.add_argument(
+        "--allow-unverified-draft",
+        action="store_true",
+        help="Break-glass override: sign draft assets without --ci-run-id or --expected-checksums",
+    )
+    sg.add_argument(
         "--out-dir",
         type=pathlib.Path,
         help="Empty directory for downloaded and signed files (required without --upload)",
@@ -732,6 +1077,9 @@ def main(argv: list[str] | None = None) -> int:
             allow_published=args.allow_published,
             expected_commit=args.commit,
             expected_object=args.object,
+            ci_run_ids=args.ci_run_id,
+            expected_checksums=args.expected_checksums,
+            allow_unverified_draft=args.allow_unverified_draft,
             out_dir=args.out_dir,
         )
         action = "signed, verified, and uploaded" if args.upload else "signed and verified locally"

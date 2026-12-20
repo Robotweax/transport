@@ -1392,3 +1392,56 @@ TEST(peerauth_v2_setup_context_pool_opens_no_slot_when_new_setup_is_refused)
     REQUIRE(!continued.dropped_zero_work);
     REQUIRE_EQ(pool.active_count(), 1U);
 }
+
+TEST(peerauth_v2_caller_targets_first_pin_that_is_not_its_own_key)
+{
+    CryptoProvider& provider = default_crypto_provider();
+    const TimePoint t0 = SteadyClock::now();
+    const auto pair = make_peer_pair(provider, SuiteId::x25519_mlkem768_sha384);
+    const std::uint32_t flags = mode_flag_peerauth_required
+        | mode_flag_acp1_required | mode_flag_psk_empty
+        | mode_flag_caller_tx_data | mode_flag_listener_tx_data;
+
+    auto m1_listener_key = [](std::span<const std::byte> slice0) {
+        ParsedV2HandshakeDatagram parsed {};
+        REQUIRE_EQ(decode_v2_handshake_datagram(slice0, parsed), Error::none);
+        REQUIRE_EQ(parsed.slice_header.msg_type, SliceMessageType::m1);
+        REQUIRE_EQ(parsed.slice_header.slice_idx, 0U);
+        M1Prefix prefix {};
+        REQUIRE_EQ(parse_m1_prefix(parsed.slice_body, prefix), Error::none);
+        return prefix.key_id_l;
+    };
+
+    // A shared fleet binding set lists the caller's own key first. With
+    // allow_self_key off the caller skips it and targets the listener's pin.
+    {
+        HandshakeV2Config c_cfg =
+            make_caller_cfg(pair, SuiteId::x25519_mlkem768_sha384, flags, {},
+                0x10006002U, 0x50006002U, 0xbb000002U);
+        c_cfg.allow_self_key = false;
+        c_cfg.trusted_pins = {pair.caller_pin, pair.listener_pin};
+
+        PeerAuthenticationV2Handshake caller(provider);
+        REQUIRE_EQ(caller.configure(c_cfg), Error::none);
+        const auto m1 = caller.start_caller(t0);
+        REQUIRE_EQ(m1.error, Error::none);
+        REQUIRE(!m1.outgoing.empty());
+        REQUIRE_EQ(m1_listener_key(m1.outgoing[0]), pair.listener_pin.key_id);
+    }
+
+    // Only the caller's own key is trusted: there is nothing to target.
+    {
+        HandshakeV2Config c_cfg =
+            make_caller_cfg(pair, SuiteId::x25519_mlkem768_sha384, flags, {},
+                0x10006003U, 0x50006003U, 0xbb000003U);
+        c_cfg.allow_self_key = false;
+        c_cfg.trusted_pins = {pair.caller_pin};
+
+        PeerAuthenticationV2Handshake caller(provider);
+        if (caller.configure(c_cfg) == Error::none) {
+            const auto m1 = caller.start_caller(t0);
+            REQUIRE(m1.failed);
+            REQUIRE(m1.outgoing.empty());
+        }
+    }
+}
