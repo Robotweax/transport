@@ -5,6 +5,15 @@ vcpkg_download_distfile(ARCHIVE
 )
 vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${ARCHIVE}")
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "dynamic" ROBOTWEAX_SHARED)
+if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_CROSSCOMPILING)
+    # CMake's runtime OpenSSL PQC probe links against the installed libcrypto DLL.
+    if(EXISTS "${CURRENT_INSTALLED_DIR}/debug/bin")
+        vcpkg_add_to_path(PREPEND "${CURRENT_INSTALLED_DIR}/debug/bin")
+    endif()
+    if(EXISTS "${CURRENT_INSTALLED_DIR}/bin")
+        vcpkg_add_to_path(PREPEND "${CURRENT_INSTALLED_DIR}/bin")
+    endif()
+endif()
 vcpkg_cmake_configure(
     SOURCE_PATH "${SOURCE_PATH}"
     OPTIONS
