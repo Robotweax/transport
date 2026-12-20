@@ -71,6 +71,10 @@ jobs:
             fi
             tagged_commit=$(git rev-parse --verify "${GITHUB_SHA}^{commit}")
           elif [[ -n "$RELEASE_TAG" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
+              echo "Publishing release packages requires refs/heads/main (got $GITHUB_REF)" >&2
+              exit 1
+            fi
             # Publishing requires the active manifest to pin the tagged commit.
             [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release tag: $RELEASE_TAG"; exit 1; }
             tag=$RELEASE_TAG
@@ -368,7 +372,10 @@ jobs:
 
   release_assets:
     name: Attach packages to the release
-    if: github.event_name == 'workflow_dispatch' && needs.source_manifest.outputs.release_tag != ''
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      needs.source_manifest.outputs.release_tag != ''
     needs: [source_manifest, package_bundle, homebrew, vcpkg]
     runs-on: ubuntu-26.04
     timeout-minutes: 15

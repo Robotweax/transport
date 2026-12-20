@@ -179,6 +179,9 @@ option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL
     "Build staged hybrid control authentication components (no socket activation)" OFF)
 option(ROBOTWEAX_SRT_ENABLE_AG1_LOCK_DIAGNOSTICS
     "Enable test-only AG1 lock-depth assertions (not performance qualification)" OFF)
+option(ROBOTWEAX_SRT_ALLOW_UNSAFE_INSTALL
+    "Allow installing a non-release build with test hooks or private AG1 options enabled"
+    OFF)
 option(ROBOTWEAX_SRT_BUILD_EXTENSION_PROTOTYPES
     "Build private controller components and contract tests (no socket integration)" OFF)
 option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_CONTROLLERS
@@ -3496,6 +3499,27 @@ configure_file(
     cmake/srt.pc.in
     "${CMAKE_CURRENT_BINARY_DIR}/srt.pc"
     @ONLY)
+
+set(_robotweax_srt_unsafe_install_options)
+if(ROBOTWEAX_SRT_ENABLE_TEST_HOOKS)
+    list(APPEND _robotweax_srt_unsafe_install_options "ROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON")
+endif()
+if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1)
+    list(APPEND _robotweax_srt_unsafe_install_options "ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON")
+endif()
+if(ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE)
+    list(APPEND _robotweax_srt_unsafe_install_options "ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON")
+endif()
+if(ROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES)
+    list(APPEND _robotweax_srt_unsafe_install_options "ROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES=ON")
+endif()
+if(ROBOTWEAX_SRT_ENABLE_AG1_LOCK_DIAGNOSTICS)
+    list(APPEND _robotweax_srt_unsafe_install_options "ROBOTWEAX_SRT_ENABLE_AG1_LOCK_DIAGNOSTICS=ON")
+endif()
+if(_robotweax_srt_unsafe_install_options AND NOT ROBOTWEAX_SRT_ALLOW_UNSAFE_INSTALL)
+    string(JOIN ", " _robotweax_srt_unsafe_install_list ${_robotweax_srt_unsafe_install_options})
+    install(CODE "message(FATAL_ERROR \"Refusing to install non-release Robotweax SRT build (${_robotweax_srt_unsafe_install_list}). Reconfigure without test hooks or private AG1 options for installation, or pass -DROBOTWEAX_SRT_ALLOW_UNSAFE_INSTALL=ON for isolated staging tests.\")")
+endif()
 
 install(TARGETS robotweax_srt EXPORT RobotweaxSRTTargets
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}

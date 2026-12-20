@@ -43,7 +43,7 @@ env:
 concurrency:
   group: >-
     ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -1451,6 +1451,7 @@ jobs:
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON
           -DROBOTWEAX_SRT_ENABLE_AG1_R6_FIXTURES=ON
+          -DROBOTWEAX_SRT_ALLOW_UNSAFE_INSTALL=ON
       - name: Verify fatal UBSan enforcement
         run: |
           cmake --build build --target robotweax_srt_ubsan_canary
@@ -1589,6 +1590,7 @@ jobs:
           -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_FILTERS=ON
           -DROBOTWEAX_SRT_ENABLE_PQC=ON
           -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON
+          -DROBOTWEAX_SRT_ALLOW_UNSAFE_INSTALL=ON
       - name: Build
         run: >-
           cmake --build build --parallel

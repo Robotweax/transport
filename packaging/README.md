@@ -204,11 +204,15 @@ To sign locally without uploading, replace `--upload` below with
 assets and all generated manifests and signatures.
 
 ```sh
-# 1. Maintainer: download a Draft release, verify existing CI checksums and tag
-#    provenance, sign offline, verify against keys/*.pub.pem, and upload PQC files
+# 1. Maintainer: download a Draft release, verify every asset against the
+#    protected CI build runs (--ci-run-id, repeatable) or expected checksum
+#    manifests (--expected-checksums), verify tag provenance, sign offline,
+#    verify against keys/*.pub.pem, and upload PQC files
 python3 tools/sign_github_release.py sign \
   --tag v0.5.2 \
   --keys-dir /offline/release-keys \
+  --ci-run-id <windows-sdk-run-id> \
+  --ci-run-id <packaging-run-id> \
   --upload
 
 # 2. Verify a published release directly via gh (or a local downloaded directory)

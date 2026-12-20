@@ -6,6 +6,23 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- CI: `.github/workflows/ci.yml` now sets
+  `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` so pushes to
+  `main` and release tags no longer cancel earlier post-merge CI runs.
+- Packaging & release security:
+  - `.github/workflows/packaging.yml` (`source_manifest` and `release_assets`)
+    and `.github/workflows/windows-portable-backfill.yml` (`publish`) now
+    require `refs/heads/main` before attaching release assets.
+  - `tools/sign_github_release.py sign` now verifies every draft release asset
+    against immutable digests collected from protected CI build runs
+    (`--ci-run-id`) and/or explicit checksum files (`--expected-checksums`),
+    failing closed if no provenance input is provided (unless
+    `--allow-unverified-draft` is passed explicitly) or if any draft asset
+    differs from or is absent from the trusted CI outputs.
+- Build: `cmake --install` now refuses to install builds configured with test
+  hooks or private AG1 options (`ROBOTWEAX_SRT_ENABLE_TEST_HOOKS`,
+  `ROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_*`, `ROBOTWEAX_SRT_ENABLE_AG1_*`) unless
+  `-DROBOTWEAX_SRT_ALLOW_UNSAFE_INSTALL=ON` is explicitly set.
 - Backup groups: the `"replay copies discarded, delivery unknown"` warning is
   now limited to one per second while ring eviction repeats, as it already
   was for storage failure. A full replay history discards on every send, so

@@ -121,7 +121,10 @@ jobs:
 
   publish:
     name: Add the portable zips to the release
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.publish
     needs: build
     runs-on: ubuntu-26.04
     timeout-minutes: 10
