@@ -11,7 +11,8 @@ version returned by `srt_getversion()`.
   values and layouts), what patch, minor and major releases may change, how
   experimental features are treated, and which value ranges are reserved. It
   also promises that Robotweax's own non-experimental wire extensions
-  interoperate between any two 1.x releases. It is not in force before 1.0.0.
+  (including P-256 and post-quantum v2-KEM peer authentication) interoperate
+  between any two 1.x releases. It is not in force before 1.0.0.
 - Packaging: every recipe now states `ROBOTWEAX_SRT_ENABLE_PQC` explicitly
   instead of leaving it to the `AUTO` probe. Homebrew, vcpkg (requiring
   `openssl` 3.5.0 or later), and the Fedora/Enterprise Linux RPM recipe
