@@ -800,6 +800,7 @@ void CryptoSession::remember_key_material(
 void CryptoSession::erase_slot(KeySlot& slot) noexcept
 {
     slot.received_payload = false;
+    slot.chained_announcement = false;
     slot.failed_gcm_opens = 0;
     slot.ctr_cipher.reset();
     slot.authenticated_cipher.reset();
@@ -1100,7 +1101,8 @@ bool CryptoSession::is_retired_receive_key(EncryptionKey key_selection,
 
 Error CryptoSession::install_receive_key(EncryptionKey key_selection,
     std::span<const std::byte> key,
-    std::span<const std::byte, srt_salt_size> salt, CryptoMode mode) noexcept
+    std::span<const std::byte, srt_salt_size> salt, CryptoMode mode,
+    bool chained_announcement) noexcept
 {
     if (receive_key_exhausted_ || is_exhausted_receive_key(key, salt)) {
         return Error::cryptographic_failure;
@@ -1123,6 +1125,7 @@ Error CryptoSession::install_receive_key(EncryptionKey key_selection,
     if (result != Error::none) {
         return result;
     }
+    replacement.chained_announcement = chained_announcement;
     // A fresh companion key can authorize restoring a displaced generation.
     // Remove the restored key and all newer intervening generations from the
     // history: their ceilings would otherwise route its retransmissions to
@@ -1156,6 +1159,9 @@ Error CryptoSession::install_receive_key(EncryptionKey key_selection,
         // Preserve the lifetime failed-open counter verbatim across restoration
         // before erasing the history entry and moving replacement into current.
         replacement.failed_gcm_opens = restored_failed_opens;
+        // A restored generation keeps how it was first announced.
+        replacement.chained_announcement = chained_announcement
+            || history->generations[restored].slot.chained_announcement;
         const std::size_t removed = restored + 1U;
         // The restored generation keeps the positions it already received
         // and its place in the generation order.
@@ -1228,6 +1234,9 @@ Error CryptoSession::clone_transmit_keys_to_receive() noexcept
     if (result != Error::none) return result;
     result = clone_key(transmit_odd_, receive_odd_);
     if (result != Error::none) return result;
+    // Locally generated keys are this session's own by construction.
+    receive_even_.chained_announcement = receive_even_.ready();
+    receive_odd_.chained_announcement = receive_odd_.ready();
     ++receive_install_batch_;
     receive_even_history_.current_install_batch = receive_install_batch_;
     receive_odd_history_.current_install_batch = receive_install_batch_;
@@ -1909,12 +1918,24 @@ Error CryptoSession::accept_key_material(std::span<const std::byte> request,
         && !matches_current(EncryptionKey::even, even_key);
     const bool fresh_odd = has_odd && !replays_odd
         && !matches_current(EncryptionKey::odd, odd_key);
+    // AES-GCM marks a generation as received only after a tag verified, which
+    // proves the peer holds that key. AES-CTR marks it after any DATA with
+    // the selector, including DATA encrypted under a different key. For CTR
+    // the mark therefore counts only on a generation announced in a chain
+    // from this session's own keys. Without that limit, key material replayed
+    // from another session with the same passphrase displaces the real key,
+    // the next DATA packet marks the foreign key as received, and every later
+    // announcement that tries to restore the real key is refused for good.
+    const auto proves_received_generation = [](const KeySlot& slot) {
+        return slot.received_payload
+            && (slot.mode == CryptoMode::aes_gcm || slot.chained_announcement);
+    };
     const auto restore_would_erase_received_generation =
         [&](EncryptionKey selector, std::span<const std::byte> key) {
             const auto* current = receive_slot(selector);
             const auto* history = receive_history(selector);
             if (current == nullptr || history == nullptr
-                || current->received_payload) {
+                || proves_received_generation(*current)) {
                 return true;
             }
             for (std::size_t index = 0; index < history->size; ++index) {
@@ -1925,7 +1946,7 @@ Error CryptoSession::accept_key_material(std::span<const std::byte> request,
                     && constant_time_equal(salt, known.salt)) {
                     return false;
                 }
-                if (known.received_payload) {
+                if (proves_received_generation(known)) {
                     return true;
                 }
             }
@@ -1954,14 +1975,19 @@ Error CryptoSession::accept_key_material(std::span<const std::byte> request,
         provider_.secure_erase(salt);
         return reject(Error::cryptographic_failure, CryptoState::bad_secret);
     }
+    // Evaluated before either installation changes the current slots.
+    const bool chained_announcement =
+        (!receive_even_.ready() && !receive_odd_.ready())
+        || (has_even && matches_current(EncryptionKey::even, even_key))
+        || (has_odd && matches_current(EncryptionKey::odd, odd_key));
     ++receive_install_batch_;
     if (has_even) {
-        result = install_receive_key(
-            EncryptionKey::even, even_key, salt, selection.effective_mode);
+        result = install_receive_key(EncryptionKey::even, even_key, salt,
+            selection.effective_mode, chained_announcement);
     }
     if (result == Error::none && has_odd) {
-        result = install_receive_key(
-            EncryptionKey::odd, odd_key, salt, selection.effective_mode);
+        result = install_receive_key(EncryptionKey::odd, odd_key, salt,
+            selection.effective_mode, chained_announcement);
     }
     if (result != Error::none) {
         provider_.secure_erase(kek);

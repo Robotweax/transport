@@ -4166,6 +4166,137 @@ TEST(crypto_session_recovers_rotation_after_foreign_key_material)
     }
 }
 
+TEST(crypto_session_ctr_recovers_when_data_follows_replayed_key_material)
+{
+    // Replayed key material that this session no longer remembers, or never
+    // saw, unwraps correctly under the shared passphrase and displaces the
+    // real receive key. AES-CTR cannot tell payloads apart, so DATA arriving
+    // next is "received" under the replayed key. That must not stop the
+    // sender's next announcement from restoring the real key and installing
+    // its successor.
+    enum class Replay {
+        foreign_initial, // another session's handshake key material
+        foreign_rotation, // another session's two-key announcement
+        own_initial_beyond_history, // this session's own, aged out
+    };
+    for (const auto replay : {Replay::foreign_initial, Replay::foreign_rotation,
+             Replay::own_initial_beyond_history}) {
+        const CryptoConfiguration configuration {
+            .passphrase = "replayed material then data",
+            .mode = CryptoMode::aes_ctr,
+            .enable_aes_gcm = true,
+            .refresh_rate_packets = 5,
+            .preannouncement_packets = 1,
+        };
+        CryptoSession sender {configuration};
+        CryptoSession receiver {configuration};
+        CryptoSession foreign {configuration};
+        REQUIRE_EQ(sender.start_initiator(), Error::none);
+        const auto initial = sender.pending_key_material();
+        const std::vector<std::byte> own_initial {
+            initial.begin(), initial.end()};
+        REQUIRE_EQ(receiver.accept_key_material(initial, false), Error::none);
+        REQUIRE_EQ(sender.acknowledge_key_material(
+                       receiver.key_material_response(), false),
+            Error::none);
+        std::uint32_t next_sequence = 0;
+        std::size_t corrupted = 0;
+        std::size_t announcements = 0;
+        std::size_t refused_announcements = 0;
+        const auto announce = [&] {
+            REQUIRE_EQ(sender.prepare_rotation(), Error::none);
+            const auto request = sender.pending_key_material();
+            if (request.empty()) {
+                return;
+            }
+            if (receiver.accept_key_material(request, false) != Error::none) {
+                ++refused_announcements;
+                return;
+            }
+            REQUIRE_EQ(sender.acknowledge_key_material(
+                           receiver.key_material_response(), false),
+                Error::none);
+            ++announcements;
+        };
+        const auto send_packet = [&] {
+            const SequenceNumber sequence {next_sequence};
+            const std::array<std::byte, 4> clear {std::byte {42},
+                std::byte {7}, std::byte {9},
+                static_cast<std::byte>(next_sequence)};
+            std::array<std::byte, 4> encrypted {}, decrypted {};
+            EncryptionKey key = EncryptionKey::none;
+            REQUIRE_EQ(
+                sender.encrypt(sequence, clear, encrypted, key), Error::none);
+            const bool delivered =
+                receiver.decrypt(key, sequence, encrypted, decrypted)
+                == Error::none;
+            if (!delivered || decrypted != clear) {
+                ++corrupted;
+            }
+            if (delivered) {
+                receiver.note_accepted_receive_sequence(sequence);
+            }
+            REQUIRE_EQ(sender.note_data_packet_sent(), Error::none);
+            ++next_sequence;
+        };
+        send_packet();
+        send_packet();
+        if (replay == Replay::own_initial_beyond_history) {
+            // Age the initial material out of both bounded histories and
+            // stop on the even selector with a rotation not yet due.
+            do {
+                announce();
+                send_packet();
+            } while (announcements < 32U
+                || sender.active_sender_key() != EncryptionKey::even
+                || sender.packets_on_active_key() != 1U);
+        }
+        REQUIRE_EQ(corrupted, 0U);
+        REQUIRE_EQ(refused_announcements, 0U);
+
+        std::vector<std::byte> replayed = own_initial;
+        if (replay != Replay::own_initial_beyond_history) {
+            REQUIRE_EQ(foreign.start_initiator(), Error::none);
+            if (replay == Replay::foreign_rotation) {
+                REQUIRE_EQ(foreign.acknowledge_key_material(
+                               foreign.pending_key_material(), false),
+                    Error::none);
+                for (int packet = 0; packet < 4; ++packet) {
+                    REQUIRE_EQ(foreign.note_data_packet_sent(), Error::none);
+                }
+                REQUIRE_EQ(foreign.prepare_rotation(), Error::none);
+            }
+            const auto material = foreign.pending_key_material();
+            REQUIRE(!material.empty());
+            replayed.assign(material.begin(), material.end());
+        }
+        REQUIRE_EQ(receiver.accept_key_material(replayed, false), Error::none);
+        // DATA under the displaced key, before the sender's next
+        // announcement. It is lost: CTR delivers it as wrong plaintext.
+        send_packet();
+        REQUIRE_EQ(corrupted, 1U);
+
+        // Four further rotations. The sender's first announcement repairs
+        // the session, and none is refused.
+        const std::size_t before = announcements;
+        while (announcements < before + 4U) {
+            REQUIRE(next_sequence < 400U);
+            announce();
+            REQUIRE_EQ(refused_announcements, 0U);
+            send_packet();
+        }
+        // Only DATA sent before that first announcement was lost.
+        REQUIRE(corrupted <= 3U);
+        const std::size_t settled = corrupted;
+        for (int packet = 0; packet < 10; ++packet) {
+            announce();
+            send_packet();
+        }
+        REQUIRE_EQ(corrupted, settled);
+        REQUIRE_EQ(refused_announcements, 0U);
+    }
+}
+
 TEST(crypto_session_preserves_receive_keys_when_material_changes_key_identity)
 {
     for (const CryptoMode mode : {CryptoMode::aes_ctr, CryptoMode::aes_gcm}) {

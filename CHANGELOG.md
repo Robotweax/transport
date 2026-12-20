@@ -6,6 +6,16 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- AES-CTR: a replayed `KMREQ` followed by DATA no longer stops key rotation
+  for the rest of the session. Key material from another session with the same
+  passphrase, or this session's own from beyond the bounded history, displaced
+  the real receive key; the next DATA packet then marked the replayed key as
+  received, and the rollback guard refused every later announcement that
+  tried to restore the real key. Payload was delivered as wrong plaintext and
+  the sender ran out of key budget. The guard now counts AES-CTR reception
+  only on a generation announced in a chain from the session's own keys, so
+  the sender's next announcement repairs the session. AES-GCM and the existing
+  refusal to roll back a live key are unchanged.
 - PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): the listener now requires
   its SYN cookie before it opens a setup slot. An `M1` addressed to any socket
   ID other than the discovery ID skipped the cookie check, so a source that
