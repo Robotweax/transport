@@ -846,8 +846,6 @@ int get_socket_option(
             value, value_size, options.group_commit_timeout_milliseconds);
     case SRTO_ROBOTWEAX_PEERAUTH_KEY:
     case SRTO_ROBOTWEAX_PEERAUTH_SIGNER:
-    case SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS:
-    case SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY:
     case SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS:
     case SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED:
         return unsupported_option();
@@ -2212,45 +2210,6 @@ static int set_socket_option_value(
             : error == Error::unsupported ? unsupported_option()
                                           : invalid_parameter();
     }
-    case SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS: {
-#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
-        if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
-            return unsupported_option();
-        std::int32_t parsed = 0;
-        if (!read_value(value, value_size, parsed) || parsed < -1
-            || parsed > 255)
-            return invalid_parameter();
-        if (parsed < 0) {
-            socket.native_options.set_peer_auth_test_m1_flags_override(
-                std::nullopt);
-        } else {
-            socket.native_options.set_peer_auth_test_m1_flags_override(
-                static_cast<std::uint8_t>(parsed));
-        }
-        return 0;
-#else
-        return unsupported_option();
-#endif
-    }
-    case SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY: {
-#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
-        if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
-            return unsupported_option();
-        if (value == nullptr && value_size != 0)
-            return invalid_parameter();
-        const auto bytes = value_size == 0
-            ? std::span<const std::byte> {}
-            : std::span {static_cast<const std::byte*>(value),
-                  static_cast<std::size_t>(value_size)};
-        const auto error =
-            socket.native_options.set_peer_auth_test_proof_key(bytes);
-        return error == Error::none       ? 0
-            : error == Error::unsupported ? unsupported_option()
-                                          : invalid_parameter();
-#else
-        return unsupported_option();
-#endif
-    }
     case SRTO_ROBOTWEAX_PEERAUTH_OFFERED:
     case SRTO_ROBOTWEAX_PEERAUTH_OFFERED_FLAGS:
     case SRTO_ROBOTWEAX_PEERAUTH_PEER:
@@ -2708,6 +2667,39 @@ static int set_socket_option_value(
     case SRTO_RCVKMSTATE:
         return unsupported_option();
     default:
+#ifdef ROBOTWEAX_SRT_PUBLIC_TEST_HOOKS
+        if (option == SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS) {
+            if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
+                return unsupported_option();
+            std::int32_t parsed = 0;
+            if (!read_value(value, value_size, parsed) || parsed < -1
+                || parsed > 255)
+                return invalid_parameter();
+            if (parsed < 0) {
+                socket.native_options.set_peer_auth_test_m1_flags_override(
+                    std::nullopt);
+            } else {
+                socket.native_options.set_peer_auth_test_m1_flags_override(
+                    static_cast<std::uint8_t>(parsed));
+            }
+            return 0;
+        }
+        if (option == SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY) {
+            if (socket.state == SRTS_CLOSING || socket.state == SRTS_CLOSED)
+                return unsupported_option();
+            if (value == nullptr && value_size != 0)
+                return invalid_parameter();
+            const auto bytes = value_size == 0
+                ? std::span<const std::byte> {}
+                : std::span {static_cast<const std::byte*>(value),
+                      static_cast<std::size_t>(value_size)};
+            const auto error =
+                socket.native_options.set_peer_auth_test_proof_key(bytes);
+            return error == Error::none       ? 0
+                : error == Error::unsupported ? unsupported_option()
+                                              : invalid_parameter();
+        }
+#endif
         return unsupported_option();
     }
 }
