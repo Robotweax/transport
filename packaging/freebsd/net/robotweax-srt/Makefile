@@ -17,8 +17,7 @@ GH_PROJECT=	transport
 USE_LDCONFIG=	yes
 
 CMAKE_ARGS=	-DROBOTWEAX_SRT_INSTALL_LAYOUT=namespaced \
-		-DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl \
-		-DROBOTWEAX_SRT_ENABLE_PQC=OFF
+		-DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl
 CMAKE_ON=	BUILD_SHARED_LIBS
 CMAKE_OFF=	ROBOTWEAX_SRT_BUILD_BENCHMARKS \
 		ROBOTWEAX_SRT_BUILD_EXAMPLES \
@@ -32,6 +31,15 @@ DOCSDIR=	${PREFIX}/share/doc/robotweax_srt
 PORTDOCS=	*
 
 OPTIONS_DEFINE=	DOCS
+
+.include <bsd.port.options.mk>
+
+# Base OpenSSL on FreeBSD 15+ is 3.5 or later; FreeBSD 14 base OpenSSL is 3.0.
+.if ${OPSYS} == FreeBSD && ${OSVERSION} >= 1500000
+CMAKE_ARGS+=	-DROBOTWEAX_SRT_ENABLE_PQC=ON
+.else
+CMAKE_ARGS+=	-DROBOTWEAX_SRT_ENABLE_PQC=OFF
+.endif
 
 # Install pkg-config metadata in libdata/pkgconfig per hier(7). Keeping the
 # path relative keeps the generated ${pcfiledir}-based prefix correct.

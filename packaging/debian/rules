@@ -1,6 +1,25 @@
 #!/usr/bin/make -f
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
+# Pin PQC deterministically by target release (never AUTO): Debian/Raspbian 13+
+# and Ubuntu 26.04+ ship OpenSSL >= 3.5; older releases such as Ubuntu 24.04
+# ship OpenSSL 3.0 and build without PQC.
+OS_ID := $(shell . /etc/os-release 2>/dev/null && printf '%s' "$$ID")
+OS_VERSION_ID := $(shell . /etc/os-release 2>/dev/null && printf '%s' "$$VERSION_ID")
+ifeq ($(OS_ID),ubuntu)
+ROBOTWEAX_PQC_TARGET := $(shell if dpkg --compare-versions "$(OS_VERSION_ID)" ge 26.04; then printf ON; else printf OFF; fi)
+else ifneq ($(filter debian raspbian,$(OS_ID)),)
+ROBOTWEAX_PQC_TARGET := $(shell if [ -z "$(OS_VERSION_ID)" ] || dpkg --compare-versions "$(OS_VERSION_ID)" ge 13; then printf ON; else printf OFF; fi)
+else
+ROBOTWEAX_PQC_TARGET := OFF
+endif
+
+ifeq ($(ROBOTWEAX_PQC_TARGET),ON)
+ROBOTWEAX_PQC_CMAKE_FLAG := -DROBOTWEAX_SRT_ENABLE_PQC=ON
+else
+ROBOTWEAX_PQC_CMAKE_FLAG := -DROBOTWEAX_SRT_ENABLE_PQC=OFF
+endif
+
 %:
 	dh $@ --buildsystem=cmake
 
@@ -15,7 +34,7 @@ override_dh_auto_configure:
 		-DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF \
 		-DROBOTWEAX_SRT_WARNINGS_AS_ERRORS=OFF \
 		-DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl \
-		-DROBOTWEAX_SRT_ENABLE_PQC=OFF
+		$(ROBOTWEAX_PQC_CMAKE_FLAG)
 
 override_dh_auto_install:
 	dh_auto_install --destdir=debian/tmp
