@@ -1510,3 +1510,138 @@ TEST(peerauth_v2_live_caller_multi_pin_rollover_and_expired_binding_set)
         SRT_ERROR);
     REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ESECFAIL);
 }
+
+TEST(peerauth_v2_live_caller_multi_pin_connects_over_a_slow_path)
+{
+    // The listener holds the first of two trusted pins, and every datagram
+    // takes 300 ms each way, so its replies arrive after the caller has
+    // started the attempt for the second pin. The first attempt must still
+    // complete: each pin attempt is a separate setup on the listener.
+    SrtSessionGuard guard;
+    CryptoProvider& provider = default_crypto_provider();
+    const SuiteId suite = SuiteId::x25519_mlkem768_sha384;
+    const auto caller_id = make_seed_identity(provider, suite);
+    const auto listener_id = make_seed_identity(provider, suite);
+    const auto other_id = make_seed_identity(provider, suite);
+
+    auto make_entry = [](const PeerCredentialsV2& creds) {
+        SimBindingKeyEntry2 entry {};
+        entry.key_id = creds.key_id();
+        entry.suite_id = creds.suite_id();
+        entry.static_pk_t.assign(creds.static_public_key_t().begin(),
+            creds.static_public_key_t().end());
+        entry.static_ek_pq.assign(creds.static_encapsulation_key_pq().begin(),
+            creds.static_encapsulation_key_pq().end());
+        return entry;
+    };
+
+    const SRTSOCKET listener = guard.make_socket();
+    const SRTSOCKET caller = guard.make_socket();
+    configure_seed_endpoint(listener, listener_id, *caller_id.creds);
+    // Start from a working single-pin setup, then widen the trusted set.
+    configure_seed_endpoint(caller, caller_id, *listener_id.creds);
+    set_live_option(caller, SRTO_CONNTIMEO, 10000);
+    for (const auto socket : {listener, caller}) {
+        set_live_option(socket, SRTO_RCVTIMEO, 5000);
+    }
+
+    SimBindingSet2 bset {};
+    bset.workspace_id = "ws-live-slow-path";
+    bset.binding_set_id = "bs-live-slow-path";
+    bset.binding_generation = 1ULL;
+    bset.state = sim_binding_set_state_active;
+    bset.not_after_unix_sec =
+        static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count())
+        + 3600ULL;
+    bset.keys = {make_entry(*listener_id.creds), make_entry(*other_id.creds)};
+    std::vector<std::byte> bset_blob;
+    REQUIRE_EQ(
+        serialize_sim_binding_set_2(provider, bset, bset_blob), Error::none);
+    REQUIRE_EQ(srt_setsockflag(caller, SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED,
+                   bset_blob.data(), static_cast<int>(bset_blob.size())),
+        0);
+
+    auto addr = bind_ipv4_loopback(listener);
+    REQUIRE_EQ(srt_listen(listener, 2), 0);
+    const auto server = IpEndpoint::loopback(ntohs(addr.sin_port));
+    UdpSocket relay;
+    REQUIRE_EQ(relay.bind(IpEndpoint::loopback()), Error::none);
+    const auto bound = relay.local_endpoint();
+    REQUIRE(bound);
+    addr.sin_port = htons(bound.endpoint.port);
+
+    std::jthread forward([&](std::stop_token stop) {
+        struct Held {
+            std::chrono::steady_clock::time_point release;
+            std::vector<std::byte> bytes;
+            bool to_server = false;
+        };
+        std::vector<Held> held;
+        IpEndpoint client {};
+        std::array<std::byte, 65536> packet {};
+        while (!stop.stop_requested()) {
+            if (relay.wait_readable(5).ready) {
+                const auto result = relay.receive_from(packet);
+                if (result && result.bytes_transferred != 0U) {
+                    const bool reverse = result.peer == server;
+                    if (!reverse) {
+                        client = result.peer;
+                    }
+                    held.push_back(Held {std::chrono::steady_clock::now()
+                            + std::chrono::milliseconds(300),
+                        std::vector<std::byte>(packet.begin(),
+                            packet.begin()
+                                + static_cast<std::ptrdiff_t>(
+                                    result.bytes_transferred)),
+                        !reverse});
+                }
+            }
+            const auto now = std::chrono::steady_clock::now();
+            std::size_t sent = 0U;
+            while (sent < held.size() && held[sent].release <= now) {
+                (void)relay.send_to(held[sent].bytes,
+                    held[sent].to_server ? server : client);
+                ++sent;
+            }
+            held.erase(held.begin(),
+                held.begin() + static_cast<std::ptrdiff_t>(sent));
+        }
+    });
+
+    std::atomic<SRTSOCKET> accepted {SRT_INVALID_SOCK};
+    std::thread accept_thread([&] {
+        accepted.store(srt_accept(listener, nullptr, nullptr));
+    });
+    const int rc = srt_connect(caller, reinterpret_cast<const sockaddr*>(&addr),
+        static_cast<int>(sizeof(addr)));
+    if (rc != 0) {
+        SRTSOCKET l = listener;
+        guard.close_now(l);
+    }
+    accept_thread.join();
+    REQUIRE_EQ(rc, 0);
+    const SRTSOCKET child = accepted.load();
+    REQUIRE(child != SRT_INVALID_SOCK);
+    guard.track(child);
+
+    std::array<std::uint8_t, 32> peer_kid {};
+    int peer_kid_len = static_cast<int>(peer_kid.size());
+    REQUIRE_EQ(srt_getsockflag(caller, SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID,
+                   peer_kid.data(), &peer_kid_len),
+        0);
+    REQUIRE_EQ(peer_kid_len, 32);
+    REQUIRE(
+        std::memcmp(peer_kid.data(), listener_id.creds->key_id().data(), 32U)
+        == 0);
+
+    constexpr char msg[] = "slow-path-ok";
+    REQUIRE_EQ(srt_send(caller, msg, static_cast<int>(sizeof(msg))),
+        static_cast<int>(sizeof(msg)));
+    std::array<char, 1500> rx {};
+    REQUIRE_EQ(srt_recv(child, rx.data(), static_cast<int>(rx.size())),
+        static_cast<int>(sizeof(msg)));
+    REQUIRE_EQ(std::memcmp(rx.data(), msg, sizeof(msg)), 0);
+}

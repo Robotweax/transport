@@ -761,9 +761,6 @@ private:
     [[nodiscard]] Error init_operational_session(
         const Hsv5EnvelopeNegotiation& m1_neg,
         const Hsv5EnvelopeNegotiation& m2_neg) noexcept;
-    [[nodiscard]] bool build_caller_m1_for_current_pin(
-        TimePoint now, Result& result, bool is_rotation) noexcept;
-    void erase_caller_attempt_secrets() noexcept;
     void erase_ephemeral_and_secrets() noexcept;
     void fail(Error err, Result& result, std::int32_t rej = 0) noexcept;
 
@@ -802,13 +799,6 @@ private:
     Digest384 verified_m3_confirm_ {};
     bool has_verified_m3_confirm_ = false;
     std::uint8_t peer_acked_bitmap_ = 0U;
-
-    std::vector<std::size_t> caller_candidate_pins_;
-    std::size_t caller_pin_index_ = 0U;
-    std::size_t caller_m1_retries_on_current_pin_ = 0U;
-    std::size_t caller_retries_before_rotate_ = 1U;
-    std::size_t caller_pin_rotations_ = 0U;
-    std::size_t caller_max_pin_rotations_ = 0U;
 
     std::size_t unverified_rejection_count_ = 0U;
     std::size_t malformed_m3_count_ = 0U;

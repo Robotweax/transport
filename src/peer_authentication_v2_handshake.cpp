@@ -456,7 +456,7 @@ PeerAuthenticationV2Handshake::~PeerAuthenticationV2Handshake()
     abort();
 }
 
-void PeerAuthenticationV2Handshake::erase_caller_attempt_secrets() noexcept
+void PeerAuthenticationV2Handshake::erase_ephemeral_and_secrets() noexcept
 {
     if (nonce_registered_ && config_.outbound_nonce_registry != nullptr) {
         config_.outbound_nonce_registry->unregister_nonce(nonce_c_);
@@ -467,11 +467,6 @@ void PeerAuthenticationV2Handshake::erase_caller_attempt_secrets() noexcept
     eph_pq_c_.reset();
     provider_.secure_erase(z_stat_l_);
     provider_.secure_erase(z_stat_c_);
-}
-
-void PeerAuthenticationV2Handshake::erase_ephemeral_and_secrets() noexcept
-{
-    erase_caller_attempt_secrets();
     if (!config_.passphrase.empty()) {
         provider_.secure_erase(config_.passphrase);
     }
@@ -489,12 +484,6 @@ void PeerAuthenticationV2Handshake::abort() noexcept
     cached_m1_slices_.clear();
     cached_m2_slices_.clear();
     cached_m3_datagram_.clear();
-    caller_candidate_pins_.clear();
-    caller_pin_index_ = 0U;
-    caller_m1_retries_on_current_pin_ = 0U;
-    caller_retries_before_rotate_ = 1U;
-    caller_pin_rotations_ = 0U;
-    caller_max_pin_rotations_ = 0U;
     if (session_ != nullptr && !session_released_) {
         session_->erase_secrets();
     }
@@ -793,48 +782,45 @@ Error PeerAuthenticationV2Handshake::init_operational_session(
 // Caller: Fresh -> Proofs
 // ---------------------------------------------------------------------------
 
-bool PeerAuthenticationV2Handshake::build_caller_m1_for_current_pin(
-    TimePoint /*now*/, Result& result, bool is_rotation) noexcept
+PeerAuthenticationV2Handshake::Result
+PeerAuthenticationV2Handshake::start_caller(TimePoint now) noexcept
 {
-    if (caller_pin_index_ >= caller_candidate_pins_.size()) {
-        fail(Error::invalid_state, result);
-        return false;
+    Result result {};
+    if (!configured_ || !config_.is_caller || state_ != State::fresh) {
+        result.error = Error::invalid_state;
+        return result;
     }
-    const Nonce previous_nonce = nonce_c_;
-    if (is_rotation) {
-        erase_caller_attempt_secrets();
-        key_schedule_.reset();
-        assembler_.reset();
-        cached_m1_slices_.clear();
-        peer_acked_bitmap_ = 0U;
-        peer_socket_id_ = 0U;
-        m1_neg_ = Hsv5EnvelopeNegotiation {};
+    // One handshake targets one pin: the first that is not the caller's own
+    // key. A caller that trusts several keys runs one handshake per pin.
+    const TrustedPinV2* first_eligible = nullptr;
+    for (const auto& pin : config_.trusted_pins) {
+        if (config_.allow_self_key
+            || !constant_time_equal(
+                config_.local_credentials->key_id(), pin.key_id)) {
+            first_eligible = &pin;
+            break;
+        }
     }
-
-    const TrustedPinV2& target_pin =
-        config_.trusted_pins[caller_candidate_pins_[caller_pin_index_]];
-    if (!config_.allow_self_key
-        && constant_time_equal(
-            config_.local_credentials->key_id(), target_pin.key_id)) {
+    if (first_eligible == nullptr) {
         fail(Error::invalid_key_material, result);
-        return false;
+        return result;
     }
+    const TrustedPinV2& target_pin = *first_eligible;
     matched_pin_ = &target_pin;
     peer_key_id_ = target_pin.key_id;
 
     // 1. Fresh non-zero caller nonce + anti-loopback registration.
-    Error err = generate_non_zero_nonce(
-        provider_, nonce_c_, is_rotation ? &previous_nonce : nullptr);
+    Error err = generate_non_zero_nonce(provider_, nonce_c_);
     if (err != Error::none) {
         fail(err, result);
-        return false;
+        return result;
     }
     if (config_.outbound_nonce_registry != nullptr) {
         config_.outbound_nonce_registry->register_nonce(nonce_c_);
         nonce_registered_ = true;
     }
 
-    // 2. Generate fresh ephemeral classical + ML-KEM keys for Z_eph.
+    // 2. Generate ephemeral classical + ML-KEM keys for Z_eph.
     const SuiteParameters params = suite_parameters(config_.suite_id);
     std::vector<std::byte> eph_pk_t_c;
     std::vector<std::byte> eph_ek_pq_c;
@@ -843,7 +829,7 @@ bool PeerAuthenticationV2Handshake::build_caller_m1_for_current_pin(
         eph_ek_pq_c.assign(params.pq_ek_size, std::byte {0});
     } catch (...) {
         fail(Error::cryptographic_failure, result);
-        return false;
+        return result;
     }
     if (config_.suite_id == SuiteId::x25519_mlkem768_sha384) {
         err = provider_.generate_x25519_key(eph_x_c_);
@@ -860,18 +846,18 @@ bool PeerAuthenticationV2Handshake::build_caller_m1_for_current_pin(
     }
     if (err != Error::none) {
         fail(err, result);
-        return false;
+        return result;
     }
     err = provider_.generate_mlkem_key(params.mlkem, eph_pq_c_);
     if (err != Error::none || eph_pq_c_ == nullptr) {
         fail(err == Error::none ? Error::cryptographic_failure : err, result);
-        return false;
+        return result;
     }
     std::size_t ek_written = 0U;
     err = eph_pq_c_->encapsulation_key(eph_ek_pq_c, ek_written);
     if (err != Error::none || ek_written != params.pq_ek_size) {
         fail(err == Error::none ? Error::cryptographic_failure : err, result);
-        return false;
+        return result;
     }
 
     // 3. Static encapsulation to Listener's pinned key -> Z_statL.
@@ -882,7 +868,7 @@ bool PeerAuthenticationV2Handshake::build_caller_m1_for_current_pin(
         auth_pk_t_to_l, ct_pq_stat_l, z_stat_l_);
     if (err != Error::none) {
         fail(err, result);
-        return false;
+        return result;
     }
 
     // 4. Encode M1_body and fragment into 0x7f1a HSv5 CONCLUSION slices.
@@ -901,14 +887,14 @@ bool PeerAuthenticationV2Handshake::build_caller_m1_for_current_pin(
     err = encode_m1_body(m1, m1_wire);
     if (err != Error::none) {
         fail(err, result);
-        return false;
+        return result;
     }
 
     std::vector<std::byte> companions;
     err = build_slice0_companion_exts(true, companions);
     if (err != Error::none) {
         fail(err, result);
-        return false;
+        return result;
     }
     const auto cif = build_hsv5_cif(
         hsv5_request_conclusion, local_socket_id_, validated_cookie_);
@@ -918,7 +904,7 @@ bool PeerAuthenticationV2Handshake::build_caller_m1_for_current_pin(
         tx_timestamp_seq_++, config_.mtu, 0U, frag);
     if (err != Error::none) {
         fail(err, result);
-        return false;
+        return result;
     }
 
     // 5. Parse our own canonical Slice-0 hsv5_env_M1, build ctx_hdr & T_1.
@@ -928,14 +914,14 @@ bool PeerAuthenticationV2Handshake::build_caller_m1_for_current_pin(
         frag.hsv5_env, 0x0001U, group_profile, m1_neg_);
     if (err != Error::none) {
         fail(err, result);
-        return false;
+        return result;
     }
     Digest384 group_ctx {};
     err = compute_group_context_for_m1(
         provider_, group_profile, m1_neg_, group_ctx);
     if (err != Error::none) {
         fail(err, result);
-        return false;
+        return result;
     }
     std::array<std::byte, context_header_size> ctx_hdr {};
     err = build_context_header(local_socket_id_,
@@ -943,94 +929,26 @@ bool PeerAuthenticationV2Handshake::build_caller_m1_for_current_pin(
         ctx_hdr);
     if (err != Error::none) {
         fail(err, result);
-        return false;
+        return result;
     }
     Digest384 t1 {};
     err = key_schedule_.compute_t1(ctx_hdr, frag.hsv5_env, m1_wire, t1);
     if (err != Error::none) {
         fail(err, result);
-        return false;
+        return result;
     }
 
     cached_m1_slices_ = std::move(frag.datagrams);
-    try {
-        result.outgoing = cached_m1_slices_;
-    } catch (...) {
-        fail(Error::cryptographic_failure, result);
-        return false;
-    }
-    return true;
-}
-
-PeerAuthenticationV2Handshake::Result
-PeerAuthenticationV2Handshake::start_caller(TimePoint now) noexcept
-{
-    Result result {};
-    if (!configured_ || !config_.is_caller || state_ != State::fresh) {
-        result.error = Error::invalid_state;
-        return result;
-    }
-
-    caller_candidate_pins_.clear();
-    try {
-        caller_candidate_pins_.reserve(config_.trusted_pins.size());
-        for (std::size_t i = 0U; i < config_.trusted_pins.size(); ++i) {
-            const auto& pin = config_.trusted_pins[i];
-            if (!config_.allow_self_key
-                && constant_time_equal(
-                    config_.local_credentials->key_id(), pin.key_id)) {
-                continue;
-            }
-            bool duplicate = false;
-            for (const std::size_t prev : caller_candidate_pins_) {
-                if (constant_time_equal(
-                        config_.trusted_pins[prev].key_id, pin.key_id)) {
-                    duplicate = true;
-                    break;
-                }
-            }
-            if (!duplicate) {
-                caller_candidate_pins_.push_back(i);
-            }
-        }
-    } catch (...) {
-        fail(Error::cryptographic_failure, result);
-        return result;
-    }
-    if (caller_candidate_pins_.empty()) {
-        fail(Error::invalid_key_material, result);
-        return result;
-    }
-
-    caller_pin_index_ = 0U;
-    caller_m1_retries_on_current_pin_ = 0U;
-    caller_pin_rotations_ = 0U;
-    if (caller_candidate_pins_.size() > 1U) {
-        const auto total_slots = std::max<std::int64_t>(
-            1, config_.connect_timeout / flight_retry_interval);
-        const auto pin_count =
-            static_cast<std::int64_t>(caller_candidate_pins_.size());
-        // Allow one cached M1 retransmission per pin when connect_timeout fits
-        // two sends per pin; otherwise advance after one send so every pin is
-        // tried before setup_deadline_.
-        caller_retries_before_rotate_ =
-            (total_slots >= pin_count * 2) ? 1U : 0U;
-        caller_max_pin_rotations_ =
-            std::min<std::size_t>(caller_candidate_pins_.size() * 2U - 1U,
-                max_sim_binding_set_active_keys * 2U);
-    } else {
-        caller_retries_before_rotate_ = 0U;
-        caller_max_pin_rotations_ = 0U;
-    }
-
-    if (!build_caller_m1_for_current_pin(now, result, false)) {
-        return result;
-    }
-
     state_ = State::proofs;
     last_progress_ = now;
     setup_deadline_ = now + config_.connect_timeout;
     next_flight_retry_ = now + flight_retry_interval;
+    try {
+        result.outgoing = cached_m1_slices_;
+    } catch (...) {
+        fail(Error::cryptographic_failure, result);
+        return result;
+    }
     result.state_changed = true;
     result.made_progress = true;
     return result;
@@ -2207,27 +2125,9 @@ PeerAuthenticationV2Handshake::Result PeerAuthenticationV2Handshake::tick(
         return result;
     }
 
-    // Caller Proofs: retransmit unacked cached M1 slices, or advance to the
-    // next eligible trusted pin with a fresh nonce and ephemeral keys once
-    // the current pin's silent-drop retry budget expires before any SLICE_ACK
-    // or M2 arrives.
+    // Caller Proofs: retransmit unacked cached M1 slices (zero new KEM work).
     if (config_.is_caller && state_ == State::proofs
         && now >= next_flight_retry_) {
-        if (caller_candidate_pins_.size() > 1U && peer_acked_bitmap_ == 0U
-            && !assembler_.initialized()
-            && caller_pin_rotations_ < caller_max_pin_rotations_
-            && caller_m1_retries_on_current_pin_
-                >= caller_retries_before_rotate_) {
-            caller_pin_index_ =
-                (caller_pin_index_ + 1U) % caller_candidate_pins_.size();
-            ++caller_pin_rotations_;
-            caller_m1_retries_on_current_pin_ = 0U;
-            if (!build_caller_m1_for_current_pin(now, result, true)) {
-                return result;
-            }
-            next_flight_retry_ = now + flight_retry_interval;
-            return result;
-        }
         for (std::size_t i = 0U; i < cached_m1_slices_.size(); ++i) {
             if ((peer_acked_bitmap_ & static_cast<std::uint8_t>(1U << i))
                 == 0U) {
@@ -2239,7 +2139,6 @@ PeerAuthenticationV2Handshake::Result PeerAuthenticationV2Handshake::tick(
                 }
             }
         }
-        ++caller_m1_retries_on_current_pin_;
         next_flight_retry_ = now + flight_retry_interval;
         return result;
     }

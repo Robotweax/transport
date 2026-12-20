@@ -1393,7 +1393,7 @@ TEST(peerauth_v2_setup_context_pool_opens_no_slot_when_new_setup_is_refused)
     REQUIRE_EQ(pool.active_count(), 1U);
 }
 
-TEST(peerauth_v2_caller_multi_pin_rollover_and_self_key_filtering)
+TEST(peerauth_v2_caller_targets_first_pin_that_is_not_its_own_key)
 {
     CryptoProvider& provider = default_crypto_provider();
     const TimePoint t0 = SteadyClock::now();
@@ -1402,118 +1402,18 @@ TEST(peerauth_v2_caller_multi_pin_rollover_and_self_key_filtering)
         | mode_flag_acp1_required | mode_flag_psk_empty
         | mode_flag_caller_tx_data | mode_flag_listener_tx_data;
 
-    std::shared_ptr<const PeerCredentialsV2> old_listener_creds;
-    REQUIRE_EQ(MemoryPeerCredentialsV2::generate(provider,
-                   SuiteId::x25519_mlkem768_sha384, old_listener_creds),
-        Error::none);
-    TrustedPinV2 old_listener_pin {};
-    REQUIRE_EQ(TrustedPinV2::create(provider, SuiteId::x25519_mlkem768_sha384,
-                   old_listener_creds->static_public_key_t(),
-                   old_listener_creds->static_encapsulation_key_pq(),
-                   old_listener_pin),
-        Error::none);
-
-    auto decode_m1_prefix = [](std::span<const std::byte> slice0) {
+    auto m1_listener_key = [](std::span<const std::byte> slice0) {
         ParsedV2HandshakeDatagram parsed {};
         REQUIRE_EQ(decode_v2_handshake_datagram(slice0, parsed), Error::none);
         REQUIRE_EQ(parsed.slice_header.msg_type, SliceMessageType::m1);
         REQUIRE_EQ(parsed.slice_header.slice_idx, 0U);
         M1Prefix prefix {};
         REQUIRE_EQ(parse_m1_prefix(parsed.slice_body, prefix), Error::none);
-        return prefix;
+        return prefix.key_id_l;
     };
 
-    const PeerEndpointKey endpoint {
-        NormalizedPeerAddress::from_ipv4({192, 0, 2, 55}), 5500U};
-
-    // 1. Key rollover: caller trusts {old_listener_pin, active_listener_pin}
-    //    while listener holds active_listener_creds. Caller retries old pin
-    //    once (250ms), then rotates at 500ms with fresh nonce and ephemeral
-    //    keys and completes the handshake.
-    {
-        SetupPoolConfigV2 pool_cfg {};
-        pool_cfg.listener_template = make_listener_cfg(
-            pair, SuiteId::x25519_mlkem768_sha384, flags, {}, 0x50006001U);
-        SetupContextPoolV2 pool(provider);
-        REQUIRE_EQ(pool.configure(pool_cfg), Error::none);
-
-        HandshakeV2Config c_cfg =
-            make_caller_cfg(pair, SuiteId::x25519_mlkem768_sha384, flags, {},
-                0x10006001U, 0x50006001U, 0xbb000001U);
-        c_cfg.trusted_pins = {old_listener_pin, pair.listener_pin};
-
-        PeerAuthenticationV2Handshake caller(provider);
-        REQUIRE_EQ(caller.configure(c_cfg), Error::none);
-
-        const auto attempt0 = caller.start_caller(t0);
-        REQUIRE_EQ(attempt0.error, Error::none);
-        REQUIRE(attempt0.outgoing.size() >= 2U);
-        const auto p0 = decode_m1_prefix(attempt0.outgoing[0]);
-        REQUIRE_EQ(p0.key_id_l, old_listener_pin.key_id);
-
-        // Listener drops attempt 0 with zero asymmetric work.
-        const auto d0 = pool.dispatch(endpoint, attempt0.outgoing[0], t0,
-            SetupContextPoolV2::NewSetup::allowed);
-        REQUIRE(d0.dropped_zero_work);
-        REQUIRE_EQ(pool.active_count(), 0U);
-
-        // First retry at +250ms re-sends the cached M1 for old_listener_pin.
-        const auto retry0 = caller.tick(t0 + std::chrono::milliseconds(250));
-        REQUIRE_EQ(retry0.error, Error::none);
-        REQUIRE_EQ(retry0.outgoing.size(), attempt0.outgoing.size());
-        const auto p0_retry = decode_m1_prefix(retry0.outgoing[0]);
-        REQUIRE_EQ(p0_retry.key_id_l, old_listener_pin.key_id);
-        REQUIRE_EQ(p0_retry.nonce_c, p0.nonce_c);
-
-        // Second retry at +500ms rotates to pair.listener_pin with a fresh
-        // nonce and fresh M1 ciphertext/ephemeral keys.
-        const auto attempt1 = caller.tick(t0 + std::chrono::milliseconds(500));
-        REQUIRE_EQ(attempt1.error, Error::none);
-        REQUIRE(attempt1.outgoing.size() >= 2U);
-        const auto p1 = decode_m1_prefix(attempt1.outgoing[0]);
-        REQUIRE_EQ(p1.key_id_l, pair.listener_pin.key_id);
-        REQUIRE(p1.nonce_c != p0.nonce_c);
-        REQUIRE(attempt1.outgoing[0] != attempt0.outgoing[0]);
-
-        // Drive rotated M1 through the listener pool to full Connected state.
-        TimePoint t = t0 + std::chrono::milliseconds(500);
-        std::vector<std::vector<std::byte>> to_pool = attempt1.outgoing;
-        std::shared_ptr<PeerAuthenticationV2Session> listener_session;
-        for (int round = 0; round < 16; ++round) {
-            t += std::chrono::milliseconds(5);
-            std::vector<std::vector<std::byte>> to_caller;
-            for (const auto& pkt : to_pool) {
-                auto dr = pool.dispatch(
-                    endpoint, pkt, t, SetupContextPoolV2::NewSetup::allowed);
-                REQUIRE(!dr.dropped_zero_work);
-                if (dr.connected) {
-                    listener_session = dr.session;
-                }
-                for (auto& out : dr.outgoing) {
-                    to_caller.push_back(std::move(out));
-                }
-            }
-            to_pool.clear();
-            for (const auto& pkt : to_caller) {
-                auto cr = caller.receive(pkt, t);
-                REQUIRE(!cr.failed);
-                for (auto& out : cr.outgoing) {
-                    to_pool.push_back(std::move(out));
-                }
-            }
-            if (caller.connected() && listener_session != nullptr) {
-                break;
-            }
-        }
-        REQUIRE(caller.connected());
-        REQUIRE(listener_session != nullptr);
-        REQUIRE_EQ(caller.peer_key_id(), pair.listener_pin.key_id);
-        REQUIRE_EQ(listener_session->peer_key_id(), pair.caller_pin.key_id);
-    }
-
-    // 2. Shared fleet binding set containing caller's own key first: with
-    //    allow_self_key == false, caller skips its own key and immediately
-    //    targets pair.listener_pin on attempt 0.
+    // A shared fleet binding set lists the caller's own key first. With
+    // allow_self_key off the caller skips it and targets the listener's pin.
     {
         HandshakeV2Config c_cfg =
             make_caller_cfg(pair, SuiteId::x25519_mlkem768_sha384, flags, {},
@@ -1526,69 +1426,22 @@ TEST(peerauth_v2_caller_multi_pin_rollover_and_self_key_filtering)
         const auto m1 = caller.start_caller(t0);
         REQUIRE_EQ(m1.error, Error::none);
         REQUIRE(!m1.outgoing.empty());
-        const auto p = decode_m1_prefix(m1.outgoing[0]);
-        REQUIRE_EQ(p.key_id_l, pair.listener_pin.key_id);
+        REQUIRE_EQ(m1_listener_key(m1.outgoing[0]), pair.listener_pin.key_id);
     }
 
-    // 3. Short connect_timeout (500ms) with 2 pins: rotates after 1 send
-    //    (+250ms) so the second pin is tried before setup_deadline_.
+    // Only the caller's own key is trusted: there is nothing to target.
     {
         HandshakeV2Config c_cfg =
             make_caller_cfg(pair, SuiteId::x25519_mlkem768_sha384, flags, {},
                 0x10006003U, 0x50006003U, 0xbb000003U);
-        c_cfg.connect_timeout = std::chrono::milliseconds(500);
-        c_cfg.trusted_pins = {old_listener_pin, pair.listener_pin};
+        c_cfg.allow_self_key = false;
+        c_cfg.trusted_pins = {pair.caller_pin};
 
         PeerAuthenticationV2Handshake caller(provider);
-        REQUIRE_EQ(caller.configure(c_cfg), Error::none);
-        const auto m1 = caller.start_caller(t0);
-        REQUIRE_EQ(m1.error, Error::none);
-        REQUIRE_EQ(
-            decode_m1_prefix(m1.outgoing[0]).key_id_l, old_listener_pin.key_id);
-
-        const auto rotated = caller.tick(t0 + std::chrono::milliseconds(250));
-        REQUIRE_EQ(rotated.error, Error::none);
-        REQUIRE(!rotated.outgoing.empty());
-        REQUIRE_EQ(decode_m1_prefix(rotated.outgoing[0]).key_id_l,
-            pair.listener_pin.key_id);
-    }
-
-    // 4. Once SLICE_ACK arrives for pin 0, caller stays locked on pin 0 and
-    //    retransmits only unacked slices instead of rotating to pin 1.
-    {
-        SetupPoolConfigV2 pool_cfg {};
-        pool_cfg.listener_template = make_listener_cfg(
-            pair, SuiteId::x25519_mlkem768_sha384, flags, {}, 0x50006004U);
-        SetupContextPoolV2 pool(provider);
-        REQUIRE_EQ(pool.configure(pool_cfg), Error::none);
-
-        HandshakeV2Config c_cfg =
-            make_caller_cfg(pair, SuiteId::x25519_mlkem768_sha384, flags, {},
-                0x10006004U, 0x50006004U, 0xbb000004U);
-        c_cfg.trusted_pins = {pair.listener_pin, old_listener_pin};
-
-        PeerAuthenticationV2Handshake caller(provider);
-        REQUIRE_EQ(caller.configure(c_cfg), Error::none);
-        const auto m1 = caller.start_caller(t0);
-        REQUIRE_EQ(m1.error, Error::none);
-        REQUIRE_EQ(m1.outgoing.size(), 2U);
-
-        const auto d = pool.dispatch(endpoint, m1.outgoing[0], t0,
-            SetupContextPoolV2::NewSetup::allowed);
-        REQUIRE(!d.dropped_zero_work);
-        REQUIRE_EQ(d.outgoing.size(), 1U); // SLICE_ACK for Slice 0.
-        const auto ack_res = caller.receive(d.outgoing[0], t0);
-        REQUIRE(!ack_res.failed);
-        REQUIRE_EQ(ack_res.outgoing.size(), 1U);
-        REQUIRE_EQ(ack_res.outgoing[0], m1.outgoing[1]);
-
-        for (int step = 1; step <= 4; ++step) {
-            const auto tick_res =
-                caller.tick(t0 + std::chrono::milliseconds(250 * step));
-            REQUIRE(!tick_res.failed);
-            REQUIRE_EQ(tick_res.outgoing.size(), 1U);
-            REQUIRE_EQ(tick_res.outgoing[0], m1.outgoing[1]);
+        if (caller.configure(c_cfg) == Error::none) {
+            const auto m1 = caller.start_caller(t0);
+            REQUIRE(m1.failed);
+            REQUIRE(m1.outgoing.empty());
         }
-        REQUIRE_EQ(caller.peer_key_id(), pair.listener_pin.key_id);
     }
 }

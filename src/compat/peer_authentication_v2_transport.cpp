@@ -35,6 +35,7 @@ constexpr std::uint16_t ctrl_type_shutdown = 0x0005U;
 constexpr std::size_t max_nak_retransmits_per_packet = 64U;
 constexpr std::size_t max_nak_entries_per_packet = 64U;
 constexpr std::chrono::milliseconds induction_retry_interval {100};
+constexpr std::chrono::milliseconds pin_attempt_stagger {500};
 constexpr std::chrono::milliseconds ack_flush_interval {10};
 constexpr std::chrono::milliseconds nak_retry_interval {20};
 constexpr std::chrono::milliseconds keepalive_interval {1000};
@@ -587,178 +588,269 @@ void PeerAuthV2ConnectionRuntime::caller_thread_main() noexcept
     using namespace peer_authentication_v2;
     const auto deadline = Clock::now() + caller_config_.connect_timeout;
 
-    // Phase A: HSv5 Induction to obtain stateless SYN cookie and listener
-    // discovery socket ID.
-    bool induction_done = false;
-    std::uint32_t listener_disc_id = 0U;
-    std::uint32_t syn_cookie = 0U;
     int failure_error = SRT_ENOSERVER;
     int failure_reason = SRT_REJ_TIMEOUT;
-    std::uint32_t ts_seq = 1U;
-    auto next_induction = Clock::time_point {};
     std::array<std::byte, 1500> rx_buf {};
 
-    while (!stop_requested_.load(std::memory_order_acquire)
-        && Clock::now() < deadline) {
-        const auto now = Clock::now();
-        if (now >= next_induction) {
-            Handshake ind {};
-            ind.version = handshake_version_4;
-            ind.encryption_field = 0U;
-            ind.extension_field = 2U;
-            ind.initial_sequence =
-                SequenceNumber {caller_config_.initial_seq_31};
-            ind.maximum_transmission_unit = caller_config_.mtu;
-            ind.flow_window = caller_config_.flow_window_size;
-            ind.request = HandshakeRequest::induction;
-            ind.socket_id = caller_config_.local_socket_id;
-            ind.syn_cookie = 0U;
-            ind.peer_address = endpoint_peer_words(peer_endpoint_);
-            std::array<std::byte, induction_packet_size> pkt {};
-            if (encode_induction_packet(ind, 0U, ts_seq++, pkt)) {
-                (void)channel_->send_datagram(pkt, peer_endpoint_);
-            }
-            next_induction = now + induction_retry_interval;
-        }
-
-        const auto rem_ms = std::max<int>(1,
-            static_cast<int>(std::min<std::int64_t>(10,
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    deadline - Clock::now())
-                    .count())));
-        const auto waited = channel_->socket.wait_readable(rem_ms);
-        if (!waited.ready) {
-            continue;
-        }
-        while (!stop_requested_.load(std::memory_order_acquire)) {
-            const auto rec = channel_->socket.receive_from(rx_buf);
-            if (rec.error != Error::none) {
-                break;
-            }
-            if (rec.peer != peer_endpoint_
-                || rec.bytes_transferred < induction_packet_size) {
-                continue;
-            }
-            const auto span = std::span<const std::byte>(
-                rx_buf.data(), rec.bytes_transferred);
-            const std::uint32_t w0 = read_u32_be(span, 0U);
-            const std::uint32_t dest_id = read_u32_be(span, 12U);
-            if ((w0 & 0x80000000U) == 0U
-                || ((w0 >> 16U) & 0x7fffU) != ctrl_type_handshake
-                || dest_id != caller_config_.local_socket_id) {
-                continue;
-            }
-            const auto decoded =
-                decode_handshake(span.subspan(srt_header_size));
-            if (!decoded) {
-                continue;
-            }
-            const auto req_val =
-                static_cast<std::int32_t>(decoded.handshake.request);
-            if (req_val >= SRT_REJC_PREDEFINED) {
-                failure_error = SRT_ECONNREJ;
-                failure_reason = req_val;
-                goto handshake_failed;
-            }
-            if (decoded.handshake.version == handshake_version_5
-                && decoded.handshake.request == HandshakeRequest::induction
-                && decoded.handshake.extension_field == handshake_srt_magic
-                && decoded.handshake.socket_id != 0U
-                && decoded.handshake.syn_cookie != 0U) {
-                if (decoded.handshake.socket_id
-                    == caller_config_.local_socket_id) {
-                    // 1-in-2^31 collision: pick fresh caller socket ID.
-                    caller_config_.local_socket_id = random_nonzero_u31();
-                    local_socket_id_ = caller_config_.local_socket_id;
-                    next_induction = Clock::time_point {};
-                    continue;
-                }
-                listener_disc_id = decoded.handshake.socket_id;
-                syn_cookie = decoded.handshake.syn_cookie;
-                induction_done = true;
-                break;
-            }
-        }
-        if (induction_done) {
-            break;
-        }
-    }
-
-    if (!induction_done) {
-        goto handshake_failed;
-    }
-
-    // Phase B: Draft-11 PEERAUTH v2-KEM handshake (M1 -> M2 -> M3 -> KMREQ/KMRSP).
+    // One handshake per eligible trusted pin. Each attempt has its own caller
+    // socket ID, and so its own Induction and SYN cookie: the listener keys a
+    // setup by (endpoint, caller socket ID, cookie), so attempts for different
+    // pins never share a setup, and every reply names its attempt by its
+    // destination socket ID. Attempts start one after another and stay alive,
+    // so a late reply to an earlier pin still completes that attempt.
     {
-        HandshakeV2Config cfg = caller_config_;
-        cfg.listener_discovery_socket_id = listener_disc_id;
-        cfg.syn_cookie = syn_cookie;
-        cfg.peer_ip_bytes = endpoint_ip_bytes(peer_endpoint_);
-
-        PeerAuthenticationV2Handshake handshake(default_crypto_provider());
-        if (handshake.configure(cfg) != Error::none) {
+        struct PinAttempt {
+            std::size_t pin_index = 0U;
+            std::uint32_t socket_id = 0U;
+            Clock::time_point start {};
+            Clock::time_point next_induction {};
+            std::uint32_t ts_seq = 1U;
+            std::unique_ptr<PeerAuthenticationV2Handshake> handshake;
+            bool finished = false;
+        };
+        std::vector<PinAttempt> attempts;
+        const auto fresh_socket_id = [&attempts]() noexcept {
+            for (;;) {
+                const std::uint32_t id = random_nonzero_u31();
+                const bool taken = std::any_of(attempts.begin(), attempts.end(),
+                    [id](const PinAttempt& a) { return a.socket_id == id; });
+                if (!taken) {
+                    return id;
+                }
+            }
+        };
+        const auto note_failure = [&](const auto& res) noexcept {
+            // A timeout keeps the default; a refusal is the better report.
+            if (!res.timed_out) {
+                failure_error = SRT_ECONNREJ;
+                failure_reason = res.rejection_reason != 0
+                    ? res.rejection_reason
+                    : SRT_REJ_ROGUE;
+            }
+        };
+        try {
+            const auto& pins = caller_config_.trusted_pins;
+            for (std::size_t i = 0U; i < pins.size(); ++i) {
+                const bool duplicate = std::any_of(attempts.begin(),
+                    attempts.end(), [&](const PinAttempt& a) {
+                        return constant_time_equal(
+                            pins[a.pin_index].key_id, pins[i].key_id);
+                    });
+                if (!duplicate) {
+                    PinAttempt attempt {};
+                    attempt.pin_index = i;
+                    attempts.push_back(std::move(attempt));
+                }
+            }
+        } catch (...) {
+            failure_error = SRT_ENOBUF;
+            failure_reason = SRT_REJ_RESOURCE;
+            goto handshake_failed;
+        }
+        if (attempts.empty()) {
             failure_error = SRT_ESECFAIL;
             failure_reason = SRT_REJ_ROGUE;
             goto handshake_failed;
         }
-
-        const auto start_res = handshake.start_caller(Clock::now());
-        if (start_res.error != Error::none || start_res.failed) {
-            failure_error = SRT_ESECFAIL;
-            failure_reason = start_res.rejection_reason != 0
-                ? start_res.rejection_reason
-                : SRT_REJ_ROGUE;
-            goto handshake_failed;
-        }
-        send_packets(start_res.outgoing);
-
-        while (!stop_requested_.load(std::memory_order_acquire)
-            && !handshake.connected() && !handshake.failed()) {
-            const auto waited = channel_->socket.wait_readable(5);
-            if (waited.ready) {
-                while (!stop_requested_.load(std::memory_order_acquire)
-                    && !handshake.connected() && !handshake.failed()) {
-                    const auto rec = channel_->socket.receive_from(rx_buf);
-                    if (rec.error != Error::none) {
-                        break;
-                    }
-                    if (rec.peer != peer_endpoint_
-                        || rec.bytes_transferred < srt_header_size) {
-                        continue;
-                    }
-                    const auto res = handshake.receive(
-                        std::span<const std::byte>(
-                            rx_buf.data(), rec.bytes_transferred),
-                        Clock::now());
-                    send_packets(res.outgoing);
-                    if (res.failed) {
-                        failure_error =
-                            res.timed_out ? SRT_ENOSERVER : SRT_ECONNREJ;
-                        failure_reason = res.rejection_reason != 0
-                            ? res.rejection_reason
-                            : (res.timed_out ? SRT_REJ_TIMEOUT : SRT_REJ_ROGUE);
-                        break;
-                    }
-                }
+        {
+            // Start the next pin after 500 ms, or after 250 ms when the
+            // connect timeout is too short to give every pin 500 ms.
+            const auto started = Clock::now();
+            const auto pin_count = static_cast<std::int64_t>(attempts.size());
+            const auto stagger = caller_config_.connect_timeout
+                    >= pin_attempt_stagger * pin_count
+                ? pin_attempt_stagger
+                : pin_attempt_stagger / 2;
+            for (std::size_t i = 0U; i < attempts.size(); ++i) {
+                attempts[i].socket_id = i == 0U
+                    ? caller_config_.local_socket_id
+                    : fresh_socket_id();
+                attempts[i].start =
+                    started + stagger * static_cast<std::int64_t>(i);
+                attempts[i].next_induction = attempts[i].start;
             }
-            if (!handshake.connected() && !handshake.failed()) {
-                const auto tick_res = handshake.tick(Clock::now());
+        }
+
+        PinAttempt* winner = nullptr;
+        std::size_t unfinished = attempts.size();
+        while (!stop_requested_.load(std::memory_order_acquire)
+            && winner == nullptr && unfinished != 0U
+            && Clock::now() < deadline) {
+            const auto now = Clock::now();
+            for (auto& attempt : attempts) {
+                if (attempt.finished || now < attempt.start) {
+                    continue;
+                }
+                if (attempt.handshake == nullptr) {
+                    // HSv5 Induction for this attempt's socket ID.
+                    if (now >= attempt.next_induction) {
+                        Handshake ind {};
+                        ind.version = handshake_version_4;
+                        ind.encryption_field = 0U;
+                        ind.extension_field = 2U;
+                        ind.initial_sequence =
+                            SequenceNumber {caller_config_.initial_seq_31};
+                        ind.maximum_transmission_unit = caller_config_.mtu;
+                        ind.flow_window = caller_config_.flow_window_size;
+                        ind.request = HandshakeRequest::induction;
+                        ind.socket_id = attempt.socket_id;
+                        ind.syn_cookie = 0U;
+                        ind.peer_address = endpoint_peer_words(peer_endpoint_);
+                        std::array<std::byte, induction_packet_size> pkt {};
+                        if (encode_induction_packet(
+                                ind, 0U, attempt.ts_seq++, pkt)) {
+                            (void)channel_->send_datagram(pkt, peer_endpoint_);
+                        }
+                        attempt.next_induction = now + induction_retry_interval;
+                    }
+                    continue;
+                }
+                const auto tick_res = attempt.handshake->tick(now);
                 send_packets(tick_res.outgoing);
                 if (tick_res.failed) {
-                    failure_error =
-                        tick_res.timed_out ? SRT_ENOSERVER : SRT_ECONNREJ;
-                    failure_reason = tick_res.rejection_reason != 0
-                        ? tick_res.rejection_reason
-                        : (tick_res.timed_out ? SRT_REJ_TIMEOUT
-                                              : SRT_REJ_ROGUE);
+                    note_failure(tick_res);
+                    attempt.finished = true;
+                    --unfinished;
+                }
+            }
+            if (unfinished == 0U) {
+                break;
+            }
+
+            if (!channel_->socket.wait_readable(5).ready) {
+                continue;
+            }
+            while (!stop_requested_.load(std::memory_order_acquire)
+                && winner == nullptr) {
+                const auto rec = channel_->socket.receive_from(rx_buf);
+                if (rec.error != Error::none) {
                     break;
+                }
+                if (rec.peer != peer_endpoint_
+                    || rec.bytes_transferred < srt_header_size) {
+                    continue;
+                }
+                const auto span = std::span<const std::byte>(
+                    rx_buf.data(), rec.bytes_transferred);
+                const std::uint32_t w0 = read_u32_be(span, 0U);
+                const std::uint32_t dest_id = read_u32_be(span, 12U);
+                const auto found = std::find_if(attempts.begin(),
+                    attempts.end(), [dest_id](const PinAttempt& a) {
+                        return !a.finished && a.socket_id == dest_id;
+                    });
+                if (found == attempts.end()) {
+                    continue;
+                }
+                PinAttempt& attempt = *found;
+                const bool is_handshake_control = (w0 & 0x80000000U) != 0U
+                    && ((w0 >> 16U) & 0x7fffU) == ctrl_type_handshake;
+
+                if (attempt.handshake != nullptr) {
+                    if (is_handshake_control
+                        && rec.bytes_transferred == induction_packet_size) {
+                        const auto repeated =
+                            decode_handshake(span.subspan(srt_header_size));
+                        if (repeated
+                            && repeated.handshake.request
+                                == HandshakeRequest::induction) {
+                            // A reply to an Induction retry sent before the
+                            // first reply arrived. It is not a refusal.
+                            continue;
+                        }
+                    }
+                    const auto res =
+                        attempt.handshake->receive(span, Clock::now());
+                    send_packets(res.outgoing);
+                    if (res.failed) {
+                        note_failure(res);
+                        attempt.finished = true;
+                        --unfinished;
+                    } else if (attempt.handshake->connected()) {
+                        winner = &attempt;
+                    }
+                    continue;
+                }
+
+                if (!is_handshake_control
+                    || rec.bytes_transferred < induction_packet_size) {
+                    continue;
+                }
+                const auto decoded =
+                    decode_handshake(span.subspan(srt_header_size));
+                if (!decoded) {
+                    continue;
+                }
+                const auto req_val =
+                    static_cast<std::int32_t>(decoded.handshake.request);
+                if (req_val >= SRT_REJC_PREDEFINED) {
+                    failure_error = SRT_ECONNREJ;
+                    failure_reason = req_val;
+                    goto handshake_failed;
+                }
+                if (decoded.handshake.version != handshake_version_5
+                    || decoded.handshake.request != HandshakeRequest::induction
+                    || decoded.handshake.extension_field != handshake_srt_magic
+                    || decoded.handshake.socket_id == 0U
+                    || decoded.handshake.syn_cookie == 0U) {
+                    continue;
+                }
+                if (decoded.handshake.socket_id == attempt.socket_id) {
+                    // 1-in-2^31 collision: pick fresh caller socket ID.
+                    attempt.socket_id = fresh_socket_id();
+                    attempt.next_induction = Clock::time_point {};
+                    continue;
+                }
+
+                // Draft-11 PEERAUTH v2-KEM handshake for this pin
+                // (M1 -> M2 -> M3 -> KMREQ/KMRSP).
+                bool started_ok = false;
+                try {
+                    HandshakeV2Config cfg = caller_config_;
+                    cfg.local_socket_id = attempt.socket_id;
+                    cfg.trusted_pins.assign(1U,
+                        caller_config_.trusted_pins[attempt.pin_index]);
+                    cfg.listener_discovery_socket_id =
+                        decoded.handshake.socket_id;
+                    cfg.syn_cookie = decoded.handshake.syn_cookie;
+                    cfg.peer_ip_bytes = endpoint_ip_bytes(peer_endpoint_);
+                    attempt.handshake =
+                        std::make_unique<PeerAuthenticationV2Handshake>(
+                            default_crypto_provider());
+                    if (attempt.handshake->configure(cfg) == Error::none) {
+                        const auto start_res =
+                            attempt.handshake->start_caller(Clock::now());
+                        if (start_res.error == Error::none
+                            && !start_res.failed) {
+                            send_packets(start_res.outgoing);
+                            started_ok = true;
+                        } else {
+                            failure_error = SRT_ESECFAIL;
+                            failure_reason = start_res.rejection_reason != 0
+                                ? start_res.rejection_reason
+                                : SRT_REJ_ROGUE;
+                        }
+                    } else {
+                        failure_error = SRT_ESECFAIL;
+                        failure_reason = SRT_REJ_ROGUE;
+                    }
+                } catch (...) {
+                    failure_error = SRT_ENOBUF;
+                    failure_reason = SRT_REJ_RESOURCE;
+                }
+                if (!started_ok) {
+                    attempt.finished = true;
+                    --unfinished;
                 }
             }
         }
 
-        if (!handshake.connected()) {
+        if (winner == nullptr) {
             goto handshake_failed;
         }
+        // The connection keeps the socket ID of the attempt that completed.
+        caller_config_.local_socket_id = winner->socket_id;
+        local_socket_id_ = winner->socket_id;
+        PeerAuthenticationV2Handshake& handshake = *winner->handshake;
 
         auto session = handshake.release_session();
         if (session == nullptr) {
