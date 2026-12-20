@@ -9,8 +9,8 @@ system-wide OBS distribution.
 ## Build and run
 
 Use an x64 Visual Studio C++ developer environment with CMake and Python 3.10
-or newer. From the Robotweax repository, with OBS checked out at the revision
-listed in the Windows module guide:
+or newer. Run the following from the Robotweax repository, with OBS checked out
+at the revision listed in the Windows module guide:
 
 ```powershell
 ./tests/obs/build_windows.ps1 `
@@ -25,8 +25,8 @@ prefix. Its hash-guarded source preparation selects `obs-ffmpeg`, `obs-x264`,
 cleanup described in the [Linux desktop guide](obs-desktop.md). The browser,
 scripting, virtual camera, updater dialog and service-list updates are not part
 of this profile. OBS's own build downloads its pinned Windows and Qt dependency
-archives. The installed `bin/64bit/srt.dll` must match the Robotweax build;
-the reference provider is kept in a separate directory and process.
+archives. The installed `bin/64bit/srt.dll` must match the Robotweax build.
+The reference provider is kept in a separate directory and process.
 
 The unchanged strict Windows module smoke runs first against this desktop
 build. The desktop test then uses a private `config` directory inside the new
@@ -38,19 +38,19 @@ for eight seconds, OBS must automatically reconnect to a new listener on the
 same port without another start command. Both captures must contain moving
 decoded video and audible audio. The private test profile disables OBS's
 interactive exit confirmation so the active stream can shut down normally in
-unattended CI. Normal frontend shutdown and its allocation
-count are checked. A second GUI launch uses a separately encrypted SRT
+unattended CI. The test checks normal frontend shutdown and its allocation
+count. A second GUI launch uses a separately encrypted SRT
 listener as its FFmpeg media source, while OBS forwards the decoded picture
 and sound through a different encrypted native SRT output. The reference
 sender remains active until the round-trip capture proves moving video and
 audible audio. Results and diagnostic logs are in the fresh work
-directory's `evidence` folder; CI uploads text diagnostics only. A reference
+directory's `evidence` folder. CI uploads text diagnostics only. A reference
 receiver records a `RECEIVE_END` line with its byte count, socket state and
 SRT error when reception ends, so an empty capture can be attributed.
 
 Use [`-Desktop -Preview`](obs-windows-preview.md) to assemble a separate
 portable ZIP after the same strict qualification. This is an optional local
-user action; Robotweax CI does not invoke the switch or create an OBS runtime
+user action. Robotweax CI does not invoke the switch or create an OBS runtime
 ZIP.
 
 This is a reproducible development qualification, **not** a signed installer,

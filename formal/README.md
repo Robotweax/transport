@@ -1,4 +1,4 @@
-# Formal Protocol Verification (ProVerif)
+# Formal protocol verification (ProVerif)
 
 This directory contains executable [ProVerif 2.05](https://proverif.inria.fr/)
 symbolic protocol models for Robotweax SRT's experimental authenticated
@@ -6,7 +6,7 @@ runtime-control profile (`ACP1`, Caller/Listener `v3` and `v5` and Rendezvous `v
 (`PEERAUTH`, `0x7f16`), and authenticated Backup-group member (`AG1`, `0x7f17`)
 profiles, together with negative regression mutants that check non-vacuity.
 
-## Models and Proved Properties
+## Models and proved properties
 
 1. **`acp1_session_auth.pv`** (`ACP1`, Caller/Listener `v3` and `v5`):
    - Confidentiality of initial and rotated `AES-GCM` stream traffic keys (`SEK`)
@@ -29,7 +29,7 @@ profiles, together with negative regression mutants that check non-vacuity.
    - Confidentiality of DATA in both directions.
    - Mutual injective agreement between Initiator and Responder on
      `(version, both socket IDs, both cookies, both nonces, KM_0,
-     two_peer_transcript, group_context)`; the Responder is confirmed only by
+     two_peer_transcript, group_context)`. The Responder is confirmed only by
      the Initiator's final `AGREEMENT` proof.
    - Authenticity and directional separation of `0x7f05` runtime controls in
      both directions.
@@ -61,8 +61,8 @@ profiles, together with negative regression mutants that check non-vacuity.
    - Proves confidentiality of both initial and rotated `AES-GCM` traffic keys
      wrapped under `key(5)`, injective transcript and listener `SEK` agreement
      through `0x7f05(0x7f03/0x7f04)`, and bidirectional `0x7f05` runtime control
-     authenticity with directional separation between `key(7)` (Caller ->
-     Listener) and `key(8)` (Listener -> Caller).
+     authenticity with directional separation between `key(7)` (Caller to
+     Listener) and `key(8)` (Listener to Caller).
 6. **`peer_authentication_passwordless.pv`** (`5` secrecy, agreement, and control-authenticity queries):
    - Models M1 explicit `PASSWORDLESS + ACP1_CONTROLS` (`Flags = 0x03`, zero-IKM
      `HKDF-Extract` skipping `PBKDF2`, `0x7f05` with directional
@@ -147,10 +147,10 @@ profiles, together with negative regression mutants that check non-vacuity.
      continuity on `JOIN` with two pinned principals `Alice` and `Bob`).
    - Proves confidentiality of `GROUP_PROFILE` `AES-256-GCM` media, same-principal
      `JOIN` continuity, injective agreement on `(key_ids, group_ctx_hash,
-     transcript, floor)` across commit-ACK and ACKACK, and Listener → Caller
+     transcript, floor)` across commit-ACK and ACKACK, and Listener-to-Caller
      `0x7f05` group control authenticity.
 
-## Non-Vacuity Regression Mutants
+## Non-vacuity regression mutants
 
 Every mutant under `formal/mutants/` is a minimal single-defect diff of its
 declared `base_model` in `formal/manifest.json` with identical `query`
@@ -163,8 +163,8 @@ unmutated query to remain `true` (with zero `cannot be proved` verdicts).
    - Reproduces the pre-fix `CRYPTO-01` construction where `handshake_proof` MACs
      only `KM_0` without the two-peer handshake transcript. `tools/run_proverif.py`
      verifies that ProVerif derives a concrete active MITM counterexample
-     (`RESULT ... is false.`), confirming the positive model's queries are
-     reachable and non-vacuous.
+     (`RESULT ... is false.`). This confirms that the positive model's queries
+     are reachable and non-vacuous.
 2. **`mutants/acp1_rendezvous_unauthenticated_transcript_mutant.pv`**:
    - The Rendezvous model with both handshake proofs covering only `KM_0`.
      ProVerif must refute both agreement queries.
@@ -172,7 +172,7 @@ unmutated query to remain `true` (with zero `cannot be proved` verdicts).
    - Reproduces the pre-fix `GroupRegistry::reserve_live_member` check that
      verified `incarnation` on `JOIN` without checking `verified_key_id`.
    - `tools/run_proverif.py` asserts that ProVerif derives `Bob`'s concrete
-     Slot-1 hijack trace (`RESULT ... is false.`), confirming non-vacuity.
+     Slot-1 hijack trace (`RESULT ... is false.`). This confirms non-vacuity.
 4. **`mutants/m1_flag_strip_mutant.pv`**:
    - Omits the `0x7f16` `Flags` byte from the signed transcript hashes `th_L`
      and `th_C`, letting an on-path MITM strip `0x01 -> 0x00` on `M1` while the
@@ -216,13 +216,14 @@ unmutated query to remain `true` (with zero `cannot be proved` verdicts).
       allowing `Bob` to join `Alice`'s committed group (`RESULT ... is false.`
       on the `JOIN` continuity query).
 
-## Scope and Assurance Boundary
+## Scope and assurance boundary
 
 Both public group models check that listener confirmation implies prior
 caller commit for the same identities, flags, group, transcript and floor.
 They model one numbered Full ACK and its authenticated ACKACK. The member
 keys bind the group through the transcript. The fresh number represents one
-eligible ACK, abstracting away retries, modular arithmetic and replay windows.
+eligible ACK. The models abstract away retries, modular arithmetic and replay
+windows.
 The runtime tests in `tests/test_m2_group_bound_handshake.cpp` exercise lost
 ACKs and ACKACK-only retry termination. The Gate 1 tests in
 `tests/test_m2_gate1_crypto_replay.cpp` cover floor validation, replay
@@ -231,18 +232,18 @@ retirement, idle probe scheduling, freshness, removal and send-lock contention.
 The models follow the order of checks in the code. In `PEERAUTH` and `AG1` the
 Caller computes the ECDH secret and checks the Listener's confirmation tag
 before it verifies the pinned signature on `M2`
-(`Exchange::prepare_confirmation`); the Listener verifies the pinned signature
+(`Exchange::prepare_confirmation`). The Listener verifies the pinned signature
 on `M3` before it evaluates the passphrase-dependent tag
 (`Exchange::accept_confirmation`).
 
 The two ACP1 models do not keep counters as state. The replay rules (the
 64-packet windows for controls and `FEC`, the echoed `KMRSP` counter) are
 therefore outside the claims, and the `KMRSP` and `FEC` queries are
-non-injective. `acp1_rendezvous.pv` does not model role resolution: a peer may
+non-injective. `acp1_rendezvous.pv` does not model role resolution. A peer may
 take either role against any nonzero cookie different from its own, which
 allows more behaviour than the cookie comparison in the code. It also leaves
 out the bounded allowance for ignored `CONCLUSION` packets and retries, so it
-makes no claim about availability; the documented way an on-path observer can
+makes no claim about availability. The documented way an on-path observer can
 force a setup failure is not a property these queries express. Similarly, to
 stay within ProVerif's tractable `weaksecret` observational-equivalence
 fragment, `peer_authentication_weaksecret.pv` models one session per profile
@@ -253,18 +254,18 @@ Symbolic verification idealizes P-256 group operations, ECDSA, `SHA-256`,
 `HMAC-SHA256`, `PBKDF2`, AES key wrap, and `AES-GCM` under the Dolev-Yao model.
 It does not inspect C++20 memory safety, wire parser bounds, sliding-window
 bit-shifts, AEAD `2^24` key-lifetime counters, socket lifecycle locking, or
-side-channel resistance; those properties are qualified separately by
-deterministic unit/KAT suites, negative wire-tampering and
-`KeyLifetimeMutant` suites, `LibFuzzer`, and `ASan`/`UBSan` CI. Neither
+side-channel resistance. Deterministic unit/KAT suites, negative
+wire-tampering and `KeyLifetimeMutant` suites, `LibFuzzer`, and `ASan`/`UBSan`
+CI qualify those properties separately. Neither
 ProVerif verification nor AI-assisted source audit is an external third-party
 human cryptographic audit.
 
-## Running Locally
+## Running locally
 
 The dependency builder requires Python with the `tarfile.data_filter` backport
 (3.10.12+, 3.11.4+, or a distribution providing the same feature).
 
-Requires an OCaml compiler (`brew install ocaml` on macOS or
+This requires an OCaml compiler (`brew install ocaml` on macOS or
 `sudo apt-get install -y ocaml` on Ubuntu):
 
 ```sh

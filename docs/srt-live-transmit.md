@@ -1,24 +1,24 @@
 # srt-live-transmit with Robotweax Transport
 
 This opt-in recipe builds Haivision's familiar `srt-live-transmit` application
-against an **installed Robotweax Transport SDK** and adds `arqfirst=yes` to SRT output
+against an installed Robotweax Transport SDK and adds `arqfirst=yes` to SRT output
 URIs. The executable is named `srt-live-transmit-robotweax` so it can coexist
 with a regular Haivision installation. The version banner identifies the
-transport provider; SRT 1.5.7 is the compatibility version.
+transport provider. SRT 1.5.7 is the compatibility version.
 
 This single-stream application accepts SRT source and target URIs with
 `groupconnect` omitted or set to `0`. It checks both URIs before opening
 either endpoint and rejects other values.
 
 Use a current SDK containing the ARQ-first API and the listener capacity fix
-from PR #376. The published Robotweax 0.3.1 SDK predates ARQ-first; its version
+from PR #376. The published Robotweax 0.3.1 SDK predates ARQ-first. Its version
 number alone does not establish availability. Configuration checks for the
 required public API before building the application.
 
 The regular library build does not fetch or build this application. The
 recipe does not modify the library, change its CMake options or add an SDK
 component. `robotweax_srt_udp_bridge` remains the independently authored bridge
-for Robotweax-specific workflows; this integration provides the existing
+for Robotweax-specific workflows. This integration provides the existing
 application's URI-based interface.
 
 ## Build and test
@@ -49,21 +49,21 @@ To reuse an SDK already built and qualified, supply its installation prefix:
   --sdk-prefix /absolute/path/to/robotweax-sdk
 ```
 
-This skips the library build. The automatically built SDK is static; when
+This skips the library build. The automatically built SDK is static. When
 reusing a shared SDK, make its runtime libraries discoverable before running
-the application (in particular, the SDK's `bin` directory on Windows). Runtime
-dependencies are not bundled by this recipe.
+the application (in particular, the SDK's `bin` directory on Windows). This
+recipe does not bundle runtime dependencies.
 
 `--openssl-root /path/to/openssl` selects a
 non-default OpenSSL installation. `--source /path/to/haivision-srt` reuses an
 existing checkout at the exact pin below instead of fetching it. That checkout
-must have the original LF bytes; when cloning on Windows, use
+must have the original LF bytes. When cloning on Windows, use
 `git -c core.autocrlf=false clone ...` and disable line-ending conversion for
 the checkout. `--jobs` controls build parallelism.
 
 The executable's exact path is recorded in `app-build/app-path-Release.txt`.
 For single-configuration generators it is normally
-`app-build/srt-live-transmit-robotweax`; Visual Studio normally places the
+`app-build/srt-live-transmit-robotweax`. Visual Studio normally places the
 `.exe` in `app-build/Release/`.
 
 For a manual application-only build against an installed SDK:
@@ -81,7 +81,7 @@ copy. Reusing unchanged inputs is idempotent. Modified source, modified
 generated output or an updated adaptation requires a fresh application build
 directory. The original upstream checkout stays unchanged.
 
-## Try UDP → SRT → UDP
+## Try UDP to SRT to UDP
 
 Use the generated executable path in place of `APP`. Start the receiver:
 
@@ -110,7 +110,7 @@ Robotweax ARQ-first=on tail-probe=off
 
 `arqfirst=yes` supplies `fec,cols:8,rows:8,layout:even,arq:always` unless a
 compatible `packetfilter` is explicitly configured. `arqfirst=no` selects the
-always-on policy; to compare it with the same geometry, use:
+always-on policy. To compare it with the same geometry, use:
 
 ```text
 srt://127.0.0.1:9000?mode=caller&latency=120&arqfirst=no&packetfilter=fec,cols:8,rows:8,layout:even,arq:always
@@ -126,13 +126,13 @@ For a Listener sender and Caller receiver, the receiving Caller must request
 the matching packet filter. The supplied tests exercise this reversed role as
 well as standard (non-ARQ-first) Live Rendezvous mode (cleartext and
 AES-256-CTR, both self and optionally against a Haivision reference binary).
-The application's bonding frontend is disabled (`ENABLE_BONDING=0`); use the
-native [group tools](connection-groups.md) for group workflows. No broader
-File or application-feature qualification is implied by this Live profile.
+The application's bonding frontend is disabled (`ENABLE_BONDING=0`). Use the
+native [group tools](connection-groups.md) for group workflows. This Live
+profile implies no broader File or application-feature qualification.
 
 The adapted application's normal and verbose diagnostics omit URI query
 values and redact passphrases and stream IDs in option output. Command-line
-arguments can still be visible to local process inspection; use synthetic
+arguments can still be visible to local process inspection. Use synthetic
 credentials in shared demonstrations and review any logs before sharing.
 
 ## Qualification and CI
@@ -158,19 +158,19 @@ that the application does not emit it in its logs. These are functional
 loopback checks, not throughput or CPU benchmarks.
 
 The dedicated CI matrix covers Linux, macOS and Windows and participates in
-`Required CI gate`. Recipe changes select this small consumer job; production
+`Required CI gate`. Recipe changes select this small consumer job. Production
 library and package changes also select it. It remains separate from the SDK
 release/signing workflows. CI retains only `build-identity.json` and
 `runtime/results.json`, which record source identity, selected SDK library
-hash, application hash and test results. Application binaries, upstream source,
-prepared source, raw logs and build trees are not uploaded.
+hash, application hash and test results. CI does not upload application
+binaries, upstream source, prepared source, raw logs or build trees.
 
 Local evidence for this recipe uses Apple Silicon macOS with OpenSSL 4.1.0.
 Use the exact CI run's platform results when assessing Linux or Windows.
 
 ## Source and licensing boundary
 
-Application baseline: Haivision SRT 1.5.7 at
+The application baseline is Haivision SRT 1.5.7 at
 `899348d8318eb9a3c5a5b6ec43c4a1114288773a`. The source checkout records the exact selected input files and SHA-256 hashes
 in `tests/live_transmit/source-manifest.json`.
 The upstream root `CMakeLists.txt` at that revision was also reviewed for

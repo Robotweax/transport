@@ -2,7 +2,7 @@
 
 ## Build and activation
 
-Robotweax Transport ships the **MPEG-TS Service Filter** as an optional
+Robotweax Transport ships the MPEG-TS Service Filter as an optional
 built-in plugin. Standard builds include it. Each socket starts with
 filtering disabled. No external plugin loader, FFmpeg or TSDuck library
 is required. Only the sending library needs this feature.
@@ -51,10 +51,10 @@ with `ffprobe -v error -show_programs input.ts`.
 
 Each connection learns the selected PMT PIDs from a complete, current PAT.
 It emits a new PAT containing only the selected programs present in that
-table, retaining the transport stream ID and starting version. If none are present
-the output PAT has no programs. Each selected Program Map Table (PMT)
-is reassembled and repacketized with its program and elementary stream
-descriptors, PCR PID, and stream entries intact. Both tables receive
+table. The new PAT retains the transport stream ID and starting version. If
+none are present the output PAT has no programs. The filter reassembles and
+repacketizes each selected Program Map Table (PMT) with its program and
+elementary stream descriptors, PCR PID, and stream entries intact. Both tables receive
 new CRCs and output continuity counters. The filter follows PAT and PMT
 changes, including service removal, and ignores incomplete or CRC-invalid
 table updates.
@@ -215,9 +215,9 @@ for TSDuck checks, timing limits and sender CPU measurements at 100 Mbps.
 ## Packet-filter FEC
 
 Robotweax Transport provides a built-in, allocation-bounded Forward Error Correction
-(FEC) packet filter for Live/Message transport. The filter is negotiated during
-HSv5 establishment and remains separate from socket I/O, encryption, and ARQ
-reliability policy.
+(FEC) packet filter for Live/Message transport. The peers negotiate the filter
+during HSv5 establishment, and it remains separate from socket I/O,
+encryption, and ARQ reliability policy.
 
 ### FEC configuration
 
@@ -229,8 +229,8 @@ For the fixed sensor profile, applications can instead set
 selects the same `fec-sensor-v1,cols:4,rows:1,arq:never` filter and its
 low-latency Live/Message bundle in one call. An endpoint using the shorthand
 can connect to one configured with the exact filter string. The sensor type
-disables TSBPD, late-packet dropping, periodic NAK, and retransmission flags;
-its FEC recovery remains active. Switch back with `SRTT_LIVE` or `SRTT_FILE`
+disables TSBPD, late-packet dropping, periodic NAK, and retransmission flags.
+Its FEC recovery remains active. Switch back with `SRTT_LIVE` or `SRTT_FILE`
 before binding if the sensor filter is no longer wanted.
 
 ```c
@@ -260,13 +260,13 @@ parameters but does not force an unrequested filter. Rendezvous peers that both 
 `SRTO_PACKETFILTER` strings, including key order and explicit defaults. Negotiation failure uses
 `SRT_REJ_FILTER`.
 
-A listener-only filter is not forced onto a caller that requests none: the
-connection proceeds without that filter (the Sensor profile instead requires
-its matching bundle). Configure FEC on the caller, or on both peers. Do not
+The listener does not force a listener-only filter onto a caller that requests
+none. The connection proceeds without that filter (the Sensor profile instead
+requires its matching bundle). Configure FEC on the caller, or on both peers. Do not
 assume another implementation's listener-only negotiation policy applies.
 
 The partial form `fec` is also valid when the peer supplies the remaining
-parameters. Partial parameter sets are merged for Caller/Listener; unresolved
+parameters. Partial parameter sets are merged for Caller/Listener. Unresolved
 `cols < 2` fails setup. Explicitly expanded strings that mean the same thing
 still differ for Rendezvous's exact-text check.
 
@@ -277,13 +277,13 @@ still differ for Rendezvous's exact-text check.
 - **Column FEC** maps sources into columns across the absolute row count and
   emits parity for each column.
 - **Matrix FEC** emits both Row and Column parity. A packet recovered in one
-  dimension is supplied to the other, allowing bounded iterative recovery of
-  some multi-loss patterns.
+  dimension is supplied to the other, which allows bounded iterative recovery
+  of some multi-loss patterns.
 
 Recovery is sequence-rollover safe. Source and parity may arrive in either
 order. Duplicate source and control packets do not enlarge decoder state.
-Irrecoverable losses are sorted and coalesced before they are handed to the
-normal reliability path.
+The filter sorts and coalesces irrecoverable losses before it hands them to
+the normal reliability path.
 
 The `arq` policy controls that handoff:
 
@@ -300,7 +300,7 @@ recovery.
 
 FEC reserves four bytes from the maximum application payload. Optional
 session authentication v2 reserves an additional 40 bytes for authenticated
-parity; this also constrains the application payload budget. GCM reserves its
+parity. This also constrains the application payload budget. GCM reserves its
 16-byte tag separately. The sender
 encrypts or authenticates DATA before generating parity, so FEC protects the
 bytes carried on the wire. A control packet is not encrypted a second time.
@@ -319,16 +319,16 @@ MPEG-TS profile, not a protocol limit.
 
 `SRTO_PAYLOADSIZE` is not negotiated. The receiver sizes its recovery buffers
 from its own option and clips peer source and control payloads to that size,
-as the reference implementation does: a peer with a smaller payload size is
-zero padded and recovers normally; a peer with a larger payload size still has
+as the reference implementation does. A peer with a smaller payload size is
+zero padded and recovers normally. A peer with a larger payload size still has
 its groups tracked, but a missing packet longer than the local buffer cannot
 be rebuilt. With `arq:onreq`, such losses are reported only when the group
-expires; Column and Matrix expiry requires subsequent packets to advance the
+expires. Column and Matrix expiry requires subsequent packets to advance the
 sequence. If the stream stops first, losses in its final groups can remain
 unreported and unrecovered. `arq:always` uses ordinary loss reporting rather
 than waiting for FEC expiry, but does not provide an unconditional guarantee
 of recovery at stream end. Configure the same `SRTO_PAYLOADSIZE` on both peers
-for full FEC recovery; use `arq:always` when retransmission should not depend on
+for full FEC recovery. Use `arq:always` when retransmission should not depend on
 FEC group expiry.
 
 ## Resource model
@@ -352,7 +352,7 @@ select large receive windows or custom matrices must account for the resulting
 memory and recovery latency.
 
 Haivision SRT v1.5.7 accepts a broader 16-bit row/column option range.
-Robotweax does not mirror that range blindly: the 128-column ceiling prevents
+Robotweax does not adopt that range. The 128-column ceiling prevents
 remote configuration from driving disproportionate decoder group, bitmap,
 XOR-area, and reconstruction storage. This is a deliberate resource-protection
 boundary and a documented limit on complete FEC option-range parity, not a
@@ -360,7 +360,7 @@ wire-format difference for the qualified common geometries.
 
 ## Statistics
 
-The public statistics surface provides packet counts for:
+The public statistics API provides packet counts for:
 
 - sent parity packets (`pktSndFilterExtra*`);
 - received FEC control packets (`pktRcvFilterExtra*`);
@@ -381,7 +381,7 @@ accounting, interpretation limits, and snapshot/clear behavior.
 With the default `SRTO_ROBOTWEAX_FECPOLICY=ALWAYS` every ready repair packet
 is sent. `ARQFIRST` withholds a ready repair packet while two ARQ rounds still
 fit the negotiated latency window and may add the sender tail loss probe
-(`SRTO_ROBOTWEAX_TAILPROBE`). Both are sender-local: the filter string, the
+(`SRTO_ROBOTWEAX_TAILPROBE`). Both are sender-local. The filter string, the
 HSv5 negotiation and the wire format above are unchanged. A receiver that
 supports the negotiated matrix FEC filter needs no additional feature. See
 [ARQ-first FEC and tail loss probes](arq-first-fec.md) for configuration,
@@ -397,7 +397,7 @@ depends on peer version, direction, geometry, encryption profile, and ARQ mode.
 - File/Stream plus packet-filter FEC is rejected.
 - Arbitrary packet-filter plugins are not supported.
 - Row FEC alone cannot recover multiple missing sources in one row.
-- FEC cannot recover every burst pattern; ARQ policy determines how finalized
+- FEC cannot recover every burst pattern. ARQ policy determines how finalized
   losses proceed to retransmission.
 - Large geometries and sustained adversarial loss require deployment-specific
   memory, CPU, and timing qualification.
@@ -411,9 +411,9 @@ combining FEC with other transport features.
 An expired Sensor prefix may occupy every source position while its DATA and
 initial retirement controls were lost. The sender can detach only contiguous
 expired tombstones from the payload ring into constant-size retirement state,
-admitting fresh samples without retaining or replaying the old payloads.
+which admits fresh samples without retaining or replaying the old payloads.
 Outstanding detached retirement spans stay below a quarter sequence epoch.
-ACK progress trims that state; local compaction is not peer acknowledgement.
+ACK progress trims that state. Local compaction is not peer acknowledgement.
 Single-sequence DROPREQs remain the wire contract. Each retirement timer admits
 at most 32 additional controls through the existing four-action and runtime
 send budgets. Continued TTL expiry does not postpone an already armed repeat.
@@ -431,7 +431,7 @@ stuck. No out-of-window DATA is delivered or falsely acknowledged.
 Deterministic recovery tests include wraparound, a lost complete source window,
 continuous Sensor TTL expiry with real runtime/FEC handling and an injected
 clock, backpressure for unexpired sources, and retirement before any physical
-DATA observation. This addresses [issue #198](https://github.com/Robotweax/transport/issues/198);
+DATA observation. This addresses [issue #198](https://github.com/Robotweax/transport/issues/198).
 Broadcast Link's separate netem qualification must also pass before integration.
 
 ## Authenticated Sensor samples
@@ -441,9 +441,9 @@ Explicit `SRTO_CRYPTOMODE=2` is permitted with
 Selecting the transport and GCM in either order preserves the Sensor bundle:
 Message API, no TSBPD, no late-packet dropping, no periodic NAK, and no new ARQ
 obligation. A secret and enforced encryption are mandatory. Optional encryption
-is an invalid combination; missing credentials or mode/filter mismatch fails
+is an invalid combination. Missing credentials or mode/filter mismatch fails
 before application delivery. See the [GCM negotiation contract](aes-gcm-contract.md).
-After establishment require mode `2`; after exchanging DATA, both
+After establishment require mode `2`. After exchanging DATA, both
 `SRTO_SNDKMSTATE` and `SRTO_RCVKMSTATE` must be `SRT_KM_S_SECURED`.
 
 A Sensor message is one complete sample fitting the effective `SRTO_PAYLOADSIZE`.
@@ -452,24 +452,24 @@ leaves at most 1436 plaintext bytes for IPv4 or 1416 for IPv6. Selecting
 `SRTT_SENSOR` defaults to 1316 bytes, so a 1316-byte carrier fits either family.
 The direct filter string retains the previously requested payload size, clipped
 to the same ceiling. At IPv6 MSS 1280 the ceiling is 1196 bytes. Oversized sends
-fail with `SRT_EINVOP` under the existing Sensor Message API error mapping;
-set matching payload sizes on both peers for recovery.
+fail with `SRT_EINVOP` under the existing Sensor Message API error mapping.
+Set matching payload sizes on both peers for recovery.
 
-Keep `inorder=0` for independent current samples. Finite `msgttl` is permitted;
-expired sources are retired rather than retransmitted. One lost source in a
+Keep `inorder=0` for independent current samples. Finite `msgttl` is permitted.
+Expired sources are retired rather than retransmitted. One lost source in a
 four-source row can be reconstructed with parity. Larger loss or unavailable
-parity can lose samples: the existing 20-ms receive-gap deadline and bounded
+parity can lose samples. The existing 20-ms receive-gap deadline and bounded
 retirement remain active. A read returns a complete available sample or the
 usual timeout/nonblocking error, not a fabricated replacement. Receive order
 need not match source order after FEC recovery. Use sequence/sample identities
 when the application needs the newest value. Send success reports local buffering.
 
 Original and reconstructed DATA authenticate before publication. Corrupted
-source bytes cannot populate GCM FEC state; corrupt parity can prevent recovery
+source bytes cannot populate GCM FEC state. Corrupt parity can prevent recovery
 but cannot publish unauthenticated plaintext. `pktRcvUndecryptTotal` reports
-rejected protected DATA/reconstruction; `pktRcvFilterSupplyTotal` counts unique
+rejected protected DATA/reconstruction. `pktRcvFilterSupplyTotal` counts unique
 successfully admitted reconstructions. Filter extra/loss and receive-drop
-counters describe recovery traffic and abandoned gaps; none promise loss-free
+counters describe recovery traffic and abandoned gaps. None promise loss-free
 Sensor delivery. Duplicates do not generate another application receive. Rotation,
 old receive slots and replay state remain bounded and connection-local.
 
@@ -484,7 +484,7 @@ robotweax_srt_message_demo caller --host 127.0.0.1 --port 9001 \
   --message sample --nonblocking
 ```
 
-The echo illustrates a healthy connection; Sensor does not guarantee command
+The echo illustrates a healthy connection. Sensor does not guarantee command
 acknowledgements. Transport ACK/NAK, key management, retirement and shutdown
 controls are not all authenticated by DATA GCM. Unauthenticated parity and
 transport controls retain denial-of-service limits. Fresh sockets have fresh

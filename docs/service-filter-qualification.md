@@ -140,7 +140,7 @@ The isolated estimates are in `benchmarks/results/service-filter-isolated-v040.c
 ## Reproducing transport checks and optional throughput sweep
 
 Use a Unix static build, Python 3.10+, FFmpeg and TSDuck on PATH. From
-the source root run
+the source root, run:
 
 ```sh
 cmake -S . -B build-filter -DCMAKE_BUILD_TYPE=Release \

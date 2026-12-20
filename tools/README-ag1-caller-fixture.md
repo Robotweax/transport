@@ -1,12 +1,12 @@
 # Private AG1 caller fixture
 
-`robotweax_srt_ag1_caller_fixture` is a synthetic, command-line caller for the private live AG1 Backup profile. It stands in for a contributing phone when testing a listener or relay: it runs CREATE as slot 0 and JOIN as slot 1, each on its own socket, and sends marked contribution DATA on both.
+`robotweax_srt_ag1_caller_fixture` is a synthetic, command-line caller for the private live AG1 Backup profile. It substitutes for a contributing phone when testing a listener or relay. It runs CREATE as slot 0 and JOIN as slot 1, each on its own socket, and sends marked contribution DATA on both.
 
-It is a test fixture. It is never installed, it uses source-private entry points, and it must only be used with synthetic keys.
+It is a test fixture. It is never installed and uses source-private entry points. Use it only with synthetic keys.
 
 ## Building
 
-The tool is built only in a static build with the private live gate on, on macOS or Linux:
+CMake builds the tool only in a static build with the private live gate on, on macOS or Linux:
 
 ```sh
 cmake -S . -B build -G Ninja -DBUILD_SHARED_LIBS=OFF \
@@ -22,7 +22,7 @@ A relay that links the installed shared library needs a second, static build for
 
 ## Secrets come from files
 
-The caller key, the trusted listener key and the passphrase are read from files. They are not accepted on the command line and are never written to the output.
+The tool reads the caller key, the trusted listener key and the passphrase from files. It does not accept them on the command line and never writes them to the output.
 
 | File | Content |
 | --- | --- |
@@ -30,7 +30,7 @@ The caller key, the trusted listener key and the passphrase are read from files.
 | `--pin-file` | The listener's public key the caller trusts: 128 hex digits (X then Y) |
 | `--passphrase-file` | The shared passphrase on one line |
 
-Whitespace and line breaks in the hex files are ignored.
+The tool ignores whitespace and line breaks in the hex files.
 
 ## Running
 
@@ -63,7 +63,7 @@ Each message payload is the text `AG1-FIXTURE marker=<marker> slot=<slot> index=
 
 ## Output
 
-One JSON object per line on standard output.
+The tool writes one JSON object per line to standard output.
 
 - **`member`**, one per connection attempt:
   - `proof`: the caller verified the listener's proof. `null` only if the attempt failed and the tool could not watch the member's own outgoing packets.
@@ -74,9 +74,9 @@ One JSON object per line on standard output.
 - **`data`**, one per message: `index`, `ok` and `sent_ns` (process steady clock).
 - **`summary`**, one per member at the end: messages sent, send errors, and the socket's sent and retransmitted packet counts.
 
-`connected_unconfirmed` does not mean the listener committed the member. The caller learns nothing about the commit; DATA sent before it is discarded by the listener.
+`connected_unconfirmed` does not mean the listener committed the member. The caller learns nothing about the commit. The listener discards DATA sent before it.
 
-Exit status is 0 when every requested member reached `connected_unconfirmed` and no send failed, 1 when a member failed or a send failed, and 2 for a usage or file error.
+The exit status is 0 when every requested member reached `connected_unconfirmed` and no send failed, 1 when a member failed or a send failed, and 2 for a usage or file error.
 
 ## Behaviour to expect from a relay
 

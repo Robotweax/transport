@@ -1,10 +1,10 @@
-# Robotweax Transport Release Signing Public Keys
+# Robotweax Transport release signing public keys
 
 This directory holds the public post-quantum release signing keys for
 Robotweax Transport (`Robotweax/transport`), used to sign release manifests
 starting with releases after `v0.5.1`.
 
-Private signing keys (`*.key.pem`) remain strictly offline on maintainer-owned
+Private signing keys (`*.key.pem`) remain offline on maintainer-owned
 media and are never stored in Git, GitHub Actions secrets, or CI runners.
 
 ## Published public keys
@@ -16,7 +16,7 @@ media and are never stored in Git, GitHub Actions secrets, or CI runners.
 
 ## Verifying a signed GitHub release
 
-Requires Python 3 and OpenSSL `>= 3.5`:
+Verification requires Python 3 and OpenSSL `>= 3.5`:
 
 ```sh
 # Option 1: verify a downloaded directory of all release assets
@@ -43,12 +43,12 @@ python3 tools/sign_github_release.py sign \
   --upload
 ```
 
-(`--commit` is required before `packaging/source-<version>.json` is committed;
-once that manifest exists, `--commit` may be omitted and is resolved
+(`--commit` is required before `packaging/source-<version>.json` is committed.
+Once that manifest exists, `--commit` may be omitted and is resolved
 automatically.)
 
 This keeps the existing Windows-signed `SHA256SUMS` file untouched (including
-it inside `SHA256SUMS-all` and the signed `SHA384SUMS`), verifies the signature
+it inside `SHA256SUMS-all` and the signed `SHA384SUMS`). It verifies the signature
 against the committed `keys/*.pub.pem` files before upload, uploads only the
 new PQC manifest/signature files additively, and leaves the release as a Draft
 for final review and publication.

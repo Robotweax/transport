@@ -1,11 +1,11 @@
 # Optional session authentication
 
 `SRTO_ROBOTWEAX_SESSIONAUTH` is a Robotweax-specific boolean socket option,
-**false by default**. Enable it explicitly on the Caller before connection setup
+**false by default**. Enable it on the Caller before connection setup
 and on the Listener before listen, or on its provisional child during admission.
 It requires a passphrase and enforced encryption. Setting it never implicitly
-enables GCM. SESSIONAUTH alone does not support Rendezvous;
-the conflicting setting is rejected in either order. The separately gated
+enables GCM. SESSIONAUTH alone does not support Rendezvous.
+The library rejects the conflicting setting in either order. The separately gated
 [experimental ACP1 profile](experimental-acp1.md) adds explicit version-4
 Rendezvous authentication when ACP1 is also required.
 
@@ -18,7 +18,7 @@ if (srt_setsockflag(socket, SRTO_ROBOTWEAX_SESSIONAUTH,
 /* Configure SRTO_PASSPHRASE securely before connect/listen. */
 ```
 
-The option is inherited by accepted sockets. A peer without matching support,
+Accepted sockets inherit the option. A peer without matching support,
 a mismatched passphrase, or missing authentication causes setup to fail. There
 is no automatic fallback. This private extension is not Haivision-compatible
 when enabled. With the option disabled, ordinary SRT handshake and key-control
@@ -30,7 +30,7 @@ Since v0.3.0, `SRTO_ROBOTWEAX_SESSIONAUTH` and `SRTO_ENFORCEDENCRYPTION` are
 pre-connection options that a listen callback may override on its provisional
 child. They are not pre-bind options. One listener can therefore admit ordinary
 Live/File children alongside session-authenticated Control/Sensor children.
-The listener's value is only the inherited default: the callback can enable
+The listener's value is only the inherited default. The callback can enable
 or disable session authentication for that child without changing the listener
 or other accepted connections.
 
@@ -39,10 +39,10 @@ child's security options. Set `SRTO_ENFORCEDENCRYPTION=true` before enabling
 session authentication, and supply a passphrase before returning successfully.
 To admit an ordinary child with optional encryption, disable session
 authentication before setting enforced encryption to false. AES-GCM still
-requires enforced encryption; an invalid setting fails without changing the
+requires enforced encryption. An invalid setting fails without changing the
 previous value. See [shared-listener profile selection](socket-options.md#per-connection-profile-selection-on-a-shared-listener).
 
-The final child configuration is read after the callback and before crypto
+The library reads the final child configuration after the callback and before crypto
 construction and authentication proofs. The caller's explicit offer must match
 that configuration in both directions: an authenticated caller cannot connect
 to an ordinary child, and an ordinary caller cannot connect to a child requiring
@@ -52,7 +52,7 @@ changes. Existing group admission and ACP1 rules are unchanged.
 
 Stream ID can select a server policy, but is unauthenticated routing input, not
 proof of a peer's identity or authorization. Returning success from the callback
-only selects the policy; setup must still complete its checks before application
+only selects the policy. Setup must still complete its checks before application
 I/O. Keep this configuration work bounded and return promptly.
 
 ## Protection and limits
@@ -64,7 +64,7 @@ caller's final proof. Captured messages from a different session cannot install
 keys in a new protected session. Direction-separated monotonic `uint64` counters
 provide unbounded long-horizon replay rejection across selector reuse and 31-bit
 packet sequence wrap while permitting identical loss-recovery retries and
-response matching; this is the supported opt-in mitigation for the legacy
+response matching. This is the supported opt-in mitigation for the legacy
 passphrase boundary documented in [encryption.md](encryption.md#long-horizon-kmreq-replay-compatibility-boundary).
 Version 2 also authenticates FEC parity headers and payloads before decoder
 admission, with an independent replay window in each direction.
@@ -73,14 +73,15 @@ This does not authenticate every SRT control or handshake field. In particular,
 version 2 (`SESSIONAUTH` without ACP1) does not cover stream IDs, transport
 settings or ordinary ACK/NAK/shutdown traffic. Transport settings include the
 initial sequence number, MSS, flow window and TSBPD latency of both handshake
-directions: under version 2 an on-path attacker can change them. A shifted
+directions. Under version 2 an on-path attacker can change them. A shifted
 initial sequence number can make the receiver skip the first packets of a
-File-mode stream without an error, even with AES-GCM, so version-2 applications
-that need a complete stream should check its length or content at the
-application layer (whereas the [experimental ACP1 profile](experimental-acp1.md)
-binds the canonical two-peer handshake transcript in versions 3–6). AES-CTR still lacks DATA integrity; select the separate GCM mode when
+File-mode stream without an error, even with AES-GCM. Version-2 applications
+that need a complete stream should therefore check its length or content at
+the application layer. The [experimental ACP1 profile](experimental-acp1.md)
+instead binds the canonical two-peer handshake transcript in versions 3–6.
+AES-CTR still lacks DATA integrity. Select the separate GCM mode when
 payload authentication is required. Shared-passphrase holders can impersonate
-one another. There is no forward secrecy. Use high-entropy passphrases; the
+one another. There is no forward secrecy. Use high-entropy passphrases. The
 2048-iteration password KDF is not a password-storage recommendation. Admission
 budgets still apply, with one additional session KDF per protected setup.
 

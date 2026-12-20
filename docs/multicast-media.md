@@ -1,8 +1,8 @@
 # Live audio and video over multicast dispatch groups
 
 `robotweax_srt_multicast` forwards MPEG-TS from one Listener sender to multiple
-Caller receivers. Its default mode uses only the public `<srt/srt.h>` API;
-the opt-in hybrid mode below also uses internal experimental APIs:
+Caller receivers. Its default mode uses only the public `<srt/srt.h>` API.
+The opt-in hybrid mode below also uses internal experimental APIs:
 
 ```text
 Encoder or FFmpeg --local UDP--> multicast send
@@ -19,7 +19,7 @@ Encoder or FFmpeg --local UDP--> multicast send
 Each receiver also has its own unicast SRT control and repair connection to
 the sender. The sample preserves datagram boundaries and media bytes without
 transcoding, remuxing, or adding an application header. FFmpeg is a separate
-encoder/player process; the C++ executable has no FFmpeg library dependency.
+encoder/player process. The C++ executable has no FFmpeg library dependency.
 
 This uses the experimental [multicast dispatch extension](connection-groups.md#multicast-dispatch-groups).
 Use matching headers and library from version 0.3.2 or newer. Published v0.3.1
@@ -46,7 +46,7 @@ The same executable accepts `--hybrid` in a **static**, explicitly opted-in
 build. Shared-library and ordinary builds retain the default multicast sample
 and reject `--hybrid` with an explanation. No public C option or wire default
 is changed. This sample hosts the internal
-[experimental hybrid control API](experimental-hybrid-control.md); use matching
+[experimental hybrid control API](experimental-hybrid-control.md). Use matching
 source and library versions, not installed public headers alone.
 
 ```sh
@@ -66,13 +66,13 @@ export HYBRID_KEYS="alice=$ALICE_KEY"
 ```
 
 Securely provision the same `HYBRID_KEYS` value on Alice's receiver. The sender
-may have up to 16 semicolon-separated entries, such as `alice=<key>;bob=<key>`;
-each receiver must have **only its own entry**. Duplicate IDs, reused secrets,
+may have up to 16 semicolon-separated entries, such as `alice=<key>;bob=<key>`.
+Each receiver must have **only its own entry**. Duplicate IDs, reused secrets,
 zero keys and malformed entries are rejected. The receiver ID is bound through
 Stream ID to the authenticated exchange. Secrets are read from the named
 environment variable, never command-line arguments or diagnostic output.
 These pairwise control credentials are separate from the optional shared media
-passphrase; `--passphrase-env` and `--crypto ctr|gcm` still select media encryption.
+passphrase. `--passphrase-env` and `--crypto ctr|gcm` still select media encryption.
 Without a media passphrase, the control exchange is authenticated but media is
 cleartext. Admission fails rather than silently falling back to legacy peers.
 
@@ -98,13 +98,13 @@ build-hybrid-media/examples/applications/robotweax_srt_multicast receive \
 Wait for `media_ready` before feeding MPEG-TS. Startup authenticates both peers
 and confirms unicast delivery before exposing the receiver. Membership joining
 and recovery are bounded. Sustained multicast reception and exact overlap
-coverage permit automatic return; a subsequent multicast stall can request
+coverage permit automatic return. A subsequent multicast stall can request
 unicast originals while multicast continues for the other receivers.
 The sender uses independent-source coordinated multicast and requires a positive
 `--hybrid-maxbw` (default 1,000,000 bytes/s). `--repeat-threshold` must remain 0.
 
 This is a **live catch-up** sample, not lossless failover. At fallback the host
-explicitly discards unread local media up to its last validated DATA position,
+discards unread local media up to its last validated DATA position,
 including gaps in that prefix, and uses that locally applied discard as its
 merge cursor. This avoids requesting already-ACKed data that may no longer exist
 at the sender. A `hybrid_discontinuity` event reports the cumulative skipped
@@ -116,19 +116,19 @@ latency deadlines and admission budgets can still prevent a transition.
 `hybrid_path` reports **confirmed** `unicast`, `overlap`, and `multicast` modes.
 `hybrid_stats` reports controller operations, outcomes, budget exhaustion and
 locally observed multicast/unicast packet counts. Use these receive counters for
-hybrid membership; the older `multicast_stats` receive counters describe the
+hybrid membership. The older `multicast_stats` receive counters describe the
 ordinary dispatch route.
-Receiver option `--hybrid-cycles` bounds each controller to 1–8 automatic operations (default 4);
-the initial return consumes a return operation. Exhaustion stops new automatic
+Receiver option `--hybrid-cycles` bounds each controller to 1–8 automatic operations (default 4).
+The initial return consumes a return operation. Exhaustion stops new automatic
 requests and leaves the last committed policy in place. Credentials expire after
-the configured sample run and setup allowance. Stop/restart to provision new
+the configured sample run and setup allowance. Stop and restart to provision new
 credentials or a new operation budget.
 
 The sample's detector assumes at most 50 ms one-way multicast transit, a 300 ms
 stall interval and 500 ms sustained recovery. These are explicit LAN demonstration
-settings, not network measurements or universal production defaults. Source
-activity reports are refreshed only by actual media admissions; silence does not
-manufacture production evidence. Use a continuous source when demonstrating
+settings, not network measurements or universal production defaults. Only
+actual media admissions refresh source activity reports. Silence does not
+create production evidence. Use a continuous source when demonstrating
 fallback and return, and inspect events rather than assuming a transition occurred.
 
 With tests enabled,
@@ -197,7 +197,7 @@ ffmpeg -re -i input.ts -map 0:v:0 -map 0:a:0 -c copy \
 ```
 
 Each datagram must contain 1 to 7 aligned 188-byte TS packets, with a sync byte
-at each packet boundary. RTP and arbitrary byte chunks are rejected. The player
+at each packet boundary. The sample rejects RTP and arbitrary byte chunks. The player
 consumes the receiver's UDP output, where SRT headers have been removed. A late
 joiner needs program tables, codec headers, and a usable keyframe from the
 source before playback can begin.
@@ -212,9 +212,9 @@ Start another player on port 5002, then run another receiver:
   --media-udp 127.0.0.1:5002 --duration 3600 --record received.ts
 ```
 
-`--record` writes TS alongside UDP output and overwrites the explicitly
+`--record` writes TS alongside UDP output and overwrites the
 selected file. To require two receivers at startup, add `--min-receivers 2`
-to the sender. This setting supports 1 to 16; it is a sample control, not a
+to the sender. This setting supports 1 to 16. It is a sample control, not a
 qualified library fan-out size.
 
 ## Separate machines

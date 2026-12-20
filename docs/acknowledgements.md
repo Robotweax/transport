@@ -16,7 +16,7 @@ in the standard ACK/ACKACK RTT exchange.
 The draft does not define the arithmetic after the largest 32-bit value.
 Robotweax uses the complete non-zero field and wraps `UINT32_MAX` to 1.
 Locally generated Full ACK numbers skip zero. A received Full ACK may carry
-zero after a peer counter wraps; Robotweax accepts it and echoes ACKACK zero.
+zero after a peer counter wraps. Robotweax accepts it and echoes ACKACK zero.
 This is an explicit,
 tested interpretation of an underspecified rollover, not a DATA-sequence
 rule.
@@ -26,7 +26,7 @@ ACKACK. Robotweax accepts that exact shape through an isolated receive-side
 compatibility path.
 The runtime emits Full ACKs (28-byte CIF) and zero-numbered Light ACKs
 (4-byte CIF), and rejects numbered Light ACKs. Small ACKs are receive-only
-in normal runtime operation; the low-level codec can still encode them.
+in normal runtime operation. The low-level codec can still encode them.
 
 ## Wire and runtime requirements
 
@@ -47,14 +47,14 @@ followed by the four-byte CIF. The acknowledgement number belongs in the
 header's type-specific field, not in the CIF.
 A zero CIF is required. ACKACK zero is valid but gives no RTT sample, since
 Robotweax never generates Full ACK zero. Peer Full ACK counters may wrap
-to zero in a 31-bit space; the local nonzero 32-bit counter is emission policy.
+to zero in a 31-bit space. The local nonzero 32-bit counter is emission policy.
 This also applies to the receive-side
 numbered Small ACK compatibility path described above.
 
 The encoder supplies the zero word when an ACKACK packet description has no
 payload. This encoding convenience does not make a received header-only
-ACKACK valid. Noncanonical received controls are rejected before they can
-affect RTT, statistics, liveness, or connection state. See the
+ACKACK valid. The runtime rejects noncanonical received controls before they
+can affect RTT, statistics, liveness, or connection state. See the
 [0.2.2 wire corrections](release-notes-0.2.2.md) and the corresponding
 [PEERERROR contract](protocol-edge-cases.md#peererror).
 
@@ -62,7 +62,7 @@ affect RTT, statistics, liveness, or connection state. See the
 
 Each connection stores up to 512 outstanding Full ACK departure records.
 This increases the matching horizon but cannot guarantee that every returning
-ACKACK still has a record: higher ACK rates or longer RTTs can still cause
+ACKACK still has a record. Higher ACK rates or longer RTTs can still cause
 eviction. At exactly one Full ACK per 10 ms the horizon is approximately
 5.12 seconds in both Live and File mode. Expedited ACKs can shorten
 retention in either mode.
@@ -72,7 +72,7 @@ record instead of allowing a stale ACKACK to alias the new entry.
 
 In Live and File mode, Full ACKs follow the Full ACK cadence (the 10 ms interval, with a
 packet-counted Light ACK between them). An application read expedites a Full ACK
-only when the advertised receive window had closed; a read while the window is
+only when the advertised receive window had closed. A read while the window is
 open marks feedback pending for the next regular Full ACK deadline without
 pulling that deadline forward. Multiple reads coalesce into that update, even
 if no further DATA arrives. Lite ACKs carry no receive-window value and do not
@@ -82,7 +82,7 @@ After an entire non-zero 32-bit cycle, the wire format contains no generation
 field. A packet delayed across that complete cycle is indistinguishable from a
 response to the newly reused number. Robotweax gives ownership to the current
 active tracker entry. At the normal 10 ms Full ACK interval, a complete cycle
-takes roughly 497 days; this protocol-level ambiguity is documented rather
+takes roughly 497 days. This protocol-level ambiguity is documented rather
 than hidden by unbounded state or a non-interoperable wire extension.
 
 ## Sources

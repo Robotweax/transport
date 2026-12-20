@@ -4,8 +4,8 @@
 Peer authentication is compiled by default on OpenSSL and Windows BCrypt builds
 (see [build option](#build-option)), while the runtime socket policy
 (`SRTO_ROBOTWEAX_PEERAUTH_POLICY`) remains `OFF` by default so wire output is
-unchanged unless explicitly opted in. The Stage B security review for 0.5.0 was
-conducted by the project owner rather than an independent third party; an
+unchanged unless the application opts in. The project owner, not an
+independent third party, conducted the Stage B security review for 0.5.0. An
 independent external audit is planned for a later release. Items marked *open*
 need a decision. Items marked *assumption* could not be verified in this
 repository.
@@ -18,13 +18,13 @@ implement P-256 key generation/import, public-point validation, ECDH and ECDSA. 
 private scalars internal to the provider.
 
 The native runtime can now import a completed exchange into a fresh
-`CryptoSession`: key 4 authenticates KM and FEC using the peer-authentication
+`CryptoSession`. Key 4 authenticates KM and FEC using the peer-authentication
 label, and keys 5/6 wrap the caller/listener transmit material without further
 PBKDF2 work. Keys 7/8 authenticate the two directions of ACP1 runtime controls
 when ACP1 is active. Both directions generate fresh AES-GCM material and wait
 for KM confirmation. Legacy handshake proofs, optional-encryption fallback and shared
 group schedules are rejected for imported sessions. The runtime erases its
-passphrase copy on import; the exchange owner still owns its cached flights
+passphrase copy on import. The exchange owner still owns its cached flights
 and must destroy the exchange on completion or failure.
 
 The datagram codec recognizes and validates PEERAUTH records and retains the
@@ -34,20 +34,21 @@ the outer packet timestamp and destination to change. The legacy handshake
 machine refuses PEERAUTH records rather than accepting them without proof checks.
 
 The experimental POLICY, KEY and TRUSTED socket settings are implemented.
-Scalar and point validation happen before replacement; private scalars are
+Scalar and point validation happen before replacement. Private scalars are
 write-only and erased on replacement, close and destruction. The options layer
 holds the raw scalar because each admission imports it into a provider handle.
 A provisional child copies its listener's credentials so that a listen callback
-can replace them; the scalar is erased from the child once its admission has
-taken it, and from a caller once connect completes or fails, so only listening
-and unconnected sockets retain it. Policy and the pinned set stay readable. REQUIRED rejects incompatible
+can replace them. The library erases the scalar from the child once its
+admission has taken it, and from a caller once connect completes or fails.
+Only listening and unconnected sockets retain it. Policy and the pinned set
+stay readable. REQUIRED rejects incompatible
 configuration in both setting orders, including group option templates.
 
 A private admission coordinator now owns the proof-to-runtime transition. It
 keeps crypto private until both runtime KM directions are confirmed, preserves
 public retry payloads while erasing duplicate key schedules and passphrases,
 and cancels pending admission on timeout or close. A packet adapter now combines
-it with the existing HSv5 transport validator: discovery/cookie checks precede
+it with the existing HSv5 transport validator. Discovery/cookie checks precede
 public-key work, all three proof flights retain their exact payloads, and runtime
 KM envelopes must authenticate before installing keys. Transport negotiation and
 crypto remain inaccessible to the embedding owner until confirmation completes.
@@ -76,8 +77,8 @@ admission path. CONNECTED, epoll writability, PEER and application
 DATA remain unavailable until both runtime key directions are confirmed.
 The caller retains up to 64 early DATA datagrams and passes them to the runtime
 for authentication after handoff. Timeouts include time spent waiting for a
-worker; cancellation and failed setup erase the actor's credential and proof
-state. Missing credentials fail connect or listen with `SRT_ESECFAIL`; a
+worker. Cancellation and failed setup erase the actor's credential and proof
+state. Missing credentials fail connect or listen with `SRT_ESECFAIL`. A
 failed peer proof cannot fall back to a legacy handshake.
 
 Public socket tests cover blocking/nonblocking setup, authenticated identity after
@@ -109,15 +110,15 @@ build-peerauth/robotweax_srt_tests --include peer_auth_
 ```
 
 The vector generator independently computes synthetic transcript and key-schedule
-fixtures using Python's standard library; these are not ECDH/signature vectors
+fixtures using Python's standard library. These are not ECDH/signature vectors
 or evidence of cryptographic review. Separate P-256 tests use the public vectors
 from RFC 6979 section A.2.5 and RFC 5903 section 8.1. Exchange tests cover
 mutual authentication, pin rotation, transcript tampering, replay, wrong
 passphrases, bounded invalid signatures, byte-identical retries and provider
 failures. Runtime handoff tests cover all AES key lengths, directional KM
 confirmation, fresh salts without PBKDF2, FEC replay rejection and failed
-initialization. SHA-256 is implemented for each backend; platform qualification still
-applies. The protocol components use bounded
+initialization. SHA-256 is implemented for each backend. Platform
+qualification still applies. The protocol components use bounded
 storage and are not compiled into builds with the option off.
 
 Caller/listener PEERAUTH authenticates the handshake and key establishment.
@@ -133,7 +134,7 @@ Peer authentication adds two properties that
 its own private key, and traffic keys are protected by an ephemeral key
 agreement so that a later leak of long-term secrets does not expose recorded
 sessions. RIST Main Profile offers per-peer identity and forward secrecy
-through DTLS; this format is independently designed for the SRT handshake and
+through DTLS. This format is independently designed for the SRT handshake and
 is not interoperable with RIST.
 
 ## Goals and non-goals
@@ -152,9 +153,9 @@ passphrase:
 - **Forward secrecy per connection.** Compromise of the passphrase and of both
   identity private keys after a connection has closed does not reveal that
   connection's traffic keys.
-- **Authenticated handshake transcript.** Stream ID, transport settings and
-  every extension record in both CONCLUSION messages are covered by both
-  signatures. The later AGREEMENT message is covered by the caller signature.
+- **Authenticated handshake transcript.** Both signatures cover Stream ID,
+  transport settings and every extension record in both CONCLUSION messages.
+  The caller signature covers the later AGREEMENT message.
 - **Authenticated DATA.** REQUIRED needs AES-GCM, so identity is not followed
   by a payload that can be altered in transit.
 - **Unchanged default.** With the option off, or in a build without the build
@@ -185,11 +186,11 @@ Non-goals and limits that remain:
 
 Peer authentication is compiled into every OpenSSL and Windows BCrypt build.
 The `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH` build option was removed
-after 0.5.2; setting it to `OFF` is a configure error. Runtime activation
+after 0.5.2. Setting it to `OFF` is a configure error. Runtime activation
 remains opt-in (`SRTO_ROBOTWEAX_PEERAUTH_POLICY` defaults to `OFF`).
 
 - The elliptic-curve requirements listed under [Why P-256](#why-p-256) are
-  checked unconditionally at configure time; configuration fails if the
+  checked unconditionally at configure time. Configuration fails if the
   selected crypto backend lacks P-256 support.
 - AES-GCM and ACP1 (default `0x7f05` runtime-control authentication under
   `REQUIRED`), which it builds on, are also compiled into every build.
@@ -204,7 +205,7 @@ remains opt-in (`SRTO_ROBOTWEAX_PEERAUTH_POLICY` defaults to `OFF`).
 The option takes `ROBOTWEAX_SRT_EXTENSION_OFF` or `_REQUIRED`, the policy
 values introduced for [path identifiers](group-path-identifiers.md).
 `ROBOTWEAX_SRT_EXTENSION_IF_OFFERED` is rejected with `SRT_EINVPARAM` in
-version 1: a listener that silently serves unauthenticated callers on the same
+version 1. A listener that silently serves unauthenticated callers on the same
 policy is the fallback this feature must not have.
 
 | Caller | Listener child | Result |
@@ -223,8 +224,8 @@ endpoint that does not complete the full exchange with a pinned peer fails
 setup and exposes no application I/O. A stock listener that receives an offer
 may ignore it, reject it or time out; the caller fails in every case.
 
-A listener serves mixed populations the way it does for session authentication:
-the listen callback selects REQUIRED or OFF on each provisional child, for
+A listener serves mixed populations the way it does for session authentication.
+The listen callback selects REQUIRED or OFF on each provisional child, for
 example by Stream ID, and the caller's offer must match that final value in
 both directions. The callback's choice is explicit application policy, not
 negotiation.
@@ -235,19 +236,19 @@ nonempty passphrase and `SRTO_ROBOTWEAX_SESSIONAUTH=true` on both peers.
 Explicit `PASSWORDLESS` requires an empty passphrase and allows the standalone
 SESSIONAUTH setting to stay off. PEERAUTH itself still authenticates key
 material and FEC parity. Missing prerequisites fail connect or listen with
-`SRT_ESECFAIL`; AUTO and AES-CTR are not accepted.
+`SRT_ESECFAIL`. AUTO and AES-CTR are not accepted.
 
 AES-GCM is required because proving who the peer is has little value if the
 payload can then be modified in transit. It has been a released
 extension since 0.2.0 ([AES-GCM contract](aes-gcm-contract.md)), so this adds
 no unreleased dependency. Peer authentication is consequently limited to the
-transport bundles that contract allows; for example File/Stream with FEC stays
+transport bundles that contract allows. For example, File/Stream with FEC stays
 invalid.
 
 ## A new record, not a new `0x7f10` version
 
-Peer authentication uses a new CONFIG record, `0x7f16`. When it is active the
-`0x7f10` record is not emitted. The reasons:
+Peer authentication uses a new CONFIG record, `0x7f16`. When it is active, the
+library does not emit the `0x7f10` record. The reasons are:
 
 - Every `0x7f10` version (2 to 6) has the same fixed 100-byte content, and the
   parser rejects other sizes. This exchange needs three different layouts of
@@ -261,21 +262,21 @@ Peer authentication uses a new CONFIG record, `0x7f16`. When it is active the
 - Both choices fail closed against older peers. A separate record keeps the
   version-2 parser and its known-answer vectors untouched.
 
-The runtime half of session authentication version 2 is kept: authenticated
+The runtime half of session authentication version 2 is kept. Authenticated
 KMREQ/KMRSP subtypes `0x7f03`/`0x7f04` and authenticated FEC parity retain
 their layouts, counters and replay windows, keyed as described under
 [Key schedule](#key-schedule). The cost is one more private identifier.
 
 ## Cryptographic building blocks
 
-No new primitive is defined. The exchange is the three-message sign-and-MAC
-pattern analysed as
+This design defines no new primitive. The exchange is the three-message
+sign-and-MAC pattern analysed as
 [SIGMA](https://doi.org/10.1007/978-3-540-45146-4_24) and used by
 [IKEv2](https://www.rfc-editor.org/rfc/rfc7296) and
 [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446), with raw public keys pinned
 out of band as in [RFC 7250](https://www.rfc-editor.org/rfc/rfc7250). The
 [key schedule](#key-schedule) is built from HKDF only, but the order in which
-it mixes the passphrase departs from TLS 1.3; that departure is stated there
+it mixes the passphrase departs from TLS 1.3. That departure is stated there
 and is a named review item.
 
 | Purpose | Suite 1 |
@@ -335,7 +336,7 @@ public-API interoperability matrix (`interop/run_peer_authentication_compat.py`)
   probe. BCrypt needs no additional library and verifies CNG P-256 headers at
   configure time.
 - Ed25519 signatures are absent from the Mbed TLS 3.6 legacy interface and
-  from CNG. That is why X25519 with Ed25519 was not chosen: only P-256 offers
+  from CNG. That is why X25519 with Ed25519 was not chosen. Only P-256 offers
   both key agreement and signatures across the platform crypto libraries with one curve.
 
 The new provider operations are optional and default to `Error::unsupported`,
@@ -400,7 +401,7 @@ if duplicated. Every layout starts with the same 8-byte prefix:
 Nonces and ephemeral keys are fresh for every connection attempt and come from
 the provider's random generator. Nonces are carried in addition to the key
 shares so that a later version could reuse a listener key share without losing
-freshness; version 1 never reuses one.
+freshness. Version 1 never reuses one.
 
 Cipher and key-length negotiation moves into the prefix, because M1 carries no
 key material. Both peers have set AES-GCM explicitly, as Rendezvous GCM already
@@ -408,7 +409,7 @@ requires, so the cipher mode is 2 in every message. The response key length is
 the caller's nonzero value, otherwise the listener's configured
 `SRTO_PBKEYLEN`, otherwise 16. The key length advertised in INDUCTION is not used, so an
 attacker who rewrites INDUCTION cannot steer it. The handshake encryption field
-keeps its meaning and is covered by the transcript; a value that contradicts
+keeps its meaning and is covered by the transcript. A value that contradicts
 the prefix fails setup.
 
 Under REQUIRED, a wrong size for the message type, an unknown version, suite or
@@ -421,7 +422,7 @@ A build with the option parses the record whatever the socket's policy is, so
 policy OFF there is not the same as a build without the option:
 
 - A malformed `0x7f16` record makes the whole handshake datagram undecodable,
-  and it is dropped.
+  and the library drops it.
 - A well-formed record fails setup on an OFF socket. An OFF listener rejects
   the caller with UNSECURE, and the ordinary handshake machine of an OFF caller
   fails instead of treating a proof record as optional metadata.
@@ -460,7 +461,7 @@ value that INDUCTION influences must reappear in M1 or M2 to be authenticated.
 A message that is retransmitted must repeat the same `T(M)` bytes. The
 peer-authentication adapter retains the exact encoded payload of all three
 flights, including unknown extensions and their order. Retries reuse those
-payloads; only the outer packet timestamp and destination may change. The
+payloads. Only the outer packet timestamp and destination may change. The
 ordinary handshake machine still uses its existing action encoder for OFF
 connections.
 
@@ -498,7 +499,7 @@ key(n)  = HKDF-Expand(master, info = label || uint8(n) || th_C, length)
 
 In explicit `PASSWORDLESS` mode (`0x03` or `0x07`), feeding 32 zero bytes to
 `HKDF-Extract(salt = hkey(2), IKM = 0^32)` adds zero entropy (following the
-RFC 8446 section 7.1 zero-input state-chaining convention); security rests
+RFC 8446 section 7.1 zero-input state-chaining convention). Security rests
 solely on the authenticated ephemeral P-256 ECDHE shared secret `Z` bound to
 both pinned ECDSA identities and `Flags`. `key(7)` and `key(8)` are always full
 32-byte HMAC keys regardless of the negotiated AES traffic key length.
@@ -562,9 +563,10 @@ Wire signing contexts and `RWSRT-*` protocol labels retain the historical
 The long-term P-256 identity key (`SRTO_ROBOTWEAX_PEERAUTH_KEY` or
 `SRTO_ROBOTWEAX_PEERAUTH_SIGNER`) is used **exclusively for ECDSA
 P-256/SHA-256 signing** (and deriving its 32-byte `SHA-256(public_key)` key
-identifier). It is **never** used for ECDH or key agreement: ECDH is performed
-solely with freshly generated per-attempt ephemeral P-256 keys (`ephemeral_`),
-which are erased immediately after computing the shared secret `Z`. No ECDH
+identifier). It is **never** used for ECDH or key agreement. The library
+performs ECDH solely with freshly generated per-attempt ephemeral P-256 keys
+(`ephemeral_`), which it erases immediately after computing the shared secret
+`Z`. No ECDH
 callback is therefore required for hardware-backed identity keys.
 
 Every message that Robotweax Transport signs with the long-term P-256 identity
@@ -598,14 +600,14 @@ verifies as well, where `n` is the P-256 group order. The wire carries only the
 form with `s <= floor(n / 2)`: `low-S` replaces a larger `s` with `n - s` after
 signing, and a verifier treats a larger `s` as an invalid signature before it
 runs the verification. Each signature therefore has exactly one encoding. The
-rule is applied in the protocol code, not in the provider, so it holds for
+protocol code, not the provider, applies the rule, so it holds for
 every backend and for deterministic and randomized nonces alike. Without it,
 anyone who sees a signature could produce the second encoding without the
-private key; because `confirm_L` and `confirm_C` cover the signature bytes,
+private key. Because `confirm_L` and `confirm_C` cover the signature bytes,
 that copy would carry a valid signature and a wrong tag.
 
-Processing, with failure ending setup without fallback except for the bounded
-invalid-M3-signature allowance described below:
+Processing follows these steps. A failure ends setup without fallback, except
+for the bounded invalid-M3-signature allowance described below:
 
 1. **Listener, on M1.** After the cookie check, the listen callback and the
    admission charge described below: look up the caller key identifier in the
@@ -620,10 +622,10 @@ invalid-M3-signature allowance described below:
    private key, `Z` and `hs`.
 3. **Listener, on M3.** Verify `sig_C` with the pinned key selected in step 1.
    Only if the signature is valid does it compute `psk` and `master` and check
-   `confirm_C`. Only then is the connection published to `accept`.
+   `confirm_C`. Only then does it publish the connection to `accept`.
 
-On both peers, `hkey(2)` and `psk` must be erased immediately after deriving
-`master`. The listener retains `hkey(2)` only while waiting for M3; retries
+Both peers must erase `hkey(2)` and `psk` immediately after deriving
+`master`. The listener retains `hkey(2)` only while waiting for M3. Retries
 use cached handshake messages and do not require retaining it after derivation.
 A retained `hkey(2)`, together with a later passphrase compromise and a recorded
 transcript, would allow reconstruction of `master` and the traffic wrapping
@@ -654,14 +656,14 @@ any byte of an exchange in progress is ignored.
   deadline (see [Listener cost](#listener-cost-and-denial-of-service)), four
   M3 messages that cannot be verified, or a valid caller signature with a wrong
   confirmation tag. Everything else that reaches it unauthenticated is dropped
-  and leaves it pending: a handshake without the record or with a legacy
+  and leaves it pending. A handshake without the record or with a legacy
   record, and an M3 whose handshake field differs from M1, cost no public-key
   work and are not counted. A structurally valid M3 with a wrong key length or
   an invalid signature is counted against the four.
 - A caller ends on the first matched reply that is not a valid proof, including
   a reply without the record and an explicit rejection. Rejections are
   unauthenticated, as in the legacy handshake, and honouring them is what lets a
-  caller fail promptly against an OFF or stock listener; tolerating forged M2
+  caller fail promptly against an OFF or stock listener. Tolerating forged M2
   messages while honouring forged rejections would add nothing.
 
 A caller reports a listener-side non-security rejection the way the legacy
@@ -703,11 +705,11 @@ authenticated, so a biased or repeated ECDSA nonce would expose its identity
 key. Implementations should use deterministic nonces
 ([RFC 6979](https://www.rfc-editor.org/rfc/rfc6979)), or hedged nonces that
 mix the private key and the message with fresh randomness, wherever the
-backend offers them, and must never use a nonce source weaker than the
+backend offers them. They must never use a nonce source weaker than the
 provider's random generator. Deterministic and randomized signatures verify
 identically, so the choice is local to each endpoint. The OpenSSL implementation
 requests RFC 6979 when its signature provider advertises the nonce-type
-parameter; otherwise it uses the provider's default nonce generation. It does
+parameter. Otherwise it uses the provider's default nonce generation. It does
 not implement its own nonce generator. Its P-256 operations remove the entries
 they add to the calling thread's OpenSSL error queue and leave earlier entries
 in place. Remaining backend *assumptions* from
@@ -753,7 +755,7 @@ Residual passphrase-guessing exposure in `HYBRID_PSK`:
 
 ### Datagram budget
 
-The SRT handshake is one datagram and is never fragmented or truncated; a
+The SRT handshake is one datagram and is never fragmented or truncated. A
 handshake that does not fit fails encoding. Sizes below include each record's
 4-byte header. The budget is the MSS less 48 bytes, the IPv6 and UDP allowance
 the other private records already reserve.
@@ -778,7 +780,7 @@ an AES-256 key-material record; this draft spends 140.
 
 Two entries in the table were checked in `src/handshake.cpp`. Only caller
 messages set a Stream ID, so the response carries none. AGREEMENT carries no
-HSREQ: it is built with the CONFIG flag alone and attaches the
+HSREQ. It is built with the CONFIG flag alone and attaches the
 session-authentication record, plus the path-identifier and standby-RTT
 records when those are required.
 
@@ -809,7 +811,7 @@ key that wraps the traffic keys inside it.
   performs no PBKDF2 for a runtime KMREQ.
 - KMREQ and KMRSP use subtypes `0x7f03` and `0x7f04` with the version-2 layout:
   uint64 counter, key-material body, 32-byte tag. The tag key is `key(4)` and
-  the MAC label is the 16-byte `label` above; domain bytes, role byte, counter
+  the MAC label is the 16-byte `label` above. Domain bytes, role byte, counter
   rules and retry rules are those of version 2. Bare KMREQ and KMRSP are
   ignored.
 - Rotation follows `SRTO_KMREFRESHRATE` and `SRTO_KMPREANNOUNCE` with a
@@ -834,12 +836,12 @@ key that wraps the traffic keys inside it.
   packet rate requires the packet size. Idempotent cached KMREQ retries consume
   zero wrap/unwrap budget at both peers. Every inbound `KMREQ` must pass the
   outer `0x7f05` gate (when `ACP1_CONTROLS` is active) and the inner `0x7f03`
-  `key(4)` gate before unwrap; any `unwrap_key()` or post-unwrap validation
+  `key(4)` gate before unwrap. Any `unwrap_key()` or post-unwrap validation
   failure on an authenticated `KMREQ` terminates the connection immediately.
 - When `ACP1_CONTROLS` (`0x01`, `0x03`, `0x05` or `0x07`) is active, all post-proof
-  runtime control packets — including initial and rotated `0x7f03`/`0x7f04`
+  runtime control packets, including initial and rotated `0x7f03`/`0x7f04`
   `KMREQ`/`KMRSP`, `ACK`, `NAK`, `DROPREQ`, `KEEPALIVE`, `SHUTDOWN`, and peer
-  error controls — are wrapped in `0x7f05` envelopes authenticated under
+  error controls, are wrapped in `0x7f05` envelopes authenticated under
   `key(7)` (caller to listener) and `key(8)` (listener to caller). Bare runtime
   controls and bare subtype-`3`/`4` `KMREQ`/`KMRSP` are dropped unconditionally,
   including in `PASSWORDLESS` mode when `SRTO_ROBOTWEAX_SESSIONAUTH` is left
@@ -861,19 +863,19 @@ traffic key of that connection, past and future.
 
 ## Listener cost and denial of service
 
-Public-key work is placed after every cheaper check:
+The listener does public-key work after every cheaper check:
 
 1. INDUCTION stays stateless and does no peer-authentication work.
 2. A CONCLUSION must carry a valid cookie, which the listener binds to the
    caller endpoint, socket ID, MSS and flow window
    ([Protocol edge cases](protocol-edge-cases.md)). This is the proof of
    reachability.
-3. The record is parsed and the caller key identifier is checked against the
-   child's pinned set after the listen callback. Pinned keys are validated and
-   hashed once, when `SRTO_ROBOTWEAX_PEERAUTH_TRUSTED` is set, so this is a
-   comparison of hashes: an unknown identifier is rejected before the identity
-   key is imported and with no public-key operation. Identifiers are public, so
-   this stops scanners, not a determined attacker.
+3. The listener parses the record and checks the caller key identifier against
+   the child's pinned set after the listen callback. Pinned keys are validated
+   and hashed once, when `SRTO_ROBOTWEAX_PEERAUTH_TRUSTED` is set, so this is a
+   comparison of hashes. The listener rejects an unknown identifier before it
+   imports the identity key and with no public-key operation. Identifiers are
+   public, so this stops scanners, not a determined attacker.
 4. Pre-budget table-cap and fairness checks run before charging the
    `ListenerAdmissionBudget` so flood sources already at their cap cannot drain
    global crypto tokens. Eligible cookie-valid conclusions then charge
@@ -885,21 +887,22 @@ Public-key work is placed after every cheaper check:
 5. Only then does the listener import its identity key into a provider handle,
    validate the caller key share, generate one key pair, run one ECDH and
    produce one signature. The OpenSSL provider repeats the point check inside
-   ECDH and signature verification; pinned keys are not revalidated.
-6. M3 is matched to a pending child by endpoint, socket IDs and cookie. The
-   signature is verified before the confirmation tag, for the reason given
-   under [Signatures and confirmation](#signatures-and-confirmation), so each
+   ECDH and signature verification. Pinned keys are not revalidated.
+6. The listener matches M3 to a pending child by endpoint, socket IDs and
+   cookie. It verifies the signature before the confirmation tag, for the
+   reason given under
+   [Signatures and confirmation](#signatures-and-confirmation), so each
    M3 that reaches a pending child with the handshake field of M1 costs at most
    one verification. The private exchange fails after four M3 messages that
-   cannot be verified; this limit remains subject to review. A valid signature with an invalid confirmation
-   ends the attempt immediately. Identical accepted M3 retries do no new crypto
-   work.
+   cannot be verified. This limit remains subject to review. A valid signature
+   with an invalid confirmation ends the attempt immediately. Identical
+   accepted M3 retries do no new crypto work.
 7. PBKDF2 runs only after a valid caller signature, so no unauthenticated
    sender can cause one.
 
 A caller performs its public-key work only for a response that matches its own
 pending attempt. A matched response that fails proof checks fails setup.
-Invalid authenticated-KM envelopes do not advance admission; an incomplete
+Invalid authenticated-KM envelopes do not advance admission. An incomplete
 attempt ends at its connect timeout.
 
 The response record is 96 bytes larger than the offer record, and M2 is sent
@@ -913,19 +916,20 @@ setups and builds without the option remain unchanged:
 
 - **Concurrent pending table.** A listener admits up to **64** concurrent
   pending peer-authentication setups at a time (at most **48** unverified
-  pre-proof setups), keyed by `(peer endpoint, caller socket ID)`, and never
+  pre-proof setups), keyed by `(peer endpoint, caller socket ID)`. It never
   pauses stateless listener inbox intake for concurrent peer-authentication
-  setups (excess arrivals at a cap are dropped cleanly so intake keeps
-  processing cookies, completions, and expired-slot evictions). Setup inbox and
+  setups. It drops excess arrivals at a cap cleanly so intake keeps
+  processing cookies, completions, and expired-slot evictions. Setup inbox and
   early-data buffers allocate lazily so 64 pending setups stay within a 16 MiB
-  RSS budget. Each pending entry pins its validated cookie, caps all pre-proof
-  outbound bytes (M2 responses, M2 retries, and pre-proof terminal rejection
-  packets) at `3x` verified inbound offer bytes (replenished by up to **3**
-  byte-identical duplicate M1 retransmissions, reserving **64** bytes of budget
-  before M2 retries for a terminal rejection datagram, and silently dropping
-  excess outbound retries or rejections once the budget is exhausted), and runs
-  its own handshake state, timer, and terminal cleanup path across success,
-  rejection, timeout, cancellation, and listener close.
+  RSS budget. Each pending entry pins its validated cookie. It caps all
+  pre-proof outbound bytes (M2 responses, M2 retries, and pre-proof terminal
+  rejection packets) at `3x` verified inbound offer bytes. Up to **3**
+  byte-identical duplicate M1 retransmissions replenish that budget. The entry
+  reserves **64** bytes of budget before M2 retries for a terminal rejection
+  datagram, and silently drops excess outbound retries or rejections once the
+  budget is exhausted. It runs its own handshake state, timer, and terminal
+  cleanup path across success, rejection, timeout, cancellation, and listener
+  close.
 - **Proof-wait-protected eviction and configurable stale age.**
   `SRTO_ROBOTWEAX_PEERAUTH_MAX_SETUP_PER_IP` (PRE `int32_t`, default **2**,
   range **1..64**) caps concurrent pending peer-authentication setups per
@@ -941,7 +945,7 @@ setups and builds without the option remain unchanged:
   enforced at `srt_listen`) raises the minimum stale age before an unverified
   setup is eligible for eviction. Eviction under load only takes entries that
   are past their own effective stale/proof-wait age (oldest expired entry first,
-  preferring penalized and multi-slot sources); entries that have already
+  preferring penalized and multi-slot sources). Entries that have already
   verified M3 (`peer_proof_verified`) are exempt from pre-proof stale eviction
   and are governed instead by the post-proof key-exchange wait cap (`1..3` s).
 - **Global table fairness under multi-source floods (including >32 sources).**
@@ -977,9 +981,9 @@ setups and builds without the option remain unchanged:
   CONCLUSION admission). Outbound `SRT_REJ_BACKLOG` datagrams (64 bytes, smaller
   than inbound CONCLUSION) are bounded by a dedicated pre-commit outbound
   rejection budget (32 burst / 16/s per source, 128 burst / 64/s global), so
-  floods gain zero amplification; budget-suppressed rejections fall back to a
+  floods gain zero amplification. Budget-suppressed rejections fall back to a
   silent drop (`drops_backlog_full`). **`SRT_REJ_BACKLOG` always means "retry
-  with backoff using the same credentials" — never "authentication failed".**
+  with backoff using the same credentials", never "authentication failed".**
 - **Listener admission counters (`SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS`).**
   Read-only `getsockopt` option `SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS`
   (`0x0100002c`, available with and without peer authentication; `SRT_EINVOP` on
@@ -1011,8 +1015,8 @@ setups and builds without the option remain unchanged:
   budget in reserve (suppressing M2 retries on a single minimal 220-byte M1
   until a duplicate M1 arrives, while allowing one M2 retry on a 240-byte M1),
   a caller whose proof wait expires receives the same 64-byte rejection as any
-  failed exchange (`SRT_REJ_UNSECURE`) instead of running into its own timeout;
-  if the initial M2 left fewer than 64 bytes in the `3x` budget, the rejection
+  failed exchange (`SRT_REJ_UNSECURE`) instead of running into its own timeout.
+  If the initial M2 left fewer than 64 bytes in the `3x` budget, the rejection
   is suppressed so the `3x` bound still holds. In either case the listener
   keeps nothing from the attempt, and the caller's next connect is handled like
   a first one.
@@ -1025,7 +1029,7 @@ setups and builds without the option remain unchanged:
 *Open:* whether public-key admissions should draw from their own budget
 instance or cost more than one token. At 64 admissions per second the work is
 small with an optimized P-256 implementation, but a portable one may need
-several milliseconds per operation. No measurement exists yet; this is an
+several milliseconds per operation. No measurement exists yet. This is an
 *assumption* to replace with numbers on each backend.
 
 ## Interaction with other features
@@ -1058,8 +1062,8 @@ several milliseconds per operation. No measurement exists yet; this is an
   shared by all receivers there, so neither sender identity among receivers nor
   secrecy across membership changes would follow from this exchange.
 - **Other private records.** Path identifiers, standby RTT and implementation
-  identity are group or diagnostic features. Where they appear they are covered
-  by the transcript as bytes.
+  identity are group or diagnostic features. Where they appear, the transcript
+  covers them as bytes.
 - **Null packet deletion.** That
   [draft](https://github.com/Robotweax/transport/pull/384) notes that a forged echo
   goes undetected. Under peer authentication its record is inside the
@@ -1067,8 +1071,9 @@ several milliseconds per operation. No measurement exists yet; this is an
 
 ## Socket options and key handling
 
-Proposed private options, all provisional. Each returns `SRT_EINVOP` in a build
-without the [build option](#build-option), whatever the socket's state:
+These are the proposed private options, all provisional. Each returns
+`SRT_EINVOP` in a build without the [build option](#build-option), whatever
+the socket's state:
 
 | Option | Contract |
 | --- | --- |
@@ -1110,8 +1115,8 @@ srt_setsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_TRUSTED, peer_public_key, 64);
 `SRTO_CRYPTOMODE`, `SRTO_PBKEYLEN`, `SRTO_PASSPHRASE`,
 `SRTO_ROBOTWEAX_SESSIONAUTH`, `SRTO_ROBOTWEAX_PEERAUTH_MODE`, and credentials.
 With `REQUIRED` selected, you can configure session authentication and
-enforced encryption in either order. The complete bundle is validated at
-`srt_connect()`, `srt_listen()`, `srt_connect_group()`, or the end of
+enforced encryption in either order. The library validates the complete
+bundle at `srt_connect()`, `srt_listen()`, `srt_connect_group()`, or the end of
 `srt_listen_callback()`. To switch the policy back to `OFF` while session
 authentication is enabled, restore enforced encryption first. Standalone
 session authentication requires enforced encryption at option-setting time.
@@ -1151,7 +1156,7 @@ with the hooks passes the numeric values to `srt_setsockflag()`.
   accepts defined library reject codes (`0 <= code < SRT_REJ_E_SIZE`,
   `ROBOTWEAX_SRT_REJ_SIGNER_FAILED = 64`,
   `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT = 65`) so test listeners can emit wire
-  rejections `1000 + code` (for example `SRT_REJ_BACKLOG` -> `1005`).
+  rejections `1000 + code` (for example `SRT_REJ_BACKLOG` becomes `1005`).
 
 In all default and release builds (`ROBOTWEAX_SRT_ENABLE_TEST_HOOKS=OFF`),
 `0x0100002f` and `0x01000030` return `SRT_EINVOP` in every socket state and
@@ -1163,13 +1168,13 @@ key out of band and decides which keys may connect. A caller normally pins one
 listener key, or two while the listener changes its key. A listener with a
 large population reads `SRTO_ROBOTWEAX_PEERAUTH_OFFERED` in its listen
 callback, looks the identifier up in its own store, and pins that single key on
-the child; the exchange then proves or refutes the claim. After `accept`, the
+the child. The exchange then proves or refutes the claim. After `accept`, the
 application reads `SRTO_ROBOTWEAX_PEERAUTH_PEER` and applies its authorization
 rules to the authenticated key and the authenticated Stream ID.
 
-A key is rotated by pinning the old and new keys together for a transition
-period. A key is revoked by removing it from the set, which does not close
-existing connections. Private keys must come from a cryptographic random
+The application rotates a key by pinning the old and new keys together for a
+transition period. It revokes a key by removing it from the set, which does
+not close existing connections. Private keys must come from a cryptographic random
 generator and be stored like any other long-term secret.
 
 ### External signer for hardware-backed P-256 keys
@@ -1249,7 +1254,7 @@ Contract guarantees:
   and the member socket's reject reason.
 - **Role coverage:** Supported on callers, listeners, group handles, and
   provisional accepted children configured inside `srt_listen_callback()`. On a
-  listener, `sign` is invoked only after `SRTO_ROBOTWEAX_PEERAUTH_TRUSTED`
+  listener, Transport invokes `sign` only after `SRTO_ROBOTWEAX_PEERAUTH_TRUSTED`
   accepts the caller's claimed key identifier, so untrusted floods cannot
   trigger hardware signing.
 
@@ -1262,8 +1267,8 @@ Contract guarantees:
   `PASSWORDLESS` = `1`) set to the authenticated peer key and negotiated mode
   (including overrides applied on the provisional child in
   `srt_listen_callback()`). Both options remain readable for the entire life of
-  the socket — across `SRTS_CONNECTED`, `SRTS_BROKEN` (after peer disconnect or
-  idle timeout), and `SRTS_CLOSING` (asynchronous linger) — until the socket
+  the socket, across `SRTS_CONNECTED`, `SRTS_BROKEN` (after peer disconnect or
+  idle timeout), and `SRTS_CLOSING` (asynchronous linger), until the socket
   reaches `SRTS_CLOSED`, where `srt_getsockflag()` returns `SRT_EINVSOCK`. On
   accepted listener group mirrors (`GROUP_BOUND`), `SRTO_ROBOTWEAX_PEERAUTH_PEER`,
   `SRTO_ROBOTWEAX_PEERAUTH_MODE`, and `SRTO_ROBOTWEAX_PEERAUTH_POLICY` likewise
@@ -1276,9 +1281,10 @@ Contract guarantees:
   and is immutable once listening). When an application needs a single listener
   to serve multiple own identities (for example during listener key rotation or
   per-tenant identity selection), it selects the own key or external signer on
-  the provisional child socket inside `srt_listen_callback()`, so every
-  accepted connection is always authenticated with either the single key set on
-  the listener socket or the specific key the callback configured on that child.
+  the provisional child socket inside `srt_listen_callback()`. Every
+  accepted connection is therefore always authenticated with either the single
+  key set on the listener socket or the specific key the callback configured on
+  that child.
 
 ## Alternatives considered
 
@@ -1295,10 +1301,10 @@ Contract guarantees:
   big-number arithmetic that the provider interface does not expose.
 - **A static Diffie-Hellman pattern without signatures**, as in the Noise
   framework. Not chosen. It would need only ECDH, but Noise defines its
-  patterns for Curve25519 and Curve448; using them with P-256 would be a
+  patterns for Curve25519 and Curve448. Using them with P-256 would be a
   nonstandard combination.
 - **Running DTLS around SRT.** Not a handshake extension. An application can
-  already place SRT inside another secured tunnel; this draft is for
+  already place SRT inside another secured tunnel. This draft is for
   deployments that cannot.
 
 ## Authenticated runtime controls
@@ -1338,7 +1344,7 @@ PEERAUTH alone.
   cryptographic verification), the mirror binds that member's verified 32-byte
   `verified_key_id`. Unverified M1 claims never bind or poison a listener
   mirror before M3 commit. Every subsequent joining member on that listener
-  group must authenticate with the identical `verified_key_id`; otherwise join
+  group must authenticate with the identical `verified_key_id`. Otherwise join
   admission fails closed before publication. On the caller side, groups permit
   members connected to distinct pinned relay keys (supporting hitless multi-pin
   relay key rollover) and expose each member's authenticated key via per-member
@@ -1404,16 +1410,16 @@ PEERAUTH alone.
 - M1 exposes the caller's claimed key identifier and flags for callback policy
   selection and early pin rejection. Identity is established by the proofs.
 - The minimum MSS is 512 and the pinned set holds at most sixteen public keys.
-- Signatures are canonical low-S in both directions; a non-canonical signature
+- Signatures are canonical low-S in both directions. A non-canonical signature
   is an invalid signature.
-- Four unverifiable M3 messages terminate a pending listener attempt; other
+- Four unverifiable M3 messages terminate a pending listener attempt. Other
   unauthenticated flights are dropped. A caller ends on the first matched reply
-  that is not a valid proof. Matched proof failures use UNSECURE; a wrong
+  that is not a valid proof. Matched proof failures use UNSECURE. A wrong
   password cannot publish a connection.
 - Both authenticated runtime key directions must finish within the connect
   timeout. Caller queueing time counts toward that deadline. Close cancels
   pending setup and clears its secrets.
-- KEKI remains zero. Directional wrapping keys stay fixed for the connection;
+- KEKI remains zero. Directional wrapping keys stay fixed for the connection.
   AES traffic keys continue rotating through authenticated KMREQ/KMRSP.
 - The protocol, socket integration and provider interface additions are
   compiled into every build.
@@ -1422,8 +1428,8 @@ PEERAUTH alone.
 Deferred work includes IF_OFFERED policy, key-management helpers,
 connection-lifetime wrapping-key renewal, additional crypto backends, and
 rendezvous/multicast. Admission weighting,
-precomputed shares and portable cost measurements still need evaluation;
-bounded-queue tests are not a throughput benchmark. These are not prerequisites
+precomputed shares and portable cost measurements still need evaluation.
+Bounded-queue tests are not a throughput benchmark. These are not prerequisites
 for the current experimental caller/listener and Broadcast/Backup group scope.
 
 ## Qualification and provenance ([issue #190](https://github.com/Robotweax/transport/issues/190))
@@ -1483,7 +1489,7 @@ explicit provenance disclosure:
    compatibility, and maintainer + AI-assisted cryptographic source audit
    ([issue #190](https://github.com/Robotweax/transport/issues/190)).
 3. **Provenance disclosure**: Neither `PEERAUTH` nor `AG1` has undergone a
-   third-party human cryptographic audit; release notes and support statements
+   third-party human cryptographic audit. Release notes and support statements
    must keep this provenance explicit, and legacy unauthenticated sessions
    remain subject to [issue #112](https://github.com/Robotweax/transport/issues/112)
    (this profile was added after the
@@ -1539,12 +1545,12 @@ cryptographic review:
   packets exercises repeated selector transitions. With FEC, twelve deliberately
   dropped source packets per direction are recovered with ARQ disabled.
   An injected forged parity packet is rejected without poisoning recovery.
-- Eight simultaneous callers use distinct pinned identities and Stream IDs;
-  accepted identities and payloads remain associated with the correct caller.
+- Eight simultaneous callers use distinct pinned identities and Stream IDs.
+  Accepted identities and payloads remain associated with the correct caller.
 - Filling the shared worker pool and its queue causes bounded setup rejection
   with ENOBUF and no published crypto/runtime. After draining, a fresh
   authenticated connection succeeds. A queued attempt cannot extend its connect
-  deadline; queue expiry or close produces no discovery traffic or published
+  deadline. Queue expiry or close produces no discovery traffic or published
   runtime.
 - A fixed-input encoder probe produces 36 byte-identical legacy handshake
   fixtures across pre-feature main
@@ -1559,10 +1565,10 @@ cryptographic review:
   REQUIRED/legacy combinations reject without accept publication in either
   role. Against the pre-feature Robotweax main snapshot, OFF/OFF connections
   also succeed with SESSIONAUTH v2 on and off. REQUIRED/REQUIRED is a positive
-  control. The upstream implementation source was built, not inspected;
-  the fixture is independently authored against the public C API. Successful
+  control. The upstream implementation source was built, not inspected.
+  The fixture is independently authored against the public C API. Successful
   connections exchange encrypted application data in both directions before
-  closing; REQUIRED connections also verify the published peer identity.
+  closing. REQUIRED connections also verify the published peer identity.
 - Installed shared-library packages with the feature enabled and disabled expose
   exactly the C ABI symbols listed in `cmake/public-symbols.txt`. The disabled package rejects get/set
   operations for all five PEERAUTH options. Seven public API compatibility
@@ -1587,7 +1593,7 @@ UBSan on every C++ pull request (`sanitizers`), exercises
 runs `experimental_qualification` (PeerAuth/AG1 CTest suites, fixed-input legacy
 wire SHA-256 check, and pinned upstream compatibility via
 `run_peer_authentication_compat.py`) when peer-authentication/AG1 files change
-or on full runs. Actual workflow results must be checked for the candidate
+or on full runs. Check the actual workflow results for the candidate
 commit.
 
 To reproduce installed-library compatibility, build
@@ -1652,7 +1658,7 @@ can still leave a mismatched pair.
 Operational notes for output files:
 
 - `--force` publishes a fresh file rather than editing in place, so the target
-  receives a new inode on POSIX; the previous file's owner, mode, ACLs, and
+  receives a new inode on POSIX. The previous file's owner, mode, ACLs, and
   security labels are not preserved.
 - Output targets must be regular files (or not yet exist). FIFOs, device nodes
   such as `/dev/stdout`, symbolic links, and Windows reparse points (including
@@ -1664,7 +1670,7 @@ Operational notes for output files:
   starting the service.
 - On POSIX filesystems with inherited non-POSIX ACLs (such as macOS or NFSv4
   ACLs), the `0600` mode verification does not detect inherited extended ACL
-  entries; write private keys into a directory whose inherited ACLs are
+  entries. Write private keys into a directory whose inherited ACLs are
   already restricted to the key owner.
 
 These files work directly with `robotweax_srt_udp_bridge --peer-auth`; see

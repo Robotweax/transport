@@ -21,9 +21,9 @@ Every build includes AES-GCM. Releases up to 0.5.2 could omit it with
 New GCM-capable sockets use AUTO.
 Robotweax
 SRT 0.2.0 originally released this contract alongside the then-current SRT
-1.5.5 profile; Robotweax 0.2.2 advanced that default
-profile to SRT 1.5.7 without changing the frozen GCM extension. GCM is exposed
-only by an extension-enabled library and matching consumer. The extension does
+1.5.5 profile. Robotweax 0.2.2 advanced that default
+profile to SRT 1.5.7 without changing the frozen GCM extension. Only an
+extension-enabled library and matching consumer expose GCM. The extension does
 not claim complete SRT 1.6 API, ABI, behavior, or interoperability.
 
 The machine-readable authorities are:
@@ -50,7 +50,7 @@ The upstream implementation files reviewed while resolving GCM ambiguities are
 listed at immutable URLs in the machine-readable manifest. They are retained
 as provenance and compatibility evidence rather than concealed behind a
 general clean-room claim. Robotweax code is independently authored under the
-MIT License; no Haivision source is vendored, copied into this contract, or
+MIT License. No Haivision source is vendored, copied into this contract, or
 included in Robotweax release packages. Haivision reference binaries and
 helpers linked against them are development inputs only and are not published
 as Robotweax GitHub Actions artifacts.
@@ -115,14 +115,14 @@ changing another transport property.
 Control/GCM and Sensor/GCM require a nonempty passphrase and enforced encryption. Selecting
 this combination while `SRTO_ENFORCEDENCRYPTION=false`, or disabling enforcement
 after selecting it, returns `SRT_EINVPARAM`. A Caller without a passphrase fails
-locally with `SRT_ESECFAIL`; a Listener admission without a passphrase rejects
+locally with `SRT_ESECFAIL`. A Listener admission without a passphrase rejects
 with `SRT_REJ_UNSECURE`, including after its admission callback. Optional
 plaintext fallback remains available only for the previously supported bundles.
 See [Control delivery and carrier limits](control-profile.md) and
 [authenticated Sensor delivery](packet-filter.md#authenticated-sensor-samples).
 
 Caller/Listener and Rendezvous support both IPv4 and IPv6. Rendezvous requires
-`SRTO_RENDEZVOUS` and explicit GCM on both peers; option-setting order does not
+`SRTO_RENDEZVOUS` and explicit GCM on both peers. Option-setting order does not
 change the result.
 
 Broadcast and Backup group handles accept explicit GCM before the first
@@ -170,8 +170,8 @@ RFC 3394 wrapping, KMREQ/KMRSP exchange, even/odd key selectors, and bounded
 key-generation history.
 
 An empty passphrase disables encryption. A non-empty passphrase must be 10 to
-80 bytes. Invalid lengths are rejected before copying or deriving key
-material; an oversized passphrase is never truncated.
+80 bytes. The library rejects invalid lengths before copying or deriving key
+material. It never truncates an oversized passphrase.
 
 ## Protected DATA layout
 
@@ -214,7 +214,7 @@ For unfiltered GCM DATA, the validated plaintext ceilings include:
 | `1280` | IPv6 | `1200` bytes |
 
 `SRTO_PAYLOADSIZE` cannot enlarge this ceiling. Application byte statistics
-measure plaintext and exclude the 16-byte tag; wire-byte statistics include
+measure plaintext and exclude the 16-byte tag. Wire-byte statistics include
 the complete transmitted datagram.
 
 ## Rotation and key lifetime
@@ -240,7 +240,7 @@ described in [key rotation](encryption.md#key-rotation), the sender:
 
 If confirmation is absent at the refresh boundary, new DATA continues on the
 active key for at most one further refresh period while key exchange
-continues; after that bound, new DATA pauses. Already protected
+continues. After that bound, new DATA pauses. Already protected
 retransmissions remain eligible. The sender never uses an unacknowledged key,
 and the 31-bit IV space remains a hard per-key limit.
 
@@ -281,7 +281,7 @@ Authenticated FEC is valid only for the Live/Message bundle.
 
 Row, Column, and recursive Matrix geometries are supported between Robotweax
 peers. Positive cross-implementation recovery depends on the exact reference
-geometry and direction; it must not be inferred from self-interoperability.
+geometry and direction. Do not infer it from self-interoperability.
 
 ## Connection Group invariants
 
@@ -322,13 +322,14 @@ guarantee.
 
 ### Failed-verification limit
 
-Repeated failures are not unbounded. Each receive key counts the DATA packets
+Repeated failures are bounded. Each receive key counts the DATA packets
 whose tag failed to verify against it. A new key starts at zero; a retained
 key that is restored keeps its count. The limit is 2^24 (16,777,216) failed
 verifications per key.
 
-When a key reaches the limit it is erased and remembered as exhausted for the
-rest of the session, so key material that names it again is refused. What
+When a key reaches the limit, the library erases it and remembers it as
+exhausted for the rest of the session, so the library refuses key material
+that names it again. What
 follows depends on which key it was:
 
 - **The current receive key (for either selector):** the connection ends.
@@ -350,7 +351,7 @@ distinct error code. A group member reports
 long before the limit is reached.
 
 The limit bounds how many forgery attempts one key can face. Its cost is
-availability: a sender that can deliver 2^24 packets with bad tags during one
+availability. A sender that can deliver 2^24 packets with bad tags during one
 key's lifetime, from the peer's source address, ends the connection. That is
 about 28 minutes at 10,000 packets per second and under 3 minutes at 100,000.
 Each key rotation starts a new count, so a shorter `SRTO_KMREFRESHRATE`

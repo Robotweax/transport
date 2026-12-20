@@ -8,7 +8,7 @@ ML-KEM-1024 alongside X25519, P-384, SHA-384, HMAC-SHA384, HKDF-SHA384,
 AES-256-KW, and AES-256-GCM), `ROBOTWEAX_SRT_ENABLE_PQC=AUTO` compiles PEERAUTH
 v2-KEM in automatically and exports `ROBOTWEAX_SRT_PQC` (plus the compatibility
 define `ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2`). On OpenSSL 3.0–3.4 and Windows
-BCrypt builds, `AUTO` cleanly disables PQC without changing the public C export
+BCrypt builds, `AUTO` disables PQC without changing the public C export
 manifest.
 
 PEERAUTH v2-KEM is an independent hybrid post-quantum replacement for the
@@ -22,9 +22,9 @@ confidentiality, mutual pinned-key authentication, hybrid perfect forward secrec
 ## Build option and zero-drift default
 
 On platforms with OpenSSL >= 3.5, default configuration enables PQC
-automatically; pass `-DROBOTWEAX_SRT_ENABLE_PQC=ON` to require it or `=OFF` to
-disable it explicitly. Every packaging recipe pins `ON` or `OFF` explicitly
-instead of using `AUTO`: Homebrew, vcpkg, Fedora/Enterprise Linux, Debian/Raspbian
+automatically. Pass `-DROBOTWEAX_SRT_ENABLE_PQC=ON` to require it or `=OFF` to
+disable it. Every packaging recipe pins `ON` or `OFF`
+instead of using `AUTO`. Homebrew, vcpkg, Fedora/Enterprise Linux, Debian/Raspbian
 13+, Ubuntu 26.04+, and FreeBSD 15+ build with `ON`, while older OpenSSL 3.0
 targets (Ubuntu 24.04 and FreeBSD 14) build with `OFF` (see the
 [package contract](https://github.com/Robotweax/transport/blob/main/packaging/README.md#package-contract)):
@@ -44,7 +44,7 @@ cmake --build build-v2 --parallel
   `librobotweax-srt`, the public C export manifest (`cmake/public-symbols.txt`)
   is unchanged, and every `SRTO_ROBOTWEAX_PEERAUTH_V2_*` and
   `SRTO_ROBOTWEAX_EXPORTER` socket option returns `SRT_EINVOP`.
-- On Windows BCrypt builds, setting `ROBOTWEAX_SRT_ENABLE_PQC=ON` explicitly
+- On Windows BCrypt builds, setting `ROBOTWEAX_SRT_ENABLE_PQC=ON`
   fails at CMake configure time because BCrypt does not supply ML-KEM.
 - The deprecated option name `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2` is
   still accepted as a compatibility alias with a CMake deprecation notice.
@@ -77,15 +77,15 @@ and authenticate every runtime control packet under directional 384-bit
    replies cannot occupy or evict a slot. A listener that cannot draw a random
    cookie secret does not start.
 2. **3-flight hybrid KEM exchange and key schedule:**
-   - `M1` (Caller → Listener): ephemeral classical public key, ephemeral ML-KEM
+   - `M1` (Caller to Listener): ephemeral classical public key, ephemeral ML-KEM
      encapsulation key, and static hybrid KEM ciphertext to the listener's pinned
      identity (`z_stat_L`).
-   - `M2` (Listener → Caller): ephemeral classical public key, ephemeral ML-KEM
+   - `M2` (Listener to Caller): ephemeral classical public key, ephemeral ML-KEM
      ciphertext (`z_eph`), static hybrid KEM ciphertext to the caller's pinned
      identity (`z_stat_C`), and `M2_confirm` bound to the full `T_2` transcript
      (including `mode_flags`, HSv5 envelope extensions, and optional `GROUP_PROFILE`
      context hash).
-   - `M3` (Caller → Listener): `M3_confirm` proving possession of both the
+   - `M3` (Caller to Listener): `M3_confirm` proving possession of both the
      ephemeral and static caller secrets plus any configured 32–64 byte PSK.
    - All shared secrets combine via a two-step SP 800-56C / SP 800-227
      HKDF-SHA384 PQ/T combiner and single-purpose PRKs into directional KEKs
@@ -194,9 +194,11 @@ file. Once authenticated, the `CONNECTED` status line includes the verified
 
 ## Scope and limitations
 
-- Experimental opt-in only; wire format and socket option semantics are not yet
-  covered by a third-party external cryptographic audit.
-- Caller/Listener only; Rendezvous mode is rejected with `SRT_EINVOP`.
-- Requires OpenSSL 3.5 or newer; Windows BCrypt is unsupported.
+- PEERAUTH v2-KEM is experimental and opt-in only. The wire format and socket
+  option semantics are not yet covered by a third-party external cryptographic
+  audit.
+- PEERAUTH v2-KEM supports Caller/Listener only. Rendezvous mode is rejected
+  with `SRT_EINVOP`.
+- PEERAUTH v2-KEM requires OpenSSL 3.5 or newer. Windows BCrypt is unsupported.
 - Key identifiers (`key_id_C`, `key_id_L`) travel in clear text in `M1` Slice 0
   so the listener can enforce zero-crypto pre-admission before KEM work.

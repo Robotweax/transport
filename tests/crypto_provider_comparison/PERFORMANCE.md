@@ -9,17 +9,17 @@ binaries are not uploaded.
 
 The manual qualification now measures x64 and native ARM64 separately, using
 the pinned SDK OpenSSL recipe (including its assembly-enabled check). ARM64
-uses `VC-WIN64-CLANGASM-ARM`; this is not a portable-C/no-assembly baseline.
-No claim about old ARM64 OpenSSL builds should be inferred from these results.
+uses `VC-WIN64-CLANGASM-ARM`. This is not a portable-C/no-assembly baseline.
+Do not infer any claim about old ARM64 OpenSSL builds from these results.
 
 `--ecb` measures prepared AES-256 ECB in-place, without counter generation,
 XOR or per-packet cleanup. The CNG path uses the exact production key wrapper,
 included only in the diagnostic executable. OpenSSL uses a prepared EVP ECB
 context with padding disabled. A differential check precedes each size case.
-Five rounds alternate providers; 100 batches of 256 calls follow warmup.
+Five rounds alternate providers. 100 batches of 256 calls follow warmup.
 The percentiles describe batch averages, not individual calls. Sizes include
 1328 bytes (1316 rounded to an AES block) and 16000 bytes. ECB timings are a
-control, not an additive decomposition of CTR: memory access patterns differ.
+control, not an additive decomposition of CTR. Memory access patterns differ.
 
 Thierry's referenced benchmark at
 https://github.com/lelegard/aesbench/blob/d0c5aa30051a1d7e2ed0e63750b11021ac7e2e84/windows/aesbench-bcrypt.cpp
@@ -38,10 +38,10 @@ measurement it checks every length from 0 through 1456 and offsets 0 through 7
 against the byte implementation. Counter generation and secure clearing have
 separate rows. This is not a production change or a security qualification.
 
-Kernels are kept out of line to prevent loop elimination/fusion. They do not
-replicate production inlining, cache effects, 1024-byte chunking, or the entire
+The benchmark keeps kernels out of line to prevent loop elimination/fusion.
+They do not replicate production inlining, cache effects, 1024-byte chunking, or the entire
 CTR call. Counter/erase rows process a block-rounded buffer (and counter fill
-also clears its local counter); therefore do not sum/subtract these timings to
+also clears its local counter). Therefore do not sum/subtract these timings to
 claim an exact production cost breakdown. Five rounds rotate kernel order.
 Use results to select a candidate, then verify it against the unchanged full
 provider benchmark, failure-injection tests, counter rollover vectors and
@@ -51,16 +51,16 @@ interoperability before accepting a production optimization.
 
 `--ctr-candidate` rotates the retained pre-optimization BCrypt baseline,
 the production provider (CSV label `bcrypt-candidate`) and OpenSSL within each
-size/in-place case over five rounds. Production changes only XOR:
-memcpy-based 64-bit words on ARM64 or exact in-place buffers; byte-wise
-otherwise. The old baseline copy is compiled only in the benchmark.
+size/in-place case over five rounds. Production changes only XOR. It uses
+memcpy-based 64-bit words on ARM64 or exact in-place buffers, and byte-wise
+XOR otherwise. The old baseline copy is compiled only in the benchmark.
 Counter handling and secure erasure are unchanged.
 
 Preflight comparisons against OpenSSL cover 128/192/256-bit keys, unaligned
 buffers, tails, chunk boundaries and all-ones IV wrap. Timing uses synthetic
 fixed IVs and prepared keys, 200 warmups and 100 batches of 256 calls. This
 deliberate benchmark-only reuse is not a safe traffic encryption pattern.
-Percentiles are batch-average times; compare variants within this run, not
+Percentiles are batch-average times. Compare variants within this run, not
 absolute values from other runners. Failure-injection qualification of the
 production change and end-to-end throughput remain required before merging.
 
@@ -72,7 +72,7 @@ alternate backend order. Each executable transfers 131072 application blocks of 
 bytes over an IPv4 loopback caller/listener connection, using File/Stream
 mode, first without encryption, then AES-256-CTR and AES-256-GCM. No artificial
 pacing or loss is injected. The receiver compares every byte including the
-full message sequence. Failures are retained and fail the job; no retry hides
+full message sequence. Failures are retained and fail the job. No retry hides
 them. These are independent connections, not a steady-state long soak.
 
 `end-to-end.jsonl` records delivered payload Mbps, wall time and Windows
@@ -91,7 +91,7 @@ execution validates the harness only, not Windows provider performance.
 `provider_benchmark --ctr-sweep` uses AES-256 and five rounds with alternating
 provider order. Each size/provider/round has 200 warmup packets followed by
 100 batches of 256 packets. Nonces are synthetic and distinct within each
-measurement; do not adapt these diagnostic keys for real traffic.
+measurement. Do not adapt these diagnostic keys for real traffic.
 
 Reported median and p95 are percentiles of **batch-average time per packet**,
 not single-packet latency percentiles. Timing includes IV updates, dispatch,
@@ -121,7 +121,7 @@ Before changing production code, inspect the new sweep and, if necessary,
 collect a Windows sampled CPU profile to separate CNG cost from local work.
 Before choosing a default, compare serial end-to-end encrypted transfers for
 both providers with identical payload, key size, latency and pacing. Retain
-integrity failures, CPU utilization, elapsed time and delivered throughput;
-include an unencrypted control to identify transport/pacing limits. Loopback
+integrity failures, CPU utilization, elapsed time and delivered throughput.
+Include an unencrypted control to identify transport/pacing limits. Loopback
 results cannot establish physical-NIC throughput. Do not infer an end-to-end
 speedup directly from this microbenchmark or relax correctness gates.

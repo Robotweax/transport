@@ -2,7 +2,7 @@
 
 This experiment is concluded. Lab #33
 and #34 (private) found no qualifying
-plain performance gain. The product skip is removed; the fixed source pins,
+plain performance gain. The product skip is removed. The fixed source pins,
 runner and evidence remain available for reproduction.
 
 Lab #32 (private) rejected the
@@ -35,14 +35,14 @@ Each continuation returns through the same affinity ready queue as A.
 Local send notifications, route/listener/setup changes, received protocol
 state changes, application receive-buffer release, dynamic options, close and
 broken-state transitions invalidate cached work. Invalidation is atomic and
-adds no route/lifecycle lock acquisition under a connection lock. The hint is
-owned by the serialized channel worker, contains no route pointer and survives
-neither a changed epoch nor reuse. Stop/restart changes the epoch.
+adds no route/lifecycle lock acquisition under a connection lock. The
+serialized channel worker owns the hint, which contains no route pointer and
+survives neither a changed epoch nor reuse. Stop/restart changes the epoch.
 
 UDP arrival has no separate wake signal in this architecture. A packet arriving
 after the previous receive check can therefore wait through the one cheap
 continuation. The added polling deferral is capped as above and by one extra
-ready-queue turn; scheduler delay/preemption is not a hard wall-clock guarantee.
+ready-queue turn. Scheduler delay/preemption is not a hard wall-clock guarantee.
 The following full poll services receive, ACK/NAK, retransmission, timers,
 crypto/FEC, readiness and every route normally. This bounded change in control
 polling must remain visible in the experiment's interpretation.
@@ -57,7 +57,7 @@ final authority on every packet.
 Use only the original dedicated `srt-network-lab-runtime` Ubuntu ARM64 VM,
 hostname `lima-srt-network-lab-runtime`, four vCPU and configured 6 GiB. Record
 actual memory, load, processes, VM/host identity, timer slack and security
-sysctls. Keep them unchanged. No concurrent work, profilers or overlays.
+sysctls. Keep them unchanged. Run no concurrent work, profilers or overlays.
 
 `SRT` is the clean common harness checkout, `REFERENCE` the clean H checkout,
 `WORK` a new empty directory. Clone a supplied bundle with explicit branch
@@ -98,10 +98,11 @@ statuses, compiler/OpenSSL logs, caches and all four library/four peer hashes.
 
 ## Exactly 24 serial cases
 
-Order **A/B/B/A**, where B means this new candidate, not the historical deadline
-variant. Each block: 30-second cooldown, H→H control, two R→R measurements,
-two R→H measurements, H→H control. No warmups. **16 measurements + 8 controls**,
-four measurements per variant/profile. No replacement cases or retries.
+The order is **A/B/B/A**, where B means this new candidate, not the historical
+deadline variant. Each block has a 30-second cooldown, an H-to-H control, two
+R-to-R measurements, two R-to-H measurements and an H-to-H control. There are
+no warmups. The plan has **16 measurements + 8 controls**, with four
+measurements per variant/profile. It has no replacement cases or retries.
 
 Every case: one stream, 128 MiB requested, rounded to 101990 messages × 1316
 bytes = 134218840 actual bytes. IPv4 loopback, Live/Message, TSBPD 120 ms,
@@ -109,8 +110,8 @@ TLPKTDROP off, Pending 8192, FC 16384, SRT buffers 32 MiB, UDP buffers 8 MiB,
 MAXBW 1250000000 bytes/s, target 0, timeout 45 s, shutdown 500 ms.
 
 Run the existing outer operator once. It temporarily sets both UDP maxima to
-33554432 and independently restores the previous values. Existing `sudo -n`
-only; no new privileges or security changes.
+33554432 and independently restores the previous values. Use the existing
+`sudo -n` only, with no new privileges or security changes.
 
 ```sh
 python3 "$SRT/benchmarks/run_capacity_operator.py" \
@@ -124,7 +125,7 @@ printf '%s\n' "$operator_status" > "$WORK/operator.exit-code.txt"
 ```
 
 All four blocks run despite ordinary case/report failures or poor performance.
-Signals stop the plan; the runner owns case-group cleanup. Preserve observed
+Signals stop the plan. The runner owns case-group cleanup. Preserve observed
 128+signal status, secondary cleanup errors and original driver/block codes.
 
 ## Evidence and gate
@@ -134,13 +135,13 @@ raw peer PIDs/wait returncodes, both endpoint CPU/context switches, complete
 public packet counters, zero retransmissions and explicit zero UDP `InErrors`,
 `RcvbufErrors`, `SndbufErrors`, `InCsumErrors` deltas. Missing evidence fails.
 `peer-exit-status.json` stores actual wait returncodes after cleanup, including
-failure cases; a missing/unspawned peer is absent, not zero. Successful cases
+failure cases. A missing/unspawned peer is absent, not zero. Successful cases
 also serialize `peer_exit_codes` and carry the raw sidecar into `case.json`.
 
 All eight H controls require max/min ≤1.15. Medians use all four measurements
-per variant/profile; CPU and context switches normalize actual bytes. Add
+per variant/profile. CPU and context switches normalize actual bytes. Add
 endpoint CPU per case before the median. Report every sample and resource
-ratio; no significance or single-syscall causal claim.
+ratio. Make no significance or single-syscall causal claim.
 
 Candidate versus A must meet **both profiles**: throughput ≥0.95, sender CPU/GiB
 ≤1.05, total CPU/GiB ≤1.05. At least one profile must improve throughput ≥5% or
@@ -155,10 +156,11 @@ to these 24 attempts. A successful candidate needs those later stages.
 
 ## Deliverables
 
-New German Lab report/PR, all raw requests/cases/peer output/exit-status files,
+The deliverables are a new German Lab report/PR, all raw requests/cases/peer
+output/exit-status files,
 four block reports, `pacer-fast-path-report.json`, independent arithmetic and
 gate reasons, two complete build evidence sets, source/harness/peer exports,
 operator and independent postflight evidence, preserved preparation errors and
-SHA-256/size manifests. No binaries, Haivision artifacts or full build trees.
+SHA-256/size manifests. Include no binaries, Haivision artifacts or full build trees.
 Verify both UDP values restored, security/timer slack unchanged, clean sources,
 all eight binary hashes unchanged and no case/peer/profiler processes remaining.

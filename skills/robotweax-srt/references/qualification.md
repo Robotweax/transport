@@ -6,7 +6,7 @@ Read `docs/compatibility.md` and `docs/testing.md` and select harnesses from `in
 
 ## Matrix and acceptance
 
-Create one row per exact combination and keep release evidence distinct from customer evidence. Minimum columns:
+Create one row per exact combination and keep release evidence distinct from customer evidence. The minimum columns are:
 
 | Robotweax tag, commit, artifact/build flags | Peer product/version/build/provider | OS/architecture at both ends | Robotweax role | Robotweax media direction | Mode, address family, exact options and security | Result | Evidence and owner |
 | --- | --- | --- | --- | --- | --- | --- | --- |

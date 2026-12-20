@@ -11,10 +11,11 @@ For local timing investigations, add `--write-phase-events phases.jsonl` to
 `interop/run_live_timing_interop.py` (invoked with `./tools/python`). This opts
 the timing receiver into `--phase-timing`, adding two `srt_time_now()` reads per
 message. Without the option, those reads and JSON fields are absent. The
-scorecard records `measurement.phase_timing_enabled`; its existing limits and
+scorecard records `measurement.phase_timing_enabled`. Its existing limits and
 end-to-end release/egress measurements remain unchanged.
 
-The separate JSONL file records raw monotonic microsecond boundaries and:
+The separate JSONL file records raw monotonic microsecond boundaries and
+these intervals:
 
 | Field | Interval |
 | --- | --- |
@@ -29,7 +30,7 @@ intentional TSBPD waiting and waiting for data. The UDP interval includes the
 helper and `sendto`, not just kernel execution. A long interval alone does not
 prove a protocol defect, a lock bottleneck, or scheduler interference.
 
-Observations are buffered and emitted after the receive loop. Run serial
+The receiver buffers observations and emits them after the receive loop. Run serial
 controls without instrumentation alongside diagnostic runs, retain failures,
 and correlate an actual outlier with scheduler/profiler evidence before making
 causal claims. Extra clock reads and profiler sampling can perturb results.
@@ -42,19 +43,20 @@ The separate `Timing diagnostics` workflow runs its timing investigation on
 runner tests change in a pull request. Its manual `investigation` input also
 allows selecting `timing` or one of the isolated group investigations described
 in [Testing](testing.md#isolated-group-investigations). The registered workflow
-supports dispatch against a branch ref containing the selected implementation;
-this does not require merging that branch first. Ordinary protocol changes do
+supports dispatch against a branch ref containing the selected implementation.
+This does not require merging that branch first. Ordinary protocol changes do
 not automatically select the timing investigation. It does not replace the
 regular CI timing gates or add itself to `Required CI gate`.
 
 The `timing` selection builds only Robotweax peers in a fresh Release directory,
 then runs ten serial control/phase pairs and three additional phase runs under
 `strace`.
-There are no automatic measurement retries. A failed scorecard remains failed;
-the remaining planned runs still execute and the workflow returns failure if
+There are no automatic measurement retries. A failed scorecard remains failed.
+The remaining planned runs still execute and the workflow returns failure if
 any run fails. Each run has a 90-second bound, with its process group terminated
-on timeout before another measurement starts. Evidence is uploaded even after
-failure and retained for 14 days; archive it before expiration when needed.
+on timeout before another measurement starts. The workflow uploads evidence even
+after failure and retains it for 14 days. Archive it before expiration when
+needed.
 This timing job builds no Haivision binaries. The separately selected group
 jobs build pinned Haivision reference peers locally on the runner, but upload
 only measurement data, logs, and text metadata. No selection uploads Haivision
@@ -66,9 +68,9 @@ Its output directory must be empty. Controls, phase runs, and traced runs have
 separate directories with commands, scorecards, receiver logs and per-message
 events. The optional harness argument `--write-receiver-log FILE` retains the
 receiver JSON output, including phase clock anchors when enabled.
-The raw receiver log is retained even when transfer validation fails; unlike
+The raw receiver log is retained even when transfer validation fails. Unlike
 the validated event files, its contents must not be assumed complete or valid.
-For completed backup-path-outage transfers, `FILE.path-outage.json` additionally
+For completed backup-path-outage transfers, `FILE.path-outage.json` also
 retains the outage coordinator observation and per-path DATA header metadata
 (including retransmission flags and ciphertext hashes, never payloads or keys).
 This sidecar is copied before the temporary directory is removed even if
@@ -76,7 +78,7 @@ subsequent validation fails. Incomplete DATA traces carry an error and remain
 test failures. Failures before the transfer completes may have only a partial
 receiver log and no sidecar.
 
-The primary-path outage is triggered by a count of original DATA packets.
+A count of original DATA packets triggers the primary-path outage.
 Retransmissions are retained and checked for destination identity, but do not
 advance the trigger count in either injection or validation.
 
@@ -84,11 +86,11 @@ advance the trigger count in either injection or validation.
 network syscalls with Unix timestamps and elapsed durations. Packet buffers
 are not decoded. Phase-enabled receivers bracket a realtime clock observation
 with SRT monotonic observations before and after the message loop. Use those
-bounds to correlate `strace -ttt` timestamps with phase events; check both anchors
+bounds to correlate `strace -ttt` timestamps with phase events. Check both anchors
 for clock-offset changes and retain the bracketing uncertainty. Neither the
 trace nor a long syscall duration distinguishes all on-CPU/off-CPU causes.
-Ptrace overhead can cause traced runs to exceed the unchanged timing limits;
-such results must not be pooled with controls as a performance estimate.
+Ptrace overhead can cause traced runs to exceed the unchanged timing limits.
+Do not pool such results with controls as a performance estimate.
 
 ## Clock domains
 
@@ -143,7 +145,7 @@ program selection, media-clock recovery, and inherited-versus-regenerated
 timing are application policy.
 
 For sources without a media clock, explicit or automatically captured SRT
-source time remains fully supported.
+source time remains supported.
 
 ## TSBPD negotiation and origin
 
@@ -177,7 +179,7 @@ timestamp.
 When Robotweax Transport uses Live timing with the message API disabled
 (`SRTO_MESSAGEAPI` off), the unit of stream delivery is the packet. A stream
 read hands out each packet's bytes only after its TSBPD deadline, stops before
-the first packet that is not yet due, and receiver too-late packet drop skips
+the first packet that is not yet due. Receiver too-late packet drop skips
 a lost packet when the next stored packet is due. A loss inside a chunk
 therefore neither holds its later bytes back nor drops them with the gap.
 
@@ -185,17 +187,17 @@ This combination is a Robotweax Transport behavior, not a Haivision libsrt Live
 Stream API compatibility claim. The pinned libsrt v1.5.7 reference rejects
 `srt_recv` in Live mode with TSBPD and requires `sendmsg`/`recvmsg` with its
 Live congestion controller. Direct Live Stream API interoperability with
-that reference cannot be tested; File/Stream interoperability remains covered
+that reference cannot be tested. File/Stream interoperability remains covered
 separately.
 
 The drift tracer takes no RTT input. This differs on purpose from Haivision
 SRT 1.5.7, which subtracts half of the RTT change since the first sample from
 each drift sample (`CTsbpdTime::addDriftSample`). A live connection's RTT
 includes the ACK processing on both ends, which changes by milliseconds with
-load and by seconds after a stall; half of such a change is not a change of
+load and by seconds after a stall. Half of such a change is not a change of
 the one-way path. A lasting change in path delay moves the arrival envelope
 and is corrected like drift, within the same bounds. `SRTO_DRIFTTRACER` only gates
-sampling; it never resets the clock mapping.
+sampling. It never resets the clock mapping.
 
 ## Receiver scheduling
 
@@ -270,8 +272,8 @@ collapsing correctly spaced messages into an artificial catch-up burst.
 With stable clocks and a stable path, a constant dispatch offset or an
 isolated delayed window leaves the sender's timeline and the forwarded
 `srctime` in phase. A lasting path delay change can still move the timeline
-within the same bounds. Earlier versions averaged the samples from the handshake mapping:
-the first window moved the clock by the mean dispatch delay (about 0.15 to
+within the same bounds. Earlier versions averaged the samples from the handshake mapping.
+The first window moved the clock by the mean dispatch delay (about 0.15 to
 0.85 ms per relay hop on one Linux host) and a 3 s stall by up to 5 ms.
 Version 0.4.0 still moved it by up to 5 ms after a receiver stall longer than
 two windows (7 s at 2.2 ms packet spacing, about 1 s at 20 Mb/s).
@@ -285,13 +287,13 @@ Robotweax retains the absolute application `srctime` once per logical message.
 All group members use a common timestamp origin on the wire, including during
 handshake and after a late join. The receive side shares its TSBPD timebase,
 rollover tracking, and slewed drift estimate across members. Both readiness
-and the returned delivery timestamp use that same clock; the group retains
+and the returned delivery timestamp use that same clock. The group retains
 the largest negotiated receive delay seen by the clock.
 
 Each successful receive retains the exact deadline used to authorize its
 message removal. A concurrent late join or drift update cannot rewrite the
 returned `srctime` of that message. Clock changes observed before the removal's
-readiness check apply to that check; later changes apply to subsequent checks.
+readiness check apply to that check. Later changes apply to subsequent checks.
 
 Controlled Backup failover measurements bind member identities and DATA ranges
 to independent wire relays. Receiver `RUNNING` states describe directional
@@ -301,12 +303,12 @@ when the snapshot has only one running member. Scorecards record this as
 receiver transition counts and positions unset. Sender transition, payload
 integrity, timing bounds, and member-local encryption checks remain separate.
 For a close with unacknowledged Live data, the last queued primary packet may
-first reach UDP through Backup; replay checks cover the emitted primary prefix,
+first reach UDP through Backup. Replay checks cover the emitted primary prefix,
 suppressed ACKs, metadata preservation, and replacement ciphertext.
 
 Earlier Robotweax builds used independent member origins and receive clock
 estimates. For Robotweax-to-Robotweax groups, update both endpoints to obtain
-the synchronized group timeline; mixed-version group timing is not qualified.
+the synchronized group timeline. Mixed-version group timing is not qualified.
 Individual connections are unaffected by this group-specific correction.
 
 The following operations do not reset the application timeline:
@@ -319,7 +321,7 @@ The following operations do not reset the application timeline:
 
 Backup replay retains the original logical source time and converts it through
 the replacement member's origin. When encryption is enabled, the member also
-uses its own keys and ciphertext; the group does not reuse another path's
+uses its own keys and ciphertext. The group does not reuse another path's
 protected payload.
 
 Group status observed at application receive time is not necessarily the path
@@ -364,7 +366,7 @@ Consequently:
 
 A media-aware adapter may derive source time from PCR, but that adapter must
 own PID selection, discontinuities, clock mapping, and malformed-input policy.
-Such work must not be inserted into the SRT packet hot path.
+Do not insert such work into the SRT packet hot path.
 
 ## Encryption, FEC, and recovery
 
@@ -388,7 +390,7 @@ scheduling rules.
 
 An application forwarding released messages to UDP or another transport owns
 the downstream timestamp and framing policy. A userspace timestamp captured
-after successful `sendto` represents userspace send completion; it is not a
+after successful `sendto` represents userspace send completion. It is not a
 NIC wire timestamp.
 
 Where supported, software-kernel or hardware transmit timestamps must be
@@ -413,7 +415,7 @@ multi-host system must measure and apply clock offset before comparing them.
 
 - TSBPD is a transport scheduler, not a media-clock recovery or PCR-pacing
   engine.
-- The library preserves the source pattern it is given; it cannot repair a
+- The library preserves the source pattern it is given. It cannot repair a
   semantically incorrect or burst-collapsed source timeline without
   application help.
 - User-space release and egress timing is subject to operating-system
@@ -427,7 +429,7 @@ multi-host system must measure and apply clock offset before comparing them.
 
 Control timestamps do not select the receive DATA epoch. KEEPALIVE drift
 sampling uses locally elapsed time as its epoch reference during DATA-free
-intervals; deferred DROPREQ deadlines project onto that clock without advancing
+intervals. Deferred DROPREQ deadlines project onto that clock without advancing
 its epoch or drift slew. This limits timestamp-induced epoch jumps while
 retaining ordinary drift sampling and long-idle wrap recovery. Control packets
-remain unauthenticated; this rule is not a control authenticity guarantee.
+remain unauthenticated. This rule is not a control authenticity guarantee.

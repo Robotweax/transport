@@ -23,7 +23,7 @@ public API remains independent of both.
 
 ## What is stable
 
-The stable surface is what an installed package gives a C or C++ application:
+The stable interface is what an installed package gives a C or C++ application:
 
 - **The installed C headers:** `srt/srt.h`, `srt/access_control.h`,
   `srt/logging_api.h`, `srt/version.h`, `robotweax_srt.h`, and the `srt.h`
@@ -46,7 +46,7 @@ The stable surface is what an installed package gives a C or C++ application:
 
 | Release | May | May not |
 | --- | --- | --- |
-| Patch (`1.2.3` to `1.2.4`) | fix defects; change behavior only where the old behavior contradicted a documented contract | add, remove or change anything in the stable surface |
+| Patch (`1.2.3` to `1.2.4`) | fix defects; change behavior only where the old behavior contradicted a documented contract | add, remove or change anything in the stable interface |
 | Minor (`1.2` to `1.3`) | add functions, socket options, constants and new versioned structures; deprecate | remove or rename anything; change a value or a structure layout; change the meaning of an existing option |
 | Major (`1` to `2`) | remove what was deprecated; change layouts; change the shared-library ABI version | |
 
@@ -79,7 +79,7 @@ interoperate when both ends are configured the same way:
 | [Sensor FEC profile](packet-filter.md#authenticated-sensor-samples) | HSv5 packet filter extension (type 7) via `SRTT_SENSOR` | `fec-sensor-v1` |
 
 PEERAUTH v2-KEM (including ACP1 v2 and the `SRTO_ROBOTWEAX_EXPORTER` session
-key exporter) graduates into the stable 1.x surface at 1.0.0 for builds with
+key exporter) graduates into the stable 1.x interface at 1.0.0 for builds with
 PQC enabled (`ROBOTWEAX_SRT_ENABLE_PQC=ON`, or `AUTO` on OpenSSL 3.5 or
 later). Builds without PQC (`OFF`, OpenSSL 3.0–3.4, or Windows BCrypt) keep
 the identical C ABI and answer `SRTO_ROBOTWEAX_PEERAUTH_V2_*` and
@@ -87,10 +87,10 @@ the identical C ABI and answer `SRTO_ROBOTWEAX_PEERAUTH_V2_*` and
 
 AES-GCM is not in the table because it is not a Robotweax format. It follows
 the Haivision wire profile pinned in the [AES-GCM contract](aes-gcm-contract.md),
-and that contract is the promise: the pinned profile does not change within
+and that contract is the promise. The pinned profile does not change within
 1.x.
 
-The rules that keep this promise:
+These rules keep this promise:
 
 - **A listed format is frozen.** No 1.x release changes the bytes, the
   transcript or the key derivation of a listed format, or stops accepting it.
@@ -99,7 +99,7 @@ The rules that keep this promise:
   option or option value. The 1.0 format stays available, and stays the
   default, until the next major release.
 - **There is no silent fallback.** These extensions do not negotiate between
-  versions: an endpoint that receives a version it was not configured for
+  versions. An endpoint that receives a version it was not configured for
   fails setup. That does not change. Running a newer format needs both ends
   configured for it.
 - **Record types are never reused,** as [Reserved values](#reserved-values)
@@ -113,7 +113,7 @@ authentication record) and private `GROUP_BOUND` peer-authentication flags
 (`0x05`, `0x07`).
 
 The security exception applies here too. A fix for a vulnerability in a listed
-format may end interoperability with releases that have the vulnerability; the
+format may end interoperability with releases that have the vulnerability. The
 release notes then name the last compatible release.
 
 The `0x7f..` record types above are private-use values that Robotweax selected.
@@ -183,7 +183,7 @@ Experimental features are outside the promises above:
   it.
 
 A feature stops being experimental when a release note says so. From that
-release it is covered by the promises above.
+release the promises above cover it.
 
 ## Reserved values
 
@@ -194,10 +194,10 @@ release it is covered by the promises above.
   are never reassigned, and return `SRT_EINVOP` in installed builds.
 - **Reject reasons.** Values below `SRT_REJ_E_SIZE` follow Haivision SRT.
   Values from `SRT_REJ_E_SIZE` up to 999 are reserved for Robotweax library
-  reasons; today these are `ROBOTWEAX_SRT_REJ_SIGNER_FAILED` (64) and
+  reasons. Today these are `ROBOTWEAX_SRT_REJ_SIGNER_FAILED` (64) and
   `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT` (65). Values from `SRT_REJC_PREDEFINED`
   (1000) keep their SRT meaning. `srt_getrejectreason()` can return a value in
-  the reserved range; `srt_rejectreason_str()` and `srt_rejectreason_msg[]`
+  the reserved range. `srt_rejectreason_str()` and `srt_rejectreason_msg[]`
   both have text for every such value.
 - **Error codes.** `ROBOTWEAX_SRT_E*` codes are Robotweax extensions to
   `SRT_ERRNO`.
@@ -206,7 +206,7 @@ A reserved value that is no longer used is never reassigned.
 
 ## Deprecation
 
-Something in the stable surface is removed only in a major release, and only
+Something in the stable interface is removed only in a major release, and only
 after at least one minor release has marked it deprecated in its header
 comment, in `CHANGELOG.md`, and in the release notes. A deprecated function
 keeps working until it is removed.
@@ -230,4 +230,4 @@ scope and is authoritative where it differs from prose.
 | The pinned AES-GCM wire profile | `compat/robotweax-0.2-aead.json` and `compat/robotweax-0.2-aead-fixtures.json` |
 | Listed Robotweax wire formats do not change | known-answer vectors in the test suite where a format has them (such as `tests/vectors/peerauth_v2_test_vectors.json` / `tests/test_peerauth_v2_kat.cpp`); no test yet runs two releases against each other |
 
-A promise on this page without a check in this table rests on review alone.
+A promise on this page without a check in this table depends on review alone.

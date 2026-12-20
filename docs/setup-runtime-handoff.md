@@ -14,27 +14,27 @@ A private Debug reproduction against the pinned Haivision 1.5.7 public-API peer
 observed 73 inbox overflows and received 259,252 of 329,000 payload bytes. The
 reference sender and Robotweax receiver failed after approximately 30 seconds.
 This reproduces a concrete local defect. The original hosted failure had a
-different completion timing; its exact cause cannot be established from the
+different completion timing. Its exact cause cannot be established from the
 existing trace alone. A successful hosted rerun does not resolve that uncertainty.
 
 ## Correction
 
 The channel now constructs the runtime through a factory while holding its
-routing lock. Concurrent ingress waits at route dispatch, leaving the remaining
-flight in the native UDP receive queue until construction and FIFO setup-inbox
-replay finish. The temporary inbox remains bounded at 256 entries; the receive
+routing lock. Concurrent ingress waits at route dispatch, so the remaining
+flight stays in the native UDP receive queue until construction and FIFO
+setup-inbox replay finish. The temporary inbox remains bounded at 256 entries. The receive
 buffer settings, transport deadlines, FEC criteria, and public C ABI are unchanged.
 
 The factory receives a configuration snapshot captured under the socket lock.
 That lock is released before acquiring the channel routing lock. The factory
 only constructs a runtime and must not call back into the channel. Invalid setup
 routes do not invoke it. A null result or allocation exception leaves the setup
-route and queued input intact; the C API retains its existing failure mapping.
+route and queued input intact. The C API retains its existing failure mapping.
 
 Runtime allocation now holds the shared channel's routing lock. Other routes on
 that channel can therefore wait for construction, as they already wait during
-setup-inbox replay. This change adds no worker or unbounded application queue;
-it does not guarantee delivery when native UDP buffering or host scheduling is
+setup-inbox replay. This change adds no worker or unbounded application queue.
+It does not guarantee delivery when native UDP buffering or host scheduling is
 insufficient.
 
 ## Validation
@@ -61,4 +61,4 @@ to validate a candidate. The focused diagnostic selector preserves every failure
 ```
 
 Repeat for the `-burst` profile. Keep baseline failures and corrected results
-separately; later passes must not replace failed observations.
+separately. Later passes must not replace failed observations.

@@ -9,8 +9,8 @@ are easy to miss when integrating SRT.
 ## UDP datagram boundaries
 
 UDP preserves message boundaries. If a received datagram is larger than the
-available buffer, Robotweax consumes and discards that complete datagram. Its
-truncated prefix is never passed to packet decoding, handshake state, a shared
+available buffer, Robotweax consumes and discards that complete datagram. It
+never passes the truncated prefix to packet decoding, handshake state, a shared
 channel, or a connection runtime. A later valid datagram remains receivable.
 
 This rule applies to IPv4 and IPv6 and protects every connection sharing the
@@ -39,14 +39,14 @@ session authentication (0x7f10), path identifiers (0x7f11) and standby RTT
 not depend on this order. Activation is defined in the [session-authentication](session-authentication.md),
 [path identifier](group-path-identifiers.md) and [standby RTT](standby-rtt-foundation.md) contracts.
 
-Category bits declare a record category; they do not guarantee that a usable
+Category bits declare a record category. They do not guarantee that a usable
 record is present. Whether a state requires HSREQ or HSRSP remains a handshake
 state-machine rule.
 
 ## Fixed-width control fields
 
-Packet sequence numbers are 31-bit values. Hostile words with bit 31 set are
-rejected before construction of a wrap-safe sequence value. This applies to
+Packet sequence numbers are 31-bit values. Robotweax rejects hostile words with
+bit 31 set before construction of a wrap-safe sequence value. This applies to
 ACK and DROPREQ sequence fields. Handshake ISNs accept the complete inclusive
 range `0` through `0x7fffffff` and reject larger values.
 
@@ -59,7 +59,7 @@ from the local `SRTO_FC` receive-window configuration.
 - Lite, Small, and Full ACKs have distinct wire shapes and semantics. See
   [ACK and ACKACK semantics](acknowledgements.md).
 - Only a current Small or Full ACK may replace the sender's peer receive
-  window. A zero value closes the window to new DATA; a later current extended
+  window. A zero value closes the window to new DATA. A later current extended
   ACK reopens it.
 - Stale ACKs cannot change the peer window. Lite ACKs retire cumulatively
   acknowledged DATA but carry no absolute available-buffer value.
@@ -73,10 +73,10 @@ from the local `SRTO_FC` receive-window configuration.
   until submission, so another NAK cannot queue a second copy behind it.
   `SRTO_RETRANSMITALGO=0`, or a peer without periodic NAK support, schedules
   every valid request as soon as no copy is already outstanding. The default
-  is 1 for Live and 0 for File; an explicit File setting of 1 also uses the
+  is 1 for Live and 0 for File. An explicit File setting of 1 also uses the
   peer's periodic-report capability. The DATA retransmission bit is independent
   of this local algorithm choice. This follows the public
-  [sender option contract](https://github.com/Haivision/srt/blob/master/docs/API/API-socket-options.md#srto_retransmitalgo);
+  [sender option contract](https://github.com/Haivision/srt/blob/master/docs/API/API-socket-options.md#srto_retransmitalgo).
   Robotweax's repeat interval is SRTT, without claiming an identical internal
   heuristic to another implementation. Direct core users enable the policy
   through `ReliabilitySession::configure_efficient_retransmission`.
@@ -85,14 +85,14 @@ from the local `SRTO_FC` receive-window configuration.
   periodic NAK can include it. This prevents a half-RTT periodic timer from
   requesting the same retransmission while its first copy is still in flight.
   Independently discovered ranges remain immediately eligible for feedback.
-  The periodic timer retains its 20 ms floor; it is not applied a second time
+  The periodic timer retains its 20 ms floor. The floor is not applied a second time
   as a per-range delay on low-RTT connections.
 - A multi-range NAK is validated completely before it changes retransmission
   or congestion state.
 - A NAK may request only DATA that has reached the wire. Future or queued but
   unsent packets cause the request to fail without partial mutation.
-- Ranges older than retained sender history produce bounded DROPREQ responses;
-  a range crossing the retention boundary is split with wrap-safe semantics.
+- Ranges older than retained sender history produce bounded DROPREQ responses.
+  A range crossing the retention boundary is split with wrap-safe semantics.
 
 ## DROPREQ admission and grace storage
 
@@ -106,16 +106,16 @@ limit on the range.
 Admission and effect are separate steps. An accepted range takes effect only
 up to the peer's observed send horizon: the highest DATA sequence seen on the
 wire from that peer, including packets rejected as beyond the receive window.
-The part of the range above the horizon is held as a pending skip and is
-applied as soon as a later DATA packet proves the peer sent past it; the
+The receiver holds the part of the range above the horizon as a pending skip
+and applies it as soon as a later DATA packet proves the peer sent past it. The
 first packet after an abandoned tail therefore applies the skip and is not
 reported as loss. A DROPREQ alone never advances the cumulative ACK or the
-receive window over sequences no DATA has reached: that would acknowledge
+receive window over sequences no DATA has reached. That would acknowledge
 sequences the peer may never have sent (the reference sender treats such an
 ACK as an attack and breaks the connection) and would turn every genuine
-packet below the claimed range into a duplicate. Only the newest held skip is
-kept; an older, disjoint remainder is recovered through the ordinary
-NAK -> DROPREQ exchange.
+packet below the claimed range into a duplicate. The receiver keeps only the
+newest held skip. The ordinary NAK-then-DROPREQ exchange recovers an older,
+disjoint remainder.
 
 Robotweax applies an additional sequence-sanity policy: the inclusive range
 contains at most `2^29` packets, and each endpoint must be within `2^29`
@@ -127,13 +127,13 @@ fail before changing the sender sequence or queuing a control.
 
 Live receivers can retain a bounded number of accepted ranges until their
 playout grace expires. If this preallocated queue is full, an additional range
-returns internal `would_block` before clock or reliability mutation; the
+returns internal `would_block` before clock or reliability mutation. The
 runtime ignores that control without terminating the connection or refreshing
 peer activity. Duplicate ranges retain their original deadline and need no
 additional queue entry. Grace expiry frees space for later controls or retries.
 Exact duplicate lookup uses a sorted, preallocated identity index rather than
 scanning every grace entry. This costs one additional 64-bit identity per
-receive-capacity slot and gives logarithmic lookup; inserting or removing a
+receive-capacity slot and gives logarithmic lookup. Inserting or removing a
 distinct identity and processing grace deadlines still have linear costs.
 The grace entries retain their original processing order.
 
@@ -141,7 +141,7 @@ DROPREQ is not cryptographically authenticated by the SRT control format. A
 plausible range from an on-path attacker or a spoofed peer endpoint remains
 indistinguishable from a legitimate TTL or group notification. Sequence checks
 limit implausible input and the observed-horizon bound limits its effect to
-sequences the peer demonstrably sent; neither proves the sender abandoned the
+sequences the peer demonstrably sent. Neither proves the sender abandoned the
 claimed packets, so a forged range can still discard packets that are merely
 late within the observed window. See the [security model](../SECURITY.md#runtime-key-material).
 
@@ -149,7 +149,7 @@ late within the observed window. See the [security model](../SECURITY.md#runtime
 
 HSv5 discovery starts with a handshake packet whose numeric version is `4`.
 That value alone is not agreement to use the legacy HSv4 protocol. A modern
-Listener replies with version `5` and the SRT magic value; the following
+Listener replies with version `5` and the SRT magic value. The following
 CONCLUSION selects HSv5.
 
 Robotweax 0.2 follows these rules:
@@ -167,8 +167,8 @@ Robotweax 0.2 follows these rules:
 - an integrated SRT software identity older than 1.3.0 is incoherent HSv5 and
   is rejected as `SRT_REJ_ROGUE`.
 
-`SRTO_MINVERSION` is a separate application policy. A coherent peer below the
-configured minimum is rejected with `SRT_REJ_VERSION`. An optional omitted
+`SRTO_MINVERSION` is a separate application policy. Robotweax rejects a coherent
+peer below the configured minimum with `SRT_REJ_VERSION`. An optional omitted
 HSRSP echo is not interpreted as software version zero.
 
 Applications migrating from Robotweax 0.1 should read
@@ -176,7 +176,7 @@ Applications migrating from Robotweax 0.1 should read
 
 ## Key-material and authenticated DATA
 
-Key-material messages are validated for length, suite, mode, key selector,
+Robotweax validates key-material messages for length, suite, mode, key selector,
 rotation generation, and wrapped-key consistency before changing installed
 key state. A malformed or stale message cannot:
 
@@ -202,10 +202,10 @@ A recovered packet is still subject to normal sequence, duplicate, replay,
 payload-size, and authentication validation.
 
 For filter-requested ARQ, a stored DATA header, a discarded payload and a
-settled peer-requested drop are all complete sequence decisions. They must not
-be reintroduced as missing sequences by a later FEC loss report. When a peer
-DROPREQ grace period expires, both loss lists release the now-dropped range;
-true neighboring gaps remain eligible for NAK. While grace is still open,
+settled peer-requested drop are all complete sequence decisions. A later FEC
+loss report must not reintroduce them as missing sequences. When a peer
+DROPREQ grace period expires, both loss lists release the now-dropped range.
+True neighboring gaps remain eligible for NAK. While grace is still open,
 missing original DATA can continue to be requested.
 
 FEC loss-report scratch work scans the bounding span of clipped reported
@@ -219,28 +219,28 @@ PEERERROR is an advisory control event, not a wire-level reconnect request.
 
 - Robotweax emits control type 8 with the error code in the type-specific
   header field. Since 0.2.2, the CIF must be exactly one four-byte zero word
-  (`00 00 00 00`), making the complete SRT packet 20 bytes including its
+  (`00 00 00 00`), which makes the complete SRT packet 20 bytes including its
   16-byte control header. The error code is not carried in the CIF.
 - Empty CIFs, nonzero CIF bytes, partial words, and surplus words are rejected.
 - A malformed PEERERROR has no activity, wakeup, state, or deadline effect.
 - A valid event wakes an affected blocked sender and the next send reports
   `SRT_EPEERERR` once.
 - The individual connection is not automatically replaced.
-- A broken or closing individual socket cannot be connected again; create a
+- A broken or closing individual socket cannot be connected again. Create a
   new socket for recovery.
 - A Broadcast or Backup group may remain usable while another member is
   healthy, and the application may add a distinct replacement member.
 
 The compatible API exposes the generic public error, not an additional accessor
 for the peer's diagnostic word. The same zero-word CIF requirement applies to
-[ACKACK](acknowledgements.md#ackack-control-information-field); see also the
+[ACKACK](acknowledgements.md#ackack-control-information-field). See also the
 [0.2.2 wire corrections](release-notes-0.2.2.md).
 
 ## Shutdown, EOF, and reconnect
 
 Message and Stream shutdown preserve buffered-data ordering. Stream receive
 returns zero only after already buffered bytes are drained and peer shutdown is
-known. A local close follows the configured linger contract; final process
+known. A local close follows the configured linger contract. Final process
 cleanup cancels pending linger work.
 
 There is no automatic reconnect extension for an individual SRT socket.
@@ -260,7 +260,7 @@ schedule. Raw timestamps from unrelated connections must not be substituted.
 
 Backup probe qualification uses send-buffer progress and responsiveness over
 a stability interval. Local TLPKTDROP can advance that cursor without a remote
-ACK; it is not a receipt proof. Hard failure can allow immediate fallback.
+ACK. It is not a receipt proof. Hard failure can allow immediate fallback.
 Local send-buffer acceptance alone is not proof that a path is healthy.
 
 Replay is bounded. If the required history has been evicted, recovery fails
@@ -269,8 +269,8 @@ explicitly rather than skipping a gap or publishing a discontinuous stream.
 ## Unsupported input
 
 Robotweax distinguishes a well-framed unknown optional extension from malformed
-or contradictory input. The former may be ignored for forward compatibility;
-the latter is rejected. Unsupported required behavior, mode mixing, ambiguous
+or contradictory input. Robotweax may ignore the former for forward
+compatibility. It rejects the latter. Unsupported required behavior, mode mixing, ambiguous
 cipher negotiation, invalid address-family combinations, and resource overflow
 are never silently approximated.
 
@@ -282,13 +282,13 @@ See [Compatibility status](compatibility.md) and
 TLPKTDROP is independent in the two directions. The local receiver drops late
 missing packets when local TLPKTDROP and receive TSBPD are enabled, even if the
 peer disables its own receiver's TLPKTDROP or TSBPD. Sender dropping uses the
-peer's advertised receive TLPKTDROP and negotiated send TSBPD; disabling local
+peer's advertised receive TLPKTDROP and negotiated send TSBPD. Disabling local
 receiver dropping does not disable this sender policy. `SRTO_SNDDROPDELAY=-1`
 continues to disable sender dropping independently.
 
 `SRTO_TLPKTDROP` getters return the configured local receive policy before and
 after connection. The core `NegotiatedLiveOptions::too_late_packet_drop` field
-represents receive dropping; `sender_too_late_packet_drop` represents send
+represents receive dropping. `sender_too_late_packet_drop` represents send
 dropping. Direct core configurations must set the latter explicitly when needed.
 This follows the public [SRT socket-option contract](https://github.com/Haivision/srt/blob/master/docs/API/API-socket-options.md#SRTO_TLPKTDROP).
 
@@ -311,13 +311,13 @@ No upstream implementation text is incorporated here.
 
 The stateless listener cookie is bound to the caller endpoint (address, port
 and scope), socket ID, MSS and flow window. Those values must remain unchanged
-between INDUCTION and CONCLUSION. Cookies use 60-second windows; the current
-and previous windows are accepted. HSv5 and ambiguous discovery use separate
-cookie domains. This binding is stricter than the draft's endpoint/time
-description; third-party callers must retain these handshake fields.
+between INDUCTION and CONCLUSION. Cookies use 60-second windows. The listener
+accepts the current and previous windows. HSv5 and ambiguous discovery use
+separate cookie domains. This binding is stricter than the draft's endpoint/time
+description. Third-party callers must retain these handshake fields.
 
 The initial sequence number is not bound and is taken from CONCLUSION. This is
-an interoperability requirement: black-box observation of gosrt 0.11.0 as
+an interoperability requirement. Black-box observation of gosrt 0.11.0 as
 caller shows initial sequence 0 in INDUCTION and the caller's real initial
 sequence in CONCLUSION, which Haivision 1.5.7 listeners accept. The value does
 not contribute to the return-routability proof the cookie provides.
@@ -336,12 +336,12 @@ filter and the destination socket ID. For a rejection this means that a sender
 who can spoof the listener's address and knows the caller's socket ID can end
 one connection attempt with a reason of its choice.
 
-A rejection is decoded for its reason only: its MSS and flow window are not
-validated. Every other handshake request still needs both.
+A caller decodes a rejection for its reason only. It does not validate the
+rejection's MSS and flow window. Every other handshake request still needs both.
 
-Both gosrt observations are exercised by a live transfer against the pinned
-gosrt 0.11.0 in each handshake orientation and data direction. The
-`gosrt interoperability` CI job runs it when selected by the change classifier.
+A live transfer against the pinned gosrt 0.11.0 exercises both gosrt
+observations in each handshake orientation and data direction. The
+`gosrt interoperability` CI job runs it when the change classifier selects it.
 To run it locally with Go 1.25 or later:
 
 ```sh

@@ -5,15 +5,15 @@
 
 Robotweax Transport is an independent, open-source implementation of the Secure
 Reliable Transport (SRT) protocol. Haivision created, open-sourced, and
-maintains the SRT protocol; SRT is a trademark of Haivision.
+maintains the SRT protocol. SRT is a trademark of Haivision.
 
 This matrix summarizes wire interoperability and direct `libsrt`-replacement
 results against pinned external implementations, media servers, applications,
-and language bindings. Each row records the exact Robotweax revision tested:
+and language bindings. Each row records the exact Robotweax revision tested.
 **`Verified (0.4 line)`** covers suites executed directly against `v0.4.0`
 (`31c0293b`, ABI `0.4`) or `main` (`5730a3ec`, ABI `0.4`), while pre-release
 lab runs on `v0.3.7` (`9b5d629d`) and pre-`0.4.0` `main` commits are labeled
-**`Carried forward`** with their tested Robotweax revision explicitly listed.
+**`Carried forward`** with their tested Robotweax revision listed.
 Direct `libsrt` consumers previously tested on ABI `0.3`
 (`librobotweax-srt.so.0.3`) must be rebuilt against ABI `0.4`. For protocol
 capability boundaries and build profiles, see
@@ -23,18 +23,18 @@ capability boundaries and build profiles, see
 
 ## Status legend
 
-- **Verified (`v0.4.0`)** / **Verified (ABI `0.4`)** — Executed directly against
+- **Verified (`v0.4.0`)** / **Verified (ABI `0.4`).** Executed directly against
   Robotweax Transport `v0.4.0` (`31c0293b`) or post-`0.4.0` `main` (`5730a3ec`,
   ABI `0.4`).
-- **Verified (with note)** — Executed against `v0.4.0` (`31c0293b`) / ABI `0.4`
+- **Verified (with note).** Executed against `v0.4.0` (`31c0293b`) / ABI `0.4`
   (`5730a3ec`) with a documented socket option, role, defect, or upstream peer
   version boundary.
-- **Carried forward** / **Carried forward (with note)** — Independently
+- **Carried forward** / **Carried forward (with note).** Independently
   reproduced in pre-`0.4.0` lab campaigns (`v0.3.7` `9b5d629d` or pre-release
   `main` commits); not yet independently re-run against ABI `0.4`.
-- **Gateway only / N/A** — Interoperates through a gateway/bridge; not a native
+- **Gateway only / N/A.** Interoperates through a gateway/bridge; not a native
   SRT wire-protocol target.
-- **Untested / Blocked** — Hardware or licensing prerequisite not available.
+- **Untested / Blocked.** Hardware or licensing prerequisite not available.
 
 ## 1. SRT protocol implementations (wire interoperability)
 
@@ -70,13 +70,13 @@ capability boundaries and build profiles, see
 
 ## 3. Compatibility boundaries
 
-- **HSv5 only:** Legacy HSv4 connections are rejected deterministically without silent downgrade.
-- **Encryption profiles:** The default ABI `0.4` build exposes SRT `1.5.7` (`AES-128/192/256-CTR`). `AES-GCM` requires `-DENABLE_AEAD_API_PREVIEW=ON`; cross-implementation GCM qualification is scoped to `AES-128-GCM` Live/Message (verified against Haivision `v1.5.7`, `krsna1729/srt-rs`, and `zsiec/srtgo v0.4.0`), while full `AES-128/192/256-GCM` (including FileCC, FEC, and groups) is qualified Robotweax-to-Robotweax. See [AES-GCM contract](aes-gcm-contract.md).
-- **Rendezvous interoperability:** Verified against Haivision `v1.5.7` (IPv4/IPv6 CTR + `AES-128-GCM`), `zsiec/srtgo v0.4.0` (plaintext only; upstream `DialRendezvous` ignores `Passphrase`), GStreamer `1.28.7` (Robotweax `5730a3ec` lab), `srt-live-transmit` (`1.5.7` recipe), and TSDuck `48b54402`. Upstream `datarhei/gosrt` (MediaMTX, ZWFM), `krsna1729/srt-rs`, and VLC `3.0.24-rc1` do not implement Rendezvous; upstream FFmpeg `3acec0a1` (`libavformat/libsrt.c:488`) binds the remote address and fails Rendezvous on both Haivision and Robotweax.
+- **HSv5 only:** The library rejects legacy HSv4 connections deterministically without silent downgrade.
+- **Encryption profiles:** The default ABI `0.4` build exposes SRT `1.5.7` (`AES-128/192/256-CTR`). `AES-GCM` requires `-DENABLE_AEAD_API_PREVIEW=ON`. Cross-implementation GCM qualification is scoped to `AES-128-GCM` Live/Message (verified against Haivision `v1.5.7`, `krsna1729/srt-rs`, and `zsiec/srtgo v0.4.0`), while full `AES-128/192/256-GCM` (including FileCC, FEC, and groups) is qualified Robotweax-to-Robotweax. See [AES-GCM contract](aes-gcm-contract.md).
+- **Rendezvous interoperability:** Verified against Haivision `v1.5.7` (IPv4/IPv6 CTR + `AES-128-GCM`), `zsiec/srtgo v0.4.0` (plaintext only; upstream `DialRendezvous` ignores `Passphrase`), GStreamer `1.28.7` (Robotweax `5730a3ec` lab), `srt-live-transmit` (`1.5.7` recipe), and TSDuck `48b54402`. Upstream `datarhei/gosrt` (MediaMTX, ZWFM), `krsna1729/srt-rs`, and VLC `3.0.24-rc1` do not implement Rendezvous. Upstream FFmpeg `3acec0a1` (`libavformat/libsrt.c:488`) binds the remote address and fails Rendezvous on both Haivision and Robotweax.
 - **Live EOF versus File completeness:** The TSDuck test above covers blocking `srt_close()` with `SRTO_LINGER` ([#579](https://github.com/Robotweax/transport/pull/579)). Final `srt_cleanup()` gives deferred non-blocking Live closes up to 500 ms in total, subject to each configured linger deadline. Finite Live streams can still lose trailing packets. File-mode byte completeness requires separate qualification.
 - **Connection Groups:** Connection groups default to off. Confirmed peer-group IDs stay pinned for the lifetime of a caller group handle (matching Haivision `v1.5.7`; close and create a fresh handle to connect to a recreated peer group, see [Connection groups](connection-groups.md)). Group `srt_listen_callback` requires a nonzero `SRTO_ROBOTWEAX_GROUPDOMAIN`.
-- **Single-key-state peers (`GoSRT` / `MediaMTX`):** With [#575](https://github.com/Robotweax/transport/pull/575) in `0.4.0`, a receive-only connection using the default `SRTO_SENDER=0` defers Robotweax's directional `KMREQ` and can ingest encrypted `gosrt` traffic without rotation while preserving direction separation. Set `SRTO_ROBOTWEAX_SHARED_HANDSHAKE_KEY=1` only when Robotweax must continue receiving from a single-key-state peer after announcing its own transmit key (such as bidirectional encrypted traffic without rotation or `SRTO_SENDER=1`); see [Encryption and key rotation](encryption.md#shared-handshake-key-for-peers-with-one-key-state).
-- **Established endpoints and NAT rebinding:** Established connections retain their authenticated peer IP and UDP port; recover through a new handshake or replacement group member.
+- **Single-key-state peers (`GoSRT` / `MediaMTX`):** With [#575](https://github.com/Robotweax/transport/pull/575) in `0.4.0`, a receive-only connection using the default `SRTO_SENDER=0` defers Robotweax's directional `KMREQ` and can ingest encrypted `gosrt` traffic without rotation while preserving direction separation. Set `SRTO_ROBOTWEAX_SHARED_HANDSHAKE_KEY=1` only when Robotweax must continue receiving from a single-key-state peer after announcing its own transmit key (such as bidirectional encrypted traffic without rotation or `SRTO_SENDER=1`). See [Encryption and key rotation](encryption.md#shared-handshake-key-for-peers-with-one-key-state).
+- **Established endpoints and NAT rebinding:** Established connections retain their authenticated peer IP and UDP port. Recover through a new handshake or replacement group member.
 - **Experimental features:** Group Authentication (AG1), pinned-key peer authentication, ACP1, hybrid control, and UDP segmentation remain experimental, default-off, and outside the standard Haivision SRT interoperability profile.
 
 ## 4. Qualification evidence summary

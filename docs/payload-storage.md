@@ -1,15 +1,15 @@
 # Bounded payload storage
 
 Send and receive buffers reserve their complete configured packet capacity at
-construction. Packet metadata lives separately from payload bytes. Payload slots
-are assigned from a bounded pool and recycled independently of the sequence ring.
+construction. Packet metadata is stored separately from payload bytes. The buffers
+assign payload slots from a bounded pool and recycle them independently of the sequence ring.
 This avoids initializing or eventually touching every payload page simply because
 a long-running stream traverses the ring with low occupancy.
 
 The implementation allocates the full payload arena, length metadata and free-index
 storage up front. Acquiring, replacing and releasing a payload slot require no
 heap allocation. A slot always has room for the maximum wire payload, including
-an authentication tag; the application payload-size option does not shrink this
+an authentication tag. The application payload-size option does not shrink this
 storage. Buffer sizes, flow windows, packetization, wire format and the public C
 ABI are unchanged. Native C++ implementation layouts require matching headers and
 libraries, as with other internal implementation changes.
@@ -24,7 +24,7 @@ libraries, as with other internal implementation changes.
   discard. A partial stream read keeps ownership until the final byte is consumed.
 - Copies own independent payload storage and copy only initialized payload bytes.
   Copy assignment leaves the destination unchanged if allocation fails. Moves
-  transfer ownership; existing borrowed-view invalidation rules remain in force.
+  transfer ownership. Existing borrowed-view invalidation rules remain in force.
 
 ## Memory bounds and measurement
 

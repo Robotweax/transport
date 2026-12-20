@@ -1,14 +1,14 @@
 # Experimental Android and iOS builds
 
 Mobile support is under development. Initial compile/link checks pass as recorded
-below; device interoperability and a supported minimum OS are not yet established.
+below. Device interoperability and a supported minimum OS are not yet established.
 The desktop build matrix remains the qualified platform set.
 
 For separately app-bound network paths, development builds expose
 [direct group-member UDP adoption](connection-groups.md#direct-adoption-of-app-bound-udp-sockets)
 through `robotweax_srt_connect_group_acquire`. Apply platform network selection
 to each bound, unconnected native socket before passing it to the group. This
-removes the anchor-socket workaround; it does not qualify simultaneous mobile
+removes the anchor-socket workaround. It does not qualify simultaneous mobile
 Wi-Fi/cellular operation or background execution.
 
 The required macOS Release CI job also compiles `src/timing.cpp` for iOS ARM64
@@ -24,7 +24,7 @@ linked `tests/package_consumer/c_consumer.c` (compiled as C11, linked with the t
 C++ driver) against SRT and target OpenSSL 3.6.3. The source is the mobile branch
 with explicit `std::int64_t` template selection in the two timeout `std::min`
 calls in `compat/connection.cpp` and `compat/epoll.cpp`. Android libc++ exposes
-different `long` / `long long` aliases here; implicit template deduction failed.
+different `long` / `long long` aliases here. Implicit template deduction failed.
 The bound calculation and public API are unchanged.
 
 | Target | Toolchain / target setting | Result |
@@ -33,16 +33,17 @@ The bound calculation and public API are unchanged.
 | iOS ARM64 device | Xcode 26.6, AppleClang 21.0.0, SDK 26.5, deployment 15.0 | Static library + Mach-O consumer link passed |
 | iOS ARM64 simulator | Same Xcode, simulator SDK 26.5, deployment 15.0 | Static library + simulator consumer link passed |
 
-Host: macOS ARM64; CMake 4.4.2, Ninja. OpenSSL revision and recipes appear below.
+The host was macOS ARM64 with CMake 4.4.2 and Ninja. OpenSSL revision and
+recipes appear below.
 These were local cross-build checks, not mobile CI. Subsequent runtime smoke
 checks are recorded below. Signing, app packaging, JNI/Swift wrappers,
 device networking, timing and background behavior remain unqualified. Android NDK
-emitted CMake deprecation warnings; OpenSSL's Android API define emitted a macro
+emitted CMake deprecation warnings. OpenSSL's Android API define emitted a macro
 redefinition warning. Neither was a SRT compiler error.
 
 ## Initial emulator runtime checks (2026-09-09)
 
-Source baseline: mobile branch commit `739ce62`. Android was tested first and
+The source baseline was mobile branch commit `739ce62`. Android was tested first and
 shut down before iOS was started, to avoid concurrent emulator memory pressure.
 
 | Environment | Public C consumer | Encrypted message demo |
@@ -53,19 +54,19 @@ shut down before iOS was started, to avoid concurrent emulator memory pressure.
 Each four-case set used AES-256-CTR and AES-256-GCM, each in blocking and
 epoll-driven nonblocking mode. `examples/srt_message_demo.cpp` verified an exact
 synthetic payload echo, called `srt_bistats`, exchanged completion messages and
-exited successfully on both ends. Each case sent one short application message;
-these are smoke checks, not throughput, key-rotation or endurance qualification.
+exited successfully on both ends. Each case sent one short application message.
+These are smoke checks, not throughput, key-rotation or endurance qualification.
 
 Android execution used `adb shell` with the matching `libc++_shared.so` in
-`LD_LIBRARY_PATH`; iOS used `simctl spawn` on the simulator-built executable.
+`LD_LIBRARY_PATH`. iOS used `simctl spawn` on the simulator-built executable.
 These are native process tests, not installed APK/iOS-app tests, and do not validate
 application sandbox permissions or background execution.
 
-The attempted Android-to-macOS cases did **not** pass: `sendto(10.0.2.2)` returned
+The attempted Android-to-macOS cases did **not** pass. `sendto(10.0.2.2)` returned
 `ENETUNREACH`. A separate shell `ip route get 10.0.2.2` and ping also reported
 unreachable, while socket creation, options and bind succeeded. This identifies a
 routing problem in the test environment, not a demonstrated SRT handshake defect.
-The original failures remain part of the test record; loopback alone is not
+The original failures remain part of the test record. Loopback alone is not
 desktop interoperability evidence. After emulator restart and network initialization,
 the separate host tests passed as described below.
 
@@ -74,7 +75,7 @@ the separate host tests passed as described below.
 On the subsequent 2026-09-09 run, restarting the same AVD and allowing Android's
 network services to initialize restored routing without root, manual routes,
 firewall changes or SRT modifications. The initial boot observation had only the
-dummy network and no connectivity service; the later observation had a default
+dummy network and no connectivity service. The later observation had a default
 Wi-Fi network and a policy route to `10.0.2.2` through `wlan0` (table 1016).
 Host ping then passed, followed by **4/4 Android caller to macOS listener** cases:
 AES-256-CTR/GCM, each blocking/nonblocking, with exact echo, statistics and both
@@ -104,7 +105,7 @@ fi
 
 This is a routing precondition, not proof that a UDP listener is reachable. Keep
 the actual encrypted transfer as the end-to-end gate. On failure retain `ip rule`,
-`ip route show table all` and network-service diagnostics; do not disable Android
+`ip route show table all` and network-service diagnostics. Do not disable Android
 security protections or retry SRT tests until a failed run disappears.
 
 To repeat a case, run the message demo as `listener --port PORT` and as
@@ -112,9 +113,9 @@ To repeat a case, run the message demo as `listener --port PORT` and as
 `--crypto ctr` or `--crypto gcm`, `--passphrase-env SRT_TEST_KEY` and
 `--timeout-ms 15000` on both sides. Add `--nonblocking` to both for the asynchronous
 case. Use only a synthetic test key. For iOS `simctl spawn`, propagate it via
-`SIMCTL_CHILD_SRT_TEST_KEY`; for Android, set it in the remote process environment.
-For Android loopback both processes run inside the emulator with host `127.0.0.1`;
-for the iOS test only the caller runs in the simulator, against the macOS listener.
+`SIMCTL_CHILD_SRT_TEST_KEY`. For Android, set it in the remote process environment.
+For Android loopback both processes run inside the emulator with host `127.0.0.1`.
+For the iOS test only the caller runs in the simulator, against the macOS listener.
 Apply an outer process timeout as the blocking listener may otherwise wait for a
 peer indefinitely. Preserve failed attempts and do not infer performance from RTT
 values produced by this one-message exchange.
@@ -123,7 +124,7 @@ values produced by this one-message exchange.
 
 - CMake 3.20+, Ninja, Python 3.10+, and the exact target toolchain.
 - Android: an explicitly selected Android NDK with its CMake toolchain.
-- iOS: full Xcode with device/simulator SDKs; Command Line Tools alone are insufficient.
+- iOS: full Xcode with device/simulator SDKs. Command Line Tools alone are insufficient.
 - OpenSSL 3 Crypto built separately for each target, installed as
   `include/openssl/...` and `lib/libcrypto.a`. Android static Crypto must be PIC.
   Device ARM64, simulator ARM64 and macOS ARM64 libraries are not interchangeable.
@@ -132,7 +133,7 @@ Use the same deployment target in OpenSSL and SRT builds. Record NDK/Xcode,
 compiler, SDK, OpenSSL revision/configuration and SRT commit with each result.
 The helper supplies explicit Crypto/include paths, but does not prove the archive
 has the correct platform or deployment target. A final application link and device
-test are mandatory; creating a static archive alone cannot prove dependency linkage.
+test are mandatory. Creating a static archive alone cannot prove dependency linkage.
 
 Select Xcode for this shell without changing the machine-wide developer directory:
 
@@ -170,7 +171,7 @@ perl "$OPENSSL_SOURCE/Configure" android-arm64 no-shared no-tests \
 ```
 
 After the selected configuration, run `make -j2 build_libs` and
-`make install_dev`. These commands build libraries; they do not execute OpenSSL's
+`make install_dev`. These commands build libraries. They do not execute OpenSSL's
 test suite or qualify cryptographic behavior on a device.
 
 ## Configure and build
@@ -205,7 +206,7 @@ host tests/tools/examples. Existing desktop defaults are unchanged.
 ## Mobile pacing
 
 Android and iOS device and simulator targets, excluding Mac Catalyst, use
-**timer pacing by default**: a sub-millisecond pacing deadline is a timer wait,
+**timer pacing by default**. A sub-millisecond pacing deadline is a timer wait,
 and the sender never spins for a future deadline, even when the device's timers
 are coarse. It keeps the 1 ms pacing credit used on desktop. Other platforms are
 unaffected.
@@ -213,14 +214,15 @@ unaffected.
 `-DROBOTWEAX_SRT_MOBILE_PACING=legacy` (`--mobile-pacing legacy` in the
 configure helper) restores the previous policy, which resubmits instead of
 waiting and keeps a core busy for the whole stream. The former opt-in option
-`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_MOBILE_PACING` is deprecated: `ON` selects
+`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_MOBILE_PACING` is deprecated. `ON` selects
 `timer`, `OFF` selects `legacy`, and CMake reports the replacement. Use a fresh
 build directory when changing the policy.
 
 ### Evidence for the default (issue #353)
 
-Cleartext, one connection, 188-byte messages, 30-second transfers to a desktop
-receiver on the same Wi-Fi, means of two runs.
+The measurements used cleartext, one connection, 188-byte messages and
+30-second transfers to a desktop receiver on the same Wi-Fi. The values are
+means of two runs.
 
 Samsung Galaxy A56 (Android 17), the sender as a shell process over adb,
 plugged in, mostly with the screen off, 23 November 2026:
@@ -234,30 +236,30 @@ plugged in, mostly with the screen off, 23 November 2026:
 | 8 Mbit/s | legacy | 94.7% | 37.0 | 2.78 GHz |
 | 8 Mbit/s | timer | 98.9% | 22.0 | 0.74 GHz |
 
-iPhone 14 Pro: in October the timer policy needed 68 to 89% less CPU per
-delivered bit at 2 to 8 Mbit/s, and reached the requested rate at 5 and
-8 Mbit/s where the legacy policy did not; see the
+On the iPhone 14 Pro in October, the timer policy needed 68 to 89% less CPU
+per delivered bit at 2 to 8 Mbit/s, and reached the requested rate at 5 and
+8 Mbit/s where the legacy policy did not. See the
 [iOS pacing measurement app](../examples/ios/pacing/README.md). In November,
 72 timer-policy attempts on that phone (plain and coalescing) produced 65
-complete transfers with the requested message count and intact data; the other
+complete transfers with the requested message count and intact data. The other
 7 failed when the app was launched directly after being reinstalled, before any
 data was sent.
 
 The timer policy wakes the sender far more often than the legacy policy, which
-never sleeps: about once per packet, up to 5,000 times per second at 8 Mbit/s.
-Energy was not measured on either phone. The default rests on halved CPU time
-and on the fastest cores no longer being held near their maximum clock, not on a
-battery measurement.
+never sleeps. It wakes about once per packet, up to 5,000 times per second at
+8 Mbit/s. Energy was not measured on either phone. The default is based on
+halved CPU time and on the fastest cores no longer being held near their
+maximum clock, not on a battery measurement.
 
-Not qualified: encrypted streams, background execution, connection groups,
-network migration, an Android app in the foreground, and devices other than the
-two above. The legacy policy remains available for comparison and as a
+The following are not qualified: encrypted streams, background execution,
+connection groups, network migration, an Android app in the foreground, and
+devices other than the two above. The legacy policy remains available for comparison and as a
 fallback.
 
 ### Bounded pacing coalescing
 
-With one timer wait per pacing slot, the candidate wakes about once per packet:
-1,370 to 5,275 times per second in the iPhone comparison with 188-byte
+With one timer wait per pacing slot, the candidate wakes about once per packet,
+or 1,370 to 5,275 times per second in the iPhone comparison with 188-byte
 messages. `-DROBOTWEAX_SRT_MOBILE_PACING_COALESCE_MICROSECONDS=<quantum>`
 (`--mobile-pacing-coalesce-microseconds` in the configure helper) lets a Live
 pacing wait for new data be served up to that many microseconds late, so one
@@ -272,7 +274,7 @@ one wait per slot.
   a burst is bounded by the quantum plus the 1 ms credit at the configured rate
   (about 3 kB at 8 Mbit/s with a 2 ms quantum).
 - A wake-up that arrives later than the quantum and the credit together starts
-  a fresh schedule the quantum before the send time: the deliberate wait is
+  a fresh schedule the quantum before the send time. The deliberate wait is
   kept and only the lateness beyond it is given up. Giving up both lowered the
   delivered rate to 87 to 91% at 2 Mbit/s on an Android phone.
 - Retransmissions, packet-filter packets, protocol timers and File mode are
@@ -289,8 +291,8 @@ Wake-ups from sources other than pacing are not reduced by coalescing, and the
 setting is not a public socket option.
 
 Android consumers must package the matching shared C++ runtime and link Crypto
-and all transitive dependencies. iOS consumers must link matching target libraries;
-this step does not yet create an XCFramework or Swift package.
+and all transitive dependencies. iOS consumers must link matching target libraries.
+This step does not yet create an XCFramework or Swift package.
 
 ## Qualification still required
 
@@ -302,7 +304,7 @@ tests and does not constitute physical-device qualification.
 2. Verify startup/cleanup, encrypted caller/listener send/receive against a desktop
    peer, exact payload integrity, statistics and timeout/cancellation behavior.
 3. Test real devices: app pause/resume, screen lock, network loss/reconnect and IPv6.
-4. Measure timing, CPU, power and memory; simulator results do not qualify devices.
+4. Measure timing, CPU, power and memory. Simulator results do not qualify devices.
 5. Add narrowly selected compile/link CI and app packaging only after the builds
    are reproducible. Do not enable expensive mobile jobs for unrelated commits.
 

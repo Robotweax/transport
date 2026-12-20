@@ -2,7 +2,7 @@
 
 This profile builds the pinned OBS production `obs-ffmpeg` and `obs-x264`
 modules on Windows x64 with one Robotweax compatibility DLL. Native MPEG-TS
-output and FFmpeg-backed SRT input both import the same `srt.dll`; a second SRT
+output and FFmpeg-backed SRT input both import the same `srt.dll`. A second SRT
 implementation is kept in a separate process only as the interoperability
 peer.
 
@@ -24,9 +24,9 @@ The archive's FFmpeg `avformat-62.dll` imports `srt.dll`. The recipe builds
 Robotweax as a shared, legacy-layout DLL and explicitly gives its import library
 and headers to OBS. Because the headless build has no `obs-studio` executable to
 invoke OBS's desktop bundler, the recipe assembles an isolated runtime from the
-pinned dependency DLLs while explicitly excluding their `srt.dll`, then copies
-the selected Robotweax DLL into that one slot. The assembled tree is rejected
-unless its `srt.dll` is byte-identical to the selected Robotweax build. Runtime
+pinned dependency DLLs while excluding their `srt.dll`, then copies
+the selected Robotweax DLL into that one slot. The recipe rejects the assembled
+tree unless its `srt.dll` is byte-identical to the selected Robotweax build. Runtime
 module enumeration and PE dependency checks confirm that `obs-ffmpeg.dll` and
 `avformat-62.dll` resolve through the one bundled provider.
 
@@ -83,7 +83,7 @@ The Windows smoke harness (`tests/obs/run_windows_smoke.py`) exercises:
    moving decoded video and non-silent decoded audio before normal shutdown.
 
 The original Caller-output and Listener-input cases are verified by `v0.4.0`
-Windows CI; the newly added Listener-output, Caller-input, and native-output
+Windows CI. The newly added Listener-output, Caller-input, and native-output
 Rendezvous cases are unit-tested and pending Windows CI runner execution.
 
 The reference DLL is the original SRT provider from the immutable OBS dependency

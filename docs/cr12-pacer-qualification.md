@@ -11,9 +11,9 @@ measured from the requested deadline to callback entry.
 
 ## macOS local evidence
 
-Apple Silicon, macOS 25.6.0, AppleClang 21.0.0; Release builds, same host and
-source tree. `scalability_scorecard.py` ran in A/B/B/A order with 4 MiB per
-connection, one iteration per run, no warmup, `many-socket` topology, and
+The runs used Apple Silicon, macOS 25.6.0 and AppleClang 21.0.0, with Release
+builds on the same host and source tree. `scalability_scorecard.py` ran in
+A/B/B/A order with 4 MiB per connection, one iteration per run, no warmup, `many-socket` topology, and
 `robotweax-self` profile. Values below are medians of the two runs per variant.
 The CPU metric includes both endpoint processes and connection setup.
 
@@ -40,7 +40,7 @@ Native timer probe result on this host:
 At 100 Mbit/s, 160 TS-1316 messages and 120 ms receiver latency, both `main`
 and candidate passed the live timing check with no faults. Mapped receiver
 latency was 120339/120267 us (`main`/candidate), with no early UDP egress or
-payload integrity failures. The measured maximum burst depth was 71/77; this
+payload integrity failures. The measured maximum burst depth was 71/77. This
 single run is insufficient to characterize burst behavior under load.
 
 At 5 Mbit/s, the `loss-delay-reorder` timing profile passed for both variants
@@ -53,8 +53,8 @@ At 100 Mbit/s, the same profile passed on both variants when the delay fault
 was shortened to 1 ms with `--fault-delay-ms 1`. Both observed the injected
 delay, drop, and reorder, a loss report and retransmission, and complete
 payload integrity. Mapped receiver latency was 120493/120450 us
-(`main`/candidate); p99 egress deadline error was 9991/10059 us. The measured
-maximum burst depth was 76/80; these are single-run observations.
+(`main`/candidate). The p99 egress deadline error was 9991/10059 us. The measured
+maximum burst depth was 76/80. These are single-run observations.
 
 With the default 30 ms delay, this profile fails at 15.04 Mbit/s on both
 variants and at 100 Mbit/s on the candidate because the planned drop falls
@@ -72,7 +72,7 @@ each revision's own `robotweax_srt_scalability_peer`. Repeat in A/B/B/A order.
 Run `robotweax_srt_timer_wake_probe` on the candidate. For latency and loss,
 run `interop/run_live_timing_interop.py` with each revision's timing and sender
 peers, `--profile ts-1316 --messages 160 --latency-ms 120`, and the bitrates
-above; add `--fault-profile loss-delay-reorder` for the 5 Mbit/s recovery test
+above. Add `--fault-profile loss-delay-reorder` for the 5 Mbit/s recovery test
 and `--fault-delay-ms 1` for the 100 Mbit/s recovery test.
 
 ## Remaining qualification before merge
@@ -81,7 +81,7 @@ and `--fault-delay-ms 1` for the 100 Mbit/s recovery test.
   Linux, especially at 20, 50, and 100 Mbit/s. Hosted runners with different
   CPU models do not form a valid A/B comparison.
 - Confirm the legacy sub-millisecond scheduling and pacing tests on native
-  Windows CI; no Windows performance gain is claimed by this branch.
+  Windows CI. This branch claims no Windows performance gain.
 - Repeat macOS runs under controlled background load to resolve the small
   188-byte CPU change and measure burst depth distribution.
 - Repeat high-rate loss and retransmission with non-overlapping fault

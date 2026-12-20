@@ -12,7 +12,7 @@ The v1.5.7-compatible `pktSndDrop*` fields combine two local sender actions:
 - expiration of an application message with a finite TTL; and
 - TLPKTDROP abandonment of unacknowledged packets after the sender deadline.
 
-In the second case, “drop” means removal of the retained packet from the local
+In the second case, "drop" means removal of the retained packet from the local
 send/retransmission buffer. The sender gives up future retransmission and sends
 a DROPREQ for the sequence range. The counter does not assert that the original
 UDP datagram was never sent, was discarded by the kernel or network, or failed
@@ -27,12 +27,12 @@ retention time.
 The deadline is measured from a packet's first transmission, not from the
 time the application queued it. A packet that waited in the send buffer
 behind a paced backlog is therefore sent in order instead of being abandoned
-before or immediately after its first transmission; the receiver applies its
+before or immediately after its first transmission. The receiver applies its
 own TSBPD deadline. A packet that was never sent is never abandoned by
 TLPKTDROP, except as the unsent tail of a message whose earlier packets were
-abandoned, so the peer never receives part of a message. The deadline is
-evaluated while new DATA, or a prepared datagram awaiting a UDP retry, is
-waiting to be sent; after the stream pauses or ends, retained copies stay
+abandoned, so the peer never receives part of a message. The sender evaluates
+the deadline while new DATA, or a prepared datagram awaiting a UDP retry, is
+waiting to be sent. After the stream pauses or ends, retained copies stay
 available for retransmission until acknowledged. This matches the black-box
 behavior observed with Haivision 1.5.7: no sender drops for a paced backlog,
 and drops of sent packets whose acknowledgements stay absent only while the
@@ -42,7 +42,7 @@ stream continues.
 
 An opt-in diagnostic build recorded successful UDP submissions, cumulative ACK
 progress and each TLPKTDROP removal using timestamps from one Linux monotonic
-clock. The Network Lab used direct namespaces and a veth pair; only the sender
+clock. The Network Lab used direct namespaces and a veth pair. Only the sender
 qdisc imposed the rate. It ran three 15.232-Mbit/s repetitions and one
 one-variable 30.464-Mbit/s comparison against Haivision 1.5.7.
 
@@ -55,15 +55,15 @@ one-variable 30.464-Mbit/s comparison against Haivision 1.5.7.
 
 The instrumented counts vary slightly from the surrounding plain runs (595,
 592 and 582), as expected for an intrusive per-event file trace. The causal
-boundary is unchanged: every traced removal occurs at an age of 1,020,031 to
+boundary is unchanged. Every traced removal occurs at an age of 1,020,031 to
 1,023,528 microseconds, after a successful original UDP submission. The three
 qdiscs report zero drops and zero requeues.
 
 Immediately before the first removal, cumulative ACK progress leaves 596, 577
 and 591 packets in flight respectively. TLPKTDROP removes exactly those old
 unacknowledged retained copies in two or three scheduler polls. ACKs for
-sequence numbers inside an abandoned range can then arrive as stale progress;
-later ACKs drain the younger tail to zero. The peer nevertheless reports all
+sequence numbers inside an abandoned range can then arrive as stale progress.
+Later ACKs drain the younger tail to zero. The peer nevertheless reports all
 2,400 originals because the already submitted datagrams continue through the
 qdisc after local retransmission responsibility has ended.
 
@@ -98,7 +98,7 @@ original UDP submission on the monotonic clock. Each counter range must cover
 exactly its recorded removals (including 31-bit sequence wrap), in the same
 protocol poll and after the removals, with matching packet and payload-byte
 deltas. Missing, overlapping or unrelated counter ranges fail validation.
-Synthetic regression fixtures exercise these rejection paths; they do not
+Synthetic regression fixtures exercise these rejection paths. They do not
 replace the Linux experiment. The historical observations above have not been
 rerun as part of the analyzer-validation corrections.
 
@@ -145,7 +145,7 @@ The build producer must create and retain a JSON manifest with this structure
 Generate hashes with `sha256sum` on the exact installed files used by the
 runner. Use a committed diagnostic source revision, not merely the unmodified
 base revision. Retain the build logs tying source revisions to those artifacts.
-Version, source revision and build profile are builder declarations: matching a
+Version, source revision and build profile are builder declarations. Matching a
 binary hash verifies artifact identity but does not independently reproduce its
 source-to-binary mapping. `evidence/build-provenance.json` preserves this
 explicit distinction. The runner forwards the declared identities into the
@@ -161,7 +161,7 @@ remove the already received payload before application delivery.
 The session therefore tracks the exclusive cumulative peer-ACK boundary
 separately from the send buffer's first sequence. Local TTL or TLPKTDROP removal
 can advance the latter without any peer acknowledgement. A stale NAK produces a
-DROPREQ only for its not-yet-acknowledged portion; its acknowledged portion is
+DROPREQ only for its not-yet-acknowledged portion. Its acknowledged portion is
 ignored. Current buffered sources retain ordinary retransmission behavior.
 This also preserves retries for genuinely abandoned sources when a previous
 DROPREQ was lost. The boundary advances only after a validated ACK and does not

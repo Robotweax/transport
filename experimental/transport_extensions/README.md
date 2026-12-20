@@ -1,6 +1,7 @@
 # Experimental compiled congestion controllers
 
-Private, source-tree-only C++ contracts. They are not installed plugin APIs.
+These are private, source-tree-only C++ contracts. They are not installed
+plugin APIs.
 See [controller integration and provider rules](../../docs/experimental-controllers.md).
 
 `ROBOTWEAX_SRT_BUILD_EXTENSION_PROTOTYPES=ON` builds only the bounded controller

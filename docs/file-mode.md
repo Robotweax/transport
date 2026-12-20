@@ -38,14 +38,14 @@ bundle option by option.
 
 ### Handshake negotiation
 
-The HSv5 STREAM flag is derived from `SRTO_MESSAGEAPI`. A peer that cannot
+Robotweax derives the HSv5 STREAM flag from `SRTO_MESSAGEAPI`. A peer that cannot
 accept the requested Message/Stream model rejects the handshake with
 `SRT_REJ_MESSAGEAPI` (reason 12).
 
 Non-default FileCC is carried in the optional HSv5 type-6 CONFIG extension.
 Absence from an initiator request means LiveCC. A congestion-control mismatch
 is rejected with `SRT_REJ_CONGESTION` (reason 13). A responder may accept an
-explicit FileCC request without echoing the extension; if it does return an
+explicit FileCC request without echoing the extension. If it does return an
 explicit value, that value must match.
 
 These rules apply to Caller/Listener and Rendezvous connections over IPv4 and
@@ -116,15 +116,15 @@ apply.
 A current Small or Full ACK replaces the peer receive-window value with the
 ACK's Available Buffer Size. This includes a zero-window stop and a later
 reopen. Stale ACKs and Lite ACKs do not change that state. Full ACKs
-additionally carry receiver-rate and RTT metrics.
+also carry receiver-rate and RTT metrics.
 
 NAK ranges select missing packets for retransmission and provide loss feedback
 to FileCC. Retransmissions retain priority over new DATA and remain eligible
-while new sends are stopped by peer flow control.
+while peer flow control stops new sends.
 
 A positive `SRTO_LOSSMAXTTL` enables adaptive reorder tolerance when both peers
 negotiate retransmission marking. Original packets arriving out of order can
-increase the tolerance up to this bound; marked retransmissions cannot. The
+increase the tolerance up to this bound. Marked retransmissions cannot. The
 initial tolerance and the default bound are zero, so initial gaps are reported
 immediately. File/Stream and Control/Message use this capability without enabling
 TSBPD, late-packet dropping, or periodic NAK reports.
@@ -133,20 +133,20 @@ TSBPD, late-packet dropping, or periodic NAK reports.
 
 File mode coalesces Full ACKs on the 10 ms control cadence and emits Lite ACKs
 at 64-packet thresholds between Full ACKs. Reopening an advertised zero receive
-window expedites a Full ACK; ordinary application reads do not bypass the
+window expedites a Full ACK. Ordinary application reads do not bypass the
 cadence.
 
 On close, the runtime submits a pending cumulative ACK before SHUTDOWN. If
 local UDP submission would block, it retries at 1 ms intervals within a shared
 10 ms close-drain budget, including an ACK already queued by a timer poll.
 The runtime becomes locally closed before this drain and releases its mutex
-during retry pauses, allowing the channel's scheduler shard to continue serving
+during retry pauses, so the channel's scheduler shard can continue serving
 other connections. New sends, queued packet processing, and duplicate close
 calls cannot extend the closing FIFO. The calling thread still performs the
 bounded synchronous drain.
 The budget uses the steady clock, independently of the protocol clock. A
-permanent send error or exhausted budget ends the attempt; SHUTDOWN is not
-submitted ahead of an unsent final ACK. This is a bounded local-send attempt,
+permanent send error or exhausted budget ends the attempt. The runtime does not
+submit SHUTDOWN ahead of an unsent final ACK. This is a bounded local-send attempt,
 not a guarantee of delivery over UDP or a replacement for application-level
 transfer completion and sender linger.
 
@@ -176,12 +176,12 @@ across the 31-bit sequence boundary.
 ## Public file-helper API
 
 Receive destinations may be regular files, new files, or POSIX character
-devices. Final symlinks and
-Windows reparse points are rejected. Applications must authorize parent
+devices. The helper rejects final symlinks and
+Windows reparse points. Applications must authorize parent
 directories and their resolution. The helper retains one file handle across
-network waits; a rename after opening cannot redirect truncation or writes.
-Character devices retain their existing write semantics: no truncation is
-attempted, and write failures after payload arrival notify the sender with
+network waits. A rename after opening cannot redirect truncation or writes.
+Character devices retain their existing write semantics. The helper attempts
+no truncation, and write failures after payload arrival notify the sender with
 `PEERERROR`. Initial open failures return `SRT_EWRPERM` immediately.
 
 The compatible API exports `srt_sendfile` and `srt_recvfile`. Both helpers:
@@ -203,13 +203,13 @@ preserves the existing prefix and suffix. Offset zero replaces the file only
 once the first payload arrives. Invalid socket/mode/offset arguments and failure
 before payload delivery leave an existing file unchanged. A missing destination
 may be created empty while waiting. File access requires read/write permission.
-Later failures can leave partial writes; use a temporary file and application
+Later failures can leave partial writes. Use a temporary file and application
 level replacement when transactional storage is required.
 
 ## EOF, shutdown, and linger
 
 Receiving peer SHUTDOWN does not discard already buffered stream bytes. Reads
-continue until that buffer is empty; the next receive returns zero to report
+continue until that buffer is empty. The next receive returns zero to report
 EOF. When `srt_recvfile` reaches clean EOF after writing fewer bytes than
 requested, Robotweax returns the bytes written. Haivision SRT 1.5.7 returns
 zero in that case. Both advance `offset` by the bytes written. For example,
@@ -230,7 +230,7 @@ sends SHUTDOWN and releases the channel when drain or timeout completes.
 A terminal connection releases its retained ownership without waiting for
 unacknowledged data. Process-wide admission permits at most 256 deferred sockets
 and 256 MiB of combined configured send/receive payload capacity. This byte
-charge is a buffer budget, not a process-memory measurement; the socket count
+charge is a buffer budget, not a process-memory measurement. The socket count
 also bounds metadata and crypto owners. When either budget is exhausted, close
 falls back to immediate teardown, so outstanding data may be abandoned. These
 limits do not change synchronous linger or the public ABI.
@@ -240,7 +240,7 @@ limits do not change synchronous linger or the public ABI.
 If a receiving file transfer fails after it has begun, the receiver sends SRT
 control type 8 with `SRT_EFILE` in the type-specific header field and exactly
 one four-byte zero word (`00 00 00 00`) as its CIF. Empty, nonzero, or
-differently sized CIFs are invalid; see the
+differently sized CIFs are invalid. See the
 [PEERERROR wire contract](protocol-edge-cases.md#peererror).
 
 On receipt, Robotweax:
@@ -251,9 +251,9 @@ On receipt, Robotweax:
 - leaves the connection established.
 
 The application therefore owns recovery policy. If the failed sending call did
-not accept its payload, retry or abort that payload explicitly. A malformed
-type-8 control packet is ignored: it neither publishes PEERERROR nor refreshes
-the peer-idle timer.
+not accept its payload, retry or abort that payload. Robotweax ignores a
+malformed type-8 control packet. The packet neither publishes PEERERROR nor
+refreshes the peer-idle timer.
 
 ## Encryption
 
@@ -272,7 +272,7 @@ authentication failure cannot expose partial plaintext. Wrong passphrases are
 rejected during handshake before DATA transfer.
 
 GCM with File mode and FEC is an invalid combination. Robotweax-to-Robotweax
-GCM File transfers are supported for Caller/Listener and Rendezvous; broader
+GCM File transfers are supported for Caller/Listener and Rendezvous. Broader
 cross-implementation GCM File interoperability is not claimed unless the peer
 implements the same extension.
 
@@ -283,7 +283,7 @@ wire format, rotation, and configuration details.
 
 - Stream mode provides ordered bytes, not message boundaries or TSBPD release
   timing.
-- Positive short reads and writes are part of the API contract; callers must
+- Positive short reads and writes are part of the API contract. Callers must
   handle them correctly.
 - `srt_sendfile` and `srt_recvfile` are blocking convenience helpers.
 - FileCC adapts to transport feedback, but achievable throughput and recovery
@@ -291,7 +291,7 @@ wire format, rotation, and configuration details.
   `SRTO_MAXBW`.
 - PEERERROR is a one-shot application notification and does not automatically
   terminate the socket.
-- An in-window peer `DROPREQ` for unreceived bytes intentionally breaks a
+- An in-window peer `DROPREQ` for unreceived bytes breaks a
   File/Stream connection to preserve byte-stream integrity rather than skipping
   missing bytes.
 - File-mode linger can keep close work active until acknowledgement drain or
@@ -315,7 +315,7 @@ and causal NAK/RTO recovery requirements remain unchanged.
 
 The fixture is not linked into the library and adds no public API. Normal
 socket creation continues to use random initial sequence numbers. Shared or
-test-disabled Robotweax peers reject `--minimum-isn` explicitly; their other
+test-disabled Robotweax peers reject `--minimum-isn` explicitly. Their other
 interop operations remain available.
 
 
@@ -324,13 +324,13 @@ interop operations remain available.
 The Robotweax-sender rendezvous NAK cases inject a bounded loss window for each
 selected missing packet. Premature retries of that packet are dropped until the
 relay forwards the reference receiver's matching NAK. Each suppressed retry is
-recorded, with a hard limit of 16; unrelated NAKs do not open the window. The
+recorded, with a hard limit of 16. Unrelated NAKs do not open the window. The
 relay does not synthesize feedback. Delivery must still be byte-identical, with
 matching retransmission identity and ciphertext, and a matching NAK before the
 successful repair. Absence of that report fails qualification.
 
 This establishes the intended receiver-loss-report precondition. Having later
-packets in the same application write does not itself establish that precondition:
-congestion control and a flight-wide timeout can retry the missing packet before
+packets in the same application write does not itself establish that precondition.
+Congestion control and a flight-wide timeout can retry the missing packet before
 later DATA exposes its gap. Separate single-drop causal and flight-tail RTO cases
 retain their original loss policy and recovery checks.

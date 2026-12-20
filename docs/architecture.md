@@ -101,7 +101,7 @@ internals evolve.
   no application policy.
 
 `compat`
-: Implements the v1.5.7-compatible C surface, process lifecycle, public handle
+: Implements the v1.5.7-compatible C API, process lifecycle, public handle
   registries, callbacks, epoll, connection orchestration, I/O, groups,
   statistics, logging, linger, and thread-local last errors.
 
@@ -115,9 +115,9 @@ Decoders return either a complete validated representation or an error. A
 malformed packet cannot partially apply handshake extensions, key material,
 ACK state, loss ranges, FEC metadata, or application payload.
 
-Network datagrams are length-delimited. A datagram larger than the configured
-receive buffer is discarded as one unit; its truncated prefix is not passed to
-the protocol decoder.
+Network datagrams are length-delimited. The library discards a datagram larger
+than the configured receive buffer as one unit. It does not pass the truncated
+prefix to the protocol decoder.
 
 For authenticated DATA, decryption and tag verification complete before the
 packet enters reliability state or becomes visible to the application.
@@ -140,7 +140,7 @@ The hot path reuses:
 
 Invalid sizes and arithmetic overflow fail during configuration. Exhausting a
 bounded runtime queue or replay history produces an explicit error or terminal
-connection outcome; Robotweax does not grow without limit or silently skip a
+connection outcome. Robotweax does not grow without limit or silently skip a
 required protocol transition.
 
 Payload pools reserve their full capacity at setup and recycle released payload
@@ -151,7 +151,7 @@ applies only to those mappings; it does not change process or system settings.
 If mapping or advice is unavailable, allocation falls back to the ordinary
 allocator, as on other platforms. RSS can then depend on the allocator and
 kernel policy. Dense workloads may trade huge-page TLB benefits for more
-predictable residency; measure the application's active working set and rate.
+predictable residency. Measure the application's active working set and rate.
 
 Heap allocation may occur during setup, option changes allowed by the public
 contract, application-facing helper construction, and teardown. It is not a
@@ -174,8 +174,8 @@ Indices start at zero and identify workers within their pool, not sockets.
 Production scheduler shard count follows `ROBOTWEAX_SRT_SCHEDULER_SHARDS`.
 There is no separate transport or timer thread per connection. Linux host tools
 can attribute shard CPU through `/proc/<pid>/task/<tid>/comm` or the name in
-`stat`. Pool restarts can reuse names; they are diagnostic labels, not persistent
-thread identities or public ABI. Naming is best effort: an operating-system
+`stat`. Pool restarts can reuse names. They are diagnostic labels, not persistent
+thread identities or public ABI. Naming is best effort. An operating-system
 failure does not change startup or transport behavior. Other platforms retain
 their existing thread names.
 
@@ -201,7 +201,7 @@ both are available. A timer that continually rearms at an overdue deadline
 therefore cannot starve queued listener-close or completion work. Timer deadline
 and equal-deadline insertion order, and FIFO order, are preserved within each
 class. The progress bound is in completed callback turns; callbacks are not
-preempted. Release closes service admission without blocking; an
+preempted. Release closes service admission without blocking. An
 already dispatched callback retains its context until it returns, so clients
 must check their own generation and close barrier before effects. Final stop
 cancels pending service wakes, joins active callbacks, and retires contexts
@@ -215,7 +215,7 @@ metadata, error and readiness mutations without retaining caller spans or
 waiting for application capacity. The wrapper keeps the attempt and wait
 predicate under the same runtime mutex, then notifies channel work after a
 successful attempt has unlocked. A zero configured timeout still permits an
-immediately available commit; nonblocking pressure and blocking timeout remain
+immediately available commit. Nonblocking pressure and blocking timeout remain
 distinct results. This separation does not introduce an asynchronous application
 gateway or move application state onto a scheduler shard.
 
@@ -226,7 +226,7 @@ It does not read a global clock during a state transition. Source-tree C++
 callers using timed retransmission or loss-report retry gates must pass the
 same monotonic microsecond clock to `next_data_packet`, `take_pending_report`
 and `take_pending_reports`. The legacy zero defaults represent protocol time
-zero for untimed fixtures; they cannot infer an application's current time.
+zero for untimed fixtures. They cannot infer an application's current time.
 These internal C++ interfaces are not part of the installed stable C ABI. ACK, NAK, keepalive,
 retransmission, pacing, and TSBPD deadlines therefore use one explicit time
 domain and can be reproduced under a virtual clock.
@@ -237,29 +237,29 @@ SRT source time and application media clocks are distinct. See
 ## Bounded NAK expansion
 
 Incoming NAK ranges are validated before mutation and merged into a fixed-size
-pending range set. A receive/service turn expands at most 256 positions; a
+pending range set. A receive/service turn expands at most 256 positions. A
 round-robin cursor preserves progress even when a peer repeatedly reports the
 entire send window. Unprocessed ranges remain pending and keep the control
 service deadline ready. Source-tree C++ owners must call
 `service_pending_naks(now)` alongside timer polling and consume its actions and
-loss counters; the compatibility runtime does this automatically. Exhausting
+loss counters. The compatibility runtime does this automatically. Exhausting
 the pending range capacity returns `buffer_too_small` without partial admission.
 
 Sequence-only DROPREQ replies for abandoned, unacknowledged sources retain the
 exact union of reported coverage. Duplicate, overlapping and adjacent ranges
 coalesce without filling unreported gaps. Their queue holds at most 365 wire
-intervals, derived from the maximum 364 NAK words plus a rollover split;
-admission work and storage do not grow with the send window. Excess disjoint
+intervals, derived from the maximum 364 NAK words plus a rollover split.
+Admission work and storage do not grow with the send window. Excess disjoint
 coverage rejects the complete report with `buffer_too_small`, without admitting
 its current retransmission ranges. One action batch inspects at most four
 queued replies, including replies suppressed by a newer cumulative ACK.
 Partially acknowledged sequence-only replies are clipped when selected.
 
 Validation uses the sequential original-send cursor and a Fenwick count of
-retained drop tombstones, avoiding scans of a whole window, including unsent
-expired tails. Tombstones retain their message bounds and remaining byte count
+retained drop tombstones, which avoids scans of a whole window, including
+unsent expired tails. Tombstones retain their message bounds and remaining byte count
 so repeated drop responses do not rescan large expired messages. These indexes
-add bounded per-slot memory; DATA sends do not update the Fenwick index.
+add bounded per-slot memory. DATA sends do not update the Fenwick index.
 `robotweax_srt_nak_work_benchmark` measures repeated compact full-window reports
 at 1,024, 8,192 and 65,536 slots. It is a CPU microbenchmark, not a WAN throughput
 or shared-socket fairness qualification.
@@ -281,8 +281,8 @@ See [Encryption](encryption.md) and the
 
 ## Error model
 
-Expected validation and protocol failures use explicit error values. Exceptions
-are not used for malformed packets or normal state transitions. The compatible
+Expected validation and protocol failures use explicit error values. The library
+does not use exceptions for malformed packets or normal state transitions. The compatible
 C API maps failures to its documented return sentinel and a thread-local SRT
 error record.
 

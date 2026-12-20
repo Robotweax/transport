@@ -11,8 +11,8 @@ MPEG-TS source ──UDP──> bridge send ──SRT──> bridge receive ─�
 
 There is no transcoding, remuxing, RTP encapsulation, or private control frame.
 Each input UDP datagram becomes one SRT Message and one output UDP datagram.
-Payload bytes are unchanged. SRT's live receiver delivery timing is used;
-the bridge does not parse PCR, restamp timestamps, or promise hard-real-time
+Payload bytes are unchanged. The bridge uses SRT's live receiver delivery
+timing. It does not parse PCR, restamp timestamps, or promise hard-real-time
 UDP output. This is an example application, not a supervised production relay.
 
 ## Build
@@ -39,7 +39,8 @@ The examples are opt-in and are not installed as production utilities.
 Use three or four terminals. Start the UDP destination/player first, then the
 SRT listener, then the SRT caller, and finally the UDP source. The bridge
 prints `CONNECTED` when ready to forward. Do not start the source before both
-bridges are connected: this demo has no pre-connection recording buffer.
+bridges are connected, because this demo has no pre-connection recording
+buffer.
 
 ### 1. UDP player (optional external software)
 
@@ -52,7 +53,7 @@ ffplay -f mpegts 'udp://127.0.0.1:5001'
 VLC can instead open the network URL `udp://@127.0.0.1:5001`.
 These players are not bundled with Robotweax Transport.
 
-### 2. SRT receiver → UDP output
+### 2. SRT receiver to UDP output
 
 ```sh
 ./build-bridge/robotweax_srt_udp_bridge receive \
@@ -62,7 +63,7 @@ These players are not bundled with Robotweax Transport.
 
 Wait for `READY SRT listener`.
 
-### 3. UDP input → SRT sender
+### 3. UDP input to SRT sender
 
 ```sh
 ./build-bridge/robotweax_srt_udp_bridge send \
@@ -99,15 +100,15 @@ UDP-to-SRT sender, in either Caller or Listener mode:
 ```
 
 This single switch enables Matrix 8×8 even FEC with `arq:always` and selects
-the sender-local ARQ-first parity policy. Repairs are withheld when the
-sender's RTT estimate indicates that retransmission can meet the receive
-delay; otherwise full parity is sent. When the sender is the Caller, the receiving
+the sender-local ARQ-first parity policy. The sender withholds repairs when
+its RTT estimate indicates that retransmission can meet the receive
+delay. Otherwise it sends full parity. When the sender is the Caller, the receiving
 Listener needs no new switch. If the sender is the Listener instead, the
 receiving Caller must request the same filter using
 `--packet-filter 'fec,cols:8,rows:8,layout:even,arq:always'`. A Listener does
 not force an unrequested filter onto its Caller. `--packet-filter` also lets
-the sender select another compatible matrix geometry. `--arq-first` is rejected for
-`receive` and Rendezvous mode. Without it, the existing bridge defaults are
+the sender select another compatible matrix geometry. The bridge rejects
+`--arq-first` for `receive` and Rendezvous mode. Without it, the existing bridge defaults are
 unchanged. The `CONNECTED` line reports whether ARQ-first was selected.
 The bridge does not offer a tail loss probe option.
 
@@ -120,8 +121,8 @@ cold-start behavior and validation scope.
 
 On the receiving machine, use `--srt-host 0.0.0.0` to listen on all IPv4
 interfaces. On the sending machine, set `--srt-host` to the receiver's numeric
-IPv4 address. Allow the chosen SRT UDP port through the receiver's firewall;
-configure UDP port forwarding if the receiver is behind NAT.
+IPv4 address. Allow the chosen SRT UDP port through the receiver's firewall.
+Configure UDP port forwarding if the receiver is behind NAT.
 
 `--udp-host` means **bind address** in `send` mode and **output destination**
 in `receive` mode. Use a local interface address (or `0.0.0.0`) to receive
@@ -167,8 +168,8 @@ connection. Optional AES-CTR works in Rendezvous as described below.
 
 Connection setup is nonblocking internally so SIGINT/SIGTERM (on Windows, Ctrl+C
 or Ctrl+Break) can stop a pending caller or rendezvous attempt without waiting
-for its connection timeout. Blocking
-transfer behavior is restored after connection. `INPUT RESERVED UDP port=...`
+for its connection timeout. The bridge restores
+blocking transfer behavior after connection. `INPUT RESERVED UDP port=...`
 confirms that a sender owns its UDP input before SRT setup; it is not a signal
 to start feeding live media. The loopback fixture holds unused endpoint ports
 until handoff and starts this input owner before the other bridge process.
@@ -177,8 +178,8 @@ On separate machines, use an appropriate local bind address (default
 `0.0.0.0`) and the peer's reachable IPv4 address. Firewall/NAT configuration
 must allow the matching UDP endpoints in both directions. Rendezvous is not
 a guarantee of traversal through arbitrary NATs. See [Rendezvous](rendezvous.md).
-The two local-bind options are deliberately rejected outside Rendezvous mode;
-for Listener mode, `--srt-host` / `--srt-port` already define the bind endpoint.
+The bridge rejects the two local-bind options outside Rendezvous mode.
+For Listener mode, `--srt-host` / `--srt-port` already define the bind endpoint.
 
 ## Optional AES-CTR encryption
 
@@ -186,12 +187,12 @@ Set the same passphrase in an environment variable on both machines, then
 add `--passphrase-env BRIDGE_SECRET` to both bridge commands. Its value must
 contain 10–79 bytes. Pass only the variable's name on the command line, not
 the secret itself. Use your shell's hidden-input mechanism or a credential
-provider to populate it; do not paste real credentials into shared commands.
+provider to populate it. Do not paste real credentials into shared commands.
 
 This selects AES-CTR with a 256-bit key. No passphrase means no encryption.
 Without `--peer-auth`, the bridge selects AES-CTR explicitly even when built
 with the AES-GCM extension enabled. AES-CTR does not authenticate payload
-integrity; read [Security](../SECURITY.md) and the
+integrity. Read [Security](../SECURITY.md) and the
 [0.2.5 qualification limits](release-notes-0.2.5.md#qualification-limits-and-release-acceptance).
 
 ## Optional experimental P-256 peer authentication
@@ -227,9 +228,9 @@ to generate key pairs and derive SHA-256 key identifiers; see
 Use an IPv4 multicast group as `--udp-host`. In `send` mode the bridge joins
 that input group; in `receive` mode it transmits to that output group.
 `--udp-interface` is the **local IPv4 address**, not an interface name or the
-group address. Default `0.0.0.0` lets the OS choose. Select it explicitly on
-multi-interface hosts. Input binds the wildcard address and joins the group
-on this interface. Membership is released when the socket closes.
+group address. The default `0.0.0.0` lets the OS choose. Set
+`--udp-interface` on multi-interface hosts. Input binds the wildcard address
+and joins the group on this interface. Membership is released when the socket closes.
 
 For example, join an existing source on the sending machine:
 
@@ -260,8 +261,8 @@ multicast; do not treat group membership as sender authentication.
 
 `--stats-interval-ms` controls the reporting interval (200–60000, default 1000).
 `--input-idle-ms` controls input inactivity classification (200–60000, default
-2000). Status continues even with no incoming datagrams. Reports can be delayed
-by a bounded blocking send; this is not a hard-real-time sampling service.
+2000). Status continues even with no incoming datagrams. A bounded blocking
+send can delay reports. This is not a hard-real-time sampling service.
 
 - `connection=CONNECTED`, `input=WAITING|ACTIVE|IDLE` distinguish SRT state
   from application input activity. `input_kind=UDP` describes the sender's
@@ -314,7 +315,7 @@ ephemeral port allocation cannot take it. This socket does not join multicast
 groups and is closed, discarding its entire queue, once SRT connects. The
 actual UDP input socket is then freshly bound/joined and is closed on session
 failure. Input during an outage is not retained for forwarding or replayed.
-There is no promise of lossless restart: the datagram involved in a failed send has
+There is no promise of lossless restart. The datagram involved in a failed send has
 unknown delivery status, and the number of UDP datagrams lost outside the
 socket's lifetime is unknown. Retry never blindly resends that datagram.
 
@@ -322,7 +323,7 @@ socket's lifetime is unknown. Retry never blindly resends that datagram.
 
 - Numeric IPv4 unicast and any-source multicast. No hostname resolution,
   IPv6, Source-Specific Multicast, or broadcast output.
-- Default `--payload-format ts`: raw MPEG-TS only — each datagram must contain
+- Default `--payload-format ts`: raw MPEG-TS only. Each datagram must contain
   1–7 complete 188-byte packets (188–1316 bytes, configurable ceiling via
   `--payload-size`), with `0x47` at every packet boundary. This is basic framing
   validation, not validation of the entire MPEG transport stream.

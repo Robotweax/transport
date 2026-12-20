@@ -14,14 +14,14 @@ policy.
 
 The Message and File demos escape control and non-ASCII bytes in peer message
 and Stream ID diagnostics as `\xHH`. Printable ASCII remains readable. This
-changes only terminal output: echoed messages and transferred files retain
+changes only terminal output. Echoed messages and transferred files retain
 exactly their original bytes.
 
 ## Live MPEG-TS UDP ↔ SRT bridge
 
 The [UDP/SRT bridge guide](../docs/udp-srt-bridge.md) shows how to build and run
 `robotweax_srt_udp_bridge send` and `robotweax_srt_udp_bridge receive` as a
-continuous MPEG-TS UDP → SRT → UDP path. It preserves datagram boundaries and
+continuous MPEG-TS UDP to SRT to UDP path. It preserves datagram boundaries and
 supports IPv4 unicast, Caller/Listener and Rendezvous in either media direction,
 configurable latency, optional AES-CTR, UDP multicast input/output, live SRT
 statistics and opt-in reconnect. It does not transcode or promise lossless restart.
@@ -31,12 +31,12 @@ statistics and opt-in reconnect. It does not transcode or promise lossless resta
 The [RTP over SRT guide](../docs/rtp-over-srt.md) describes
 `robotweax_srt_rtp_gateway tx` and `robotweax_srt_rtp_gateway rx` for
 redundant RFC 2250 §2 RTP/MPEG-TS carriage over two independent SRT Live
-sessions. It duplicates incoming RTP datagrams across two legs on the sender,
-merges by `(generation, extended_rtp_seq)` on the receiver with a default
-`90 kHz` RTP-timestamp playout clock (`--playout-mode rtp-ts`), supports
-dual-stack IPv4/IPv6, AES-CTR/GCM, P-256 Peer Authentication with ACP1,
-per-leg latency/bandwidth/binding overrides, `SRTO_ROBOTWEAX_DONTFRAG`,
-`v0.5.2` wire-budget pacing and telemetry, and builds against both Robotweax
+sessions. The gateway duplicates incoming RTP datagrams across two legs on the
+sender. On the receiver it merges by `(generation, extended_rtp_seq)` with a
+default `90 kHz` RTP-timestamp playout clock (`--playout-mode rtp-ts`). It
+supports dual-stack IPv4/IPv6, AES-CTR/GCM, P-256 Peer Authentication with ACP1,
+per-leg latency/bandwidth/binding overrides, `SRTO_ROBOTWEAX_DONTFRAG`, and
+`v0.5.2` wire-budget pacing and telemetry. It builds against both Robotweax
 Transport and unmodified Haivision SRT `v1.5.7`.
 
 ## Build the networked examples
@@ -64,7 +64,7 @@ the installed public SRT interface.
 ## Installed package consumer
 
 The [standalone installed consumer](installed-consumer/README.md) is a small
-downstream CMake project intended to be copied or adapted by integrators. It
+downstream CMake project that integrators can copy or adapt. It
 uses only `<srt/srt.h>`, discovers an already installed package with
 `find_package(RobotweaxSRT 0.5 CONFIG REQUIRED)`, and links
 `RobotweaxSRT::srt`. The package-consumer CI test installs Robotweax Transport into
@@ -131,7 +131,7 @@ simultaneous connection timing. See the [Rendezvous guide](../docs/rendezvous.md
 
 ### AES-CTR without exposing the passphrase
 
-The demo deliberately does not accept a passphrase value on the command line,
+The demo does not accept a passphrase value on the command line,
 where it could be retained in shell history or exposed in a process listing.
 Set the same environment variable for both peers and pass only its name:
 
@@ -182,10 +182,10 @@ default and GCM-enabled headers or binaries. Read the
 
 In all three demos, `--crypto ctr` (the default mode) and `--crypto gcm` are
 explicit selections, not AUTO negotiation. A GCM-enabled demo sets
-`SRTO_CRYPTOMODE` to 1 for CTR or 2 for GCM before connecting or listening;
-groups propagate that selection to their member sockets. Encrypted peers
+`SRTO_CRYPTOMODE` to 1 for CTR or 2 for GCM before connecting or listening.
+Groups propagate that selection to their member sockets. Encrypted peers
 with different selections must reject the connection rather than transfer
-payload. Selecting CTR does not by itself enable encryption: configure
+payload. Selecting CTR does not by itself enable encryption. Configure
 `--passphrase-env` on both peers as shown above.
 
 When examples change, CI tests matching CTR and GCM modes and rejects mixed
@@ -201,7 +201,7 @@ Pass the same compatible filter configuration to both peers:
 ```
 
 FEC reduces the available payload size and adds recovery traffic. The demo
-proves option negotiation and ordinary payload exchange; controlled loss and
+proves option negotiation and ordinary payload exchange. Controlled loss and
 recovery qualification belongs in a network test harness. See the
 [packet-filter guide](../docs/packet-filter.md).
 
@@ -223,10 +223,10 @@ option (development builds containing the feature):
 `arq:always` filter. `--packet-filter` can override that geometry with a
 compatible matrix filter. The listener needs no additional option to receive
 the stream. Because the listener echoes, it can also select its own sender
-policy with `--arq-first`; in that case its Caller must request the matching
+policy with `--arq-first`. In that case its Caller must request the matching
 filter with `--packet-filter 'fec,cols:8,rows:8,layout:even,arq:always'`.
 A Listener does not force an unrequested filter onto its Caller.
-The switch is rejected for Rendezvous, Sensor and
+The demo rejects the switch for Rendezvous, Sensor and
 Control roles. Existing invocations without it retain their defaults. The
 same switch is available on the [UDP-to-SRT bridge sender](../docs/udp-srt-bridge.md#arq-first-fec).
 
@@ -263,7 +263,7 @@ After it prints `READY`, send a file from the Caller:
 ```
 
 `--block-size` controls the reusable application buffer used by the file
-helper; it does not define SRT packet boundaries. File helpers are blocking,
+helper. It does not define SRT packet boundaries. File helpers are blocking,
 so applications that require event-loop cancellation or custom storage should
 use partial Stream API loops instead. See the
 [File/Stream mode guide](../docs/file-mode.md).
@@ -293,7 +293,7 @@ retry, resumability, authentication, atomic-output, and file-name policy.
 
 The File demo uses the same `--passphrase-env`, `--pbkeylen`, and
 `--crypto ctr|gcm` options as the Message demo. Both peers must select the same
-profile. AES-GCM requires `ENABLE_AEAD_API_PREVIEW=ON`; a default build rejects
+profile. AES-GCM requires `ENABLE_AEAD_API_PREVIEW=ON`. A default build rejects
 it explicitly. GCM with File mode and packet-filter FEC is not supported.
 
 ## Connection Group API demo
@@ -338,7 +338,7 @@ environment variable:
 
 Use `--policy backup` on both peers. The demo assigns descending weights so
 the first connected member is preferred. With `--failover-after 1`, the
-Listener closes its active member after the first message; both peers then
+Listener closes its active member after the first message. Both peers then
 prove continued delivery through the replacement, and the Caller requires an
 `SRT_EPOLL_UPDATE` membership event:
 
@@ -380,7 +380,7 @@ option negotiation, nonblocking epoll operation, exact payload echo,
 statistics, and orderly shutdown. Its Rendezvous scenario exchanges and
 validates one message in each direction. The File scenarios compare a
 deterministic binary payload byte-for-byte after `srt_sendfile`/`srt_recvfile`
-transfer with deliberately non-packet-sized helper buffers. The Group tests
+transfer with non-packet-sized helper buffers. The Group tests
 cover encrypted Broadcast delivery plus a weighted Backup transition with
 continued payload integrity and `SRT_EPOLL_UPDATE`. GCM-enabled builds add
 encrypted Caller/Listener smoke tests for Message, File, and Broadcast Group

@@ -4,8 +4,8 @@ This UIKit/Objective-C++ example uses the public SRT C API. It is a one-shot
 IPv4 Caller, not a streaming bridge or production mobile SDK. Enter the desktop
 peer address, port and a test passphrase, choose AES-CTR or AES-GCM, then connect.
 It verifies an exact echo, shows a non-destructive statistics snapshot and closes.
-Disconnect/backgrounding requests cancellation; an in-flight call can take up to
-the configured three-second timeout. Socket ownership stays on one worker.
+Disconnecting or backgrounding requests cancellation. An in-flight call can take
+up to the configured three-second timeout. Socket ownership stays on one worker.
 There is no automatic reconnect or background streaming.
 
 ## Build for Apple Silicon Simulator
@@ -38,7 +38,7 @@ export SRT_TEST_KEY=synthetic-mobile-test-key
 Use the same key and crypto mode in the app. Restart the listener for each test.
 For a physical device, use a reachable LAN address and listener binding, a signed
 device build, and grant local-network access. Physical devices are not yet tested.
-No passphrase is stored by the app; use synthetic credentials only for this demo.
+The app stores no passphrase. Use synthetic credentials only for this demo.
 
 ## Automation and evidence
 
@@ -46,7 +46,7 @@ Simulator launch environment variables `SIMCTL_CHILD_SRT_DEMO_HOST`,
 `SIMCTL_CHILD_SRT_DEMO_PORT`, `SIMCTL_CHILD_SRT_DEMO_KEY`,
 `SIMCTL_CHILD_SRT_DEMO_CRYPTO` (`ctr` or `gcm`) populate the form.
 `SIMCTL_CHILD_SRT_DEMO_AUTORUN=1` starts the same connection path automatically.
-The final non-secret result is written to the app's `Documents/result.txt`.
+The app writes the final non-secret result to its `Documents/result.txt`.
 Remove any previous result before an automated run to avoid reading stale output.
 
 On 2026-09-09, an installed app on iPhone 17 Pro Simulator (iOS 26.5,

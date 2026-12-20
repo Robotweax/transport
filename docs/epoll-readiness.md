@@ -38,8 +38,8 @@ its bounded output prefix and consumes only returned edge/UPDATE events.
 
 The legacy `srt_epoll_wait` path preserves Haivision's unrequested-direction
 edge clearing (`readfds == nullptr` or `writefds == nullptr`) on visited
-sockets, while stopping once the requested output arrays fill so edges omitted
-solely due to `rnum`/`wnum` truncation remain pending for subsequent waits;
+sockets. It stops once the requested output arrays fill, so edges omitted
+solely due to `rnum`/`wnum` truncation remain pending for subsequent waits.
 UPDATE is consumed only through `uwait`. Its existing read/write counting,
 output validation and timeout return conventions are unchanged. The legacy path
 still visits the ready set up to the requested output capacities to distribute
@@ -71,7 +71,7 @@ a steady-state runtime is scoped to a readiness source instead:
 - handshake and setup datagrams queued into or taken from an inbox change no
   handle's readiness and only wake blocked accept/connect loops.
 
-Group watches bind to the group's source once the group record exists; a group
+Group watches bind to the group's source once the group record exists. A group
 subscribed before that stays a wildcard watch that any notification refreshes.
 Local epoll add/update/remove/flags/release operations wake their own observer.
 
@@ -82,7 +82,7 @@ No new thread or independent event-queue capacity limit is introduced.
 
 For ordinary sockets, an unchanged empty query is constant work after initial
 collection. A sparse update costs work for changed subscriptions, due deadlines
-and returned events; heap maintenance is logarithmic in pending deadlines.
+and returned events. Heap maintenance is logarithmic in pending deadlines.
 Initial invalidation and connection state transitions still cost a full
 subscription scan, group queries can traverse members, and runtime notification
 costs scale with the number of pollers watching that source. Storage scales with registered subscriptions and

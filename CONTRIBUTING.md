@@ -12,10 +12,10 @@ ABI, and evidence-based compatibility claims.
   Haivision SRT or another implementation.
 - Prefer public specifications, public API documentation, and reproducible
   black-box observations as evidence.
-- If public upstream implementation source must be reviewed to resolve an
+- If you must review public upstream implementation source to resolve an
   interoperability ambiguity, record the exact immutable revision, files, and
   behavioral conclusion in the relevant public contract or test evidence.
-  Independently author the Robotweax implementation; do not copy upstream
+  Independently author the Robotweax implementation. Do not copy upstream
   implementation source, tests, or comments.
 - Never commit credentials, passphrases, private interoperability inventories,
   unredacted packet captures, or confidential payloads.
@@ -27,7 +27,7 @@ ABI, and evidence-based compatibility claims.
 
 The public support boundary is documented in
 [Compatibility status](docs/compatibility.md). Unsupported behavior must fail
-explicitly; it must not be approximated silently.
+explicitly. It must not be approximated silently.
 
 ## Questions, bug reports, and suggestions
 
@@ -39,14 +39,14 @@ benefit from the answers. Search existing issues and the
 - **Question / Integration help** for API, configuration, build, or integration
   questions. Environment details are optional for general questions.
 - **Feature request / Enhancement** for new capabilities or improvements. Explain
-  the use case and desired behavior; an implementation proposal is not required.
+  the use case and desired behavior. An implementation proposal is not required.
 - **Bug report** for reproducible unexpected behavior.
 - **Interoperability failure** for problems communicating with another SRT
   implementation.
 
 Keep reports focused on one topic and redact credentials, passphrases, private
-addresses, and sensitive payloads. Do not post vulnerabilities in public issues;
-use the private reporting process in [SECURITY.md](SECURITY.md).
+addresses, and sensitive payloads. Do not post vulnerabilities in public issues.
+Use the private reporting process in [SECURITY.md](SECURITY.md).
 
 ## Developer Certificate of Origin
 
@@ -76,12 +76,12 @@ GitHub pull-request user and workflow actor are also that configured bot and
 the head branch uses the configured `dependabot/` namespace. That exception
 applies only to automated dependency updates and must not be used to carry
 human-authored changes. Authorship and credit remain available through Git
-history; do not add per-file `Author:` or `Created by:` headers.
+history. Do not add per-file `Author:` or `Created by:` headers.
 
 Installed public headers carry `SPDX-License-Identifier: MIT` for
 machine-readable license identification. Preserve that identifier when editing
 or redistributing a header. The complete terms and copyright notice remain in
-the repository and installed package `LICENSE`; do not duplicate the full MIT
+the repository and installed package `LICENSE`. Do not duplicate the full MIT
 text or personal authorship metadata in individual source files.
 
 ## Development setup
@@ -116,7 +116,7 @@ they were generated and must not be copied between workspaces.
   tests.
 - Avoid sleeps and wall-clock races in deterministic tests.
 - Preserve the stable C boundary and keep internal C++ types private.
-- Preserve one process-wide bounded scheduler model; do not add a permanent
+- Preserve one process-wide bounded scheduler model. Do not add a permanent
   transport thread per connection.
 - Treat startup, cleanup, close, callback, fork, unload, and error-state
   behavior as public lifecycle contracts.
@@ -147,8 +147,8 @@ git diff
 ```
 
 The frontend rejects an absent style file, the wrong formatter version, paths
-outside the repository, and generated or third-party trees. A repository-wide
-mechanical rewrite must be proposed separately.
+outside the repository, and generated or third-party trees. Propose a
+repository-wide mechanical rewrite separately.
 
 ## Testing changes
 
@@ -168,13 +168,13 @@ ctest --test-dir build --output-on-failure
 Security, wire, lifecycle, timing, FEC, group, ABI, package, or platform
 changes require the corresponding focused regression and interoperability
 coverage. Do not weaken a deterministic assertion merely because a hosted
-runner is slower; determine whether the test models protocol time, scheduler
+runner is slower. Determine whether the test models protocol time, scheduler
 time, or an environmental deadline.
 
 `Required CI gate` aggregates all selected CI checks, including FFmpeg
-integration. It waits for their results and rejects failures or cancellations;
-intentionally unselected jobs may be skipped. Reference preparation and shards
-are covered through the strict `Reference interoperability` aggregate. When
+integration. It waits for their results and rejects failures or cancellations.
+Intentionally unselected jobs may be skipped. The strict
+`Reference interoperability` aggregate covers reference preparation and shards. When
 adding a CI job, update the final gate's dependencies, result environment, and
 decision loop. The Python harness tests verify both coverage and the actual
 gate shell's handling of unsuccessful results. This aggregate does not itself
@@ -183,14 +183,14 @@ configure GitHub branch protection or required status checks.
 ### CI selection
 
 Normal pull requests and main pushes use changed-path selection. Documentation
-changes run documentation checks; protocol, crypto, packaging and test changes
+changes run documentation checks. Protocol, crypto, packaging and test changes
 select their corresponding build, regression and interoperability checks.
 Unknown inputs and build/workflow changes conservatively select broad coverage.
 Linux OBS remains part of the selected integration coverage.
 
-OpenSSL 3.0.2 floor checks (`openssl_floor`) and Windows x64 BCrypt
-qualification (`windows_bcrypt`) are selected for crypto, build, and package
-changes. Documentation-only changes select neither job. Explicit full,
+Crypto, build, and package changes select OpenSSL 3.0.2 floor checks
+(`openssl_floor`) and Windows x64 BCrypt qualification
+(`windows_bcrypt`). Documentation-only changes select neither job. Explicit full,
 scheduled full, and release-tag runs retain both jobs, and selected jobs remain
 required by the final gate.
 
@@ -208,12 +208,12 @@ SDK installer/signing qualification remains a separate release workflow.
 All external Action and reusable-workflow `uses` references must use full
 40-character commit SHAs, with a release-version comment for maintenance.
 Docker actions must use SHA-256 image digests. Local `./` references are allowed.
-Verify new pins against the Action's official repository; weekly Dependabot
+Verify new pins against the Action's official repository. Weekly Dependabot
 updates remain enabled. The always-run change-classification job checks tracked
-workflow files and every tracked `action.yml`/`action.yaml` manifest. YAML aliases,
-merge keys and duplicate keys are rejected to keep the policy unambiguous.
+workflow files and every tracked `action.yml`/`action.yaml` manifest. The job
+rejects YAML aliases, merge keys and duplicate keys to keep the policy unambiguous.
 The policy uses Ruby's bundled Psych YAML parser without loading objects or
-downloading gems; Ruby is needed only for this CI policy check:
+downloading gems. Ruby is needed only for this CI policy check:
 
 ```sh
 ruby tools/check_action_pins.rb

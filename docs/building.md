@@ -11,24 +11,24 @@ under `include/robotweax-srt` and names the library `robotweax-srt`. CMake's
 `RobotweaxSRT::srt` and `robotweax-srt.pc` supply the correct include root and
 library. Application includes such as `<srt/srt.h>` remain unchanged.
 
-For old integrations that require the original paths, explicitly configure
-`-DROBOTWEAX_SRT_INSTALL_LAYOUT=legacy`: headers use `include`, and the library
-is named `srt`. Use a separate prefix if Haivision is installed. Invalid layout
-values are rejected. Both layouts support static and shared builds.
+For old integrations that require the original paths, configure
+`-DROBOTWEAX_SRT_INSTALL_LAYOUT=legacy`. In that layout, headers use `include`,
+and the library is named `srt`. Use a separate prefix if Haivision is
+installed. Invalid layout values are rejected. Both layouts support static and shared builds.
 
 The optional `ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT=ON` still provides
 `srt.pc`, referencing the selected library name. It conflicts with Haivision's
 `srt.pc` and is therefore OFF by default even with the namespaced layout.
 No `libsrt` alias or symlink is created in the default layout.
 
-Migration: rebuild applications using the package metadata. Update hard-coded
+To migrate, rebuild applications using the package metadata. Update hard-coded
 `-lsrt` to `-lrobotweax-srt` and include paths to the new root, or select legacy.
-Changing layout does not remove files from an earlier installation: use a clean
+Changing layout does not remove files from an earlier installation. Use a clean
 prefix or remove only files owned by that prior installation. Existing binaries
 requiring the old library name must retain that library or be rebuilt.
 
 This permits separate applications to use separate providers on one system.
-It does not guarantee both providers can safely coexist in one process: their
+It does not guarantee both providers can safely coexist in one process. Their
 public `srt_*` symbols remain identical. No symbol renaming is introduced.
 
 ## Requirements
@@ -50,12 +50,12 @@ timer period at one millisecond (`timeBeginPeriod(1)`) while its runtime
 scheduler exists, from the first socket to `srt_cleanup`. At the default
 period of 15.6 ms every sleep and timed wait is rounded up to it, which
 limits a paced sender to about 65 to 85 packets per second. Since Windows 10
-version 2004 the request affects only the calling process; earlier versions
+version 2004 the request affects only the calling process. Earlier versions
 apply the finest period any process requested to the whole system, with
 higher power use. MSVC static builds record the `winmm` dependency in the
-library; other static consumers add `-lwinmm` (the pkg-config file lists it).
+library. Other static consumers add `-lwinmm` (the pkg-config file lists it).
 Configure with `-DROBOTWEAX_SRT_WINDOWS_TIMER_PERIOD=OFF` to leave the timer
-period to the application; the library then neither requests it nor links
+period to the application. The library then neither requests it nor links
 `winmm`, and its pacing follows whatever period is in effect.
 
 ## Important CMake options
@@ -85,9 +85,9 @@ off. Build them in a separate static development tree when needed.
 
 AES-GCM (`SRTO_CRYPTOMODE` / `SRT_REJ_CRYPTO`), [ACP1 authenticated runtime
 controls](experimental-acp1.md), and [pinned-key P-256 peer
-authentication](peer-authentication.md) are unconditionally compiled into every
-build (both `openssl` and Windows `bcrypt`), while remaining runtime opt-in and
-off by default on new sockets so default wire output is unchanged.
+authentication](peer-authentication.md) are compiled into every
+build (both `openssl` and Windows `bcrypt`). They remain runtime opt-in and
+off by default on new sockets, so default wire output is unchanged.
 `ENABLE_AEAD_API_PREVIEW` remains unconditionally exported by `<srt/srt.h>`,
 CMake, and `pkg-config` for Haivision SRT source compatibility. Passing `=OFF`
 for the removed `ENABLE_AEAD_API_PREVIEW`,
@@ -123,7 +123,7 @@ cmake --build build-static --parallel
 Static consumers must resolve Robotweax Transport's transitive platform and OpenSSL
 requirements. Prefer the exported CMake package or `pkg-config --static`
 instead of assembling linker flags manually. A static C application also
-needs the C++ runtime: compile C sources with the C compiler, then link the
+needs the C++ runtime. Compile C sources with the C compiler, then link the
 objects with the matching C++ compiler driver as shown below.
 
 ## Shared-library build
@@ -141,7 +141,7 @@ ctest --test-dir build-shared --output-on-failure
 
 Robotweax Transport 0.5.2 uses shared-library ABI line 0.5. Rebuild applications
 and dependencies when moving from ABI line 0.4 to 0.5. The shared artifact
-exports the supported public C ABI; source-tree C++ implementation symbols are
+exports the supported public C ABI. Source-tree C++ implementation symbols are
 not a stable binary interface.
 
 ### Runtime library search path (RUNPATH / RPATH)
@@ -160,7 +160,7 @@ for non-system install prefixes:
   explicit `-DCMAKE_INSTALL_RPATH=...` (including an empty value) leaves the library's
   RPATH untouched so distribution linters (`lintian`, `check-rpaths`, `stage-qa`)
   remain satisfied. Pass `-DROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH=ON` or `OFF` to
-  override `AUTO` explicitly.
+  override `AUTO`.
 
 Consumers that link an executable via `pkg-config --libs robotweax-srt` against
 a non-system install prefix should pass `-Wl,-rpath,<prefix>/lib` (or
@@ -213,13 +213,13 @@ The installation contains:
 - public headers under the selected include directory;
 - `RobotweaxSRTConfig.cmake` and `RobotweaxSRTTargets.cmake`;
 - `robotweax-srt.pc`;
-- opt-in `srt.pc` compatibility metadata when explicitly enabled;
+- opt-in `srt.pc` compatibility metadata when enabled;
 - release documentation and the ABI manifest.
 
 Keep `LICENSE` (including the copyright and full MIT terms) and
 `THIRD_PARTY.md` with redistributed packages. The downloadable CI bundle
 `robotweax-interop-tools` also includes both files at the archive root. It
-contains selected Robotweax test programs, not a supported SDK installation;
+contains selected Robotweax test programs, not a supported SDK installation.
 Haivision reference libraries and programs are excluded.
 
 Use `DESTDIR` with the normal CMake install command when packaging for a system
@@ -280,7 +280,7 @@ Custom toolchains can set `ROBOTWEAX_SRT_PKGCONFIG_CXX_LIBS` to the exact
 runtime linker flags, including any needed runtime library search paths.
 
 Both recipes require the installed library's runtime dependencies to be
-discoverable when executing `app`; shared installations also require the
+discoverable when executing `app`. Shared installations also require the
 Robotweax library itself on the platform's loader search path.
 
 Installation library directories can be `lib`, `lib64`, or a platform-specific
@@ -323,7 +323,7 @@ Do not reuse one directory after changing any of these dimensions:
 
 Create descriptive directories such as `build-debug`, `build-shared`, and
 `build-gcm`. If a cached tree is suspect, remove that build directory and
-configure a new one; never delete source files to repair a CMake cache.
+configure a new one. Never delete source files to repair a CMake cache.
 
 ## Troubleshooting checklist
 
@@ -346,5 +346,5 @@ and FFmpeg-backed media sources against the same isolated Robotweax provider.
 `-DROBOTWEAX_SRT_CRYPTO_BACKEND=mbedtls` was deprecated in `0.5.1` and removed
 ahead of Mbed TLS 3.6 LTS end-of-life in March 2027. Passing `mbedtls` now fails
 at CMake configure time with a migration diagnostic. Use the default `openssl`
-backend or Windows x64 `bcrypt`; see [Cryptographic backends](crypto-backends.md)
+backend or Windows x64 `bcrypt`. See [Cryptographic backends](crypto-backends.md)
 for the removal rationale and supported backend matrix.

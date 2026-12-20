@@ -1,6 +1,6 @@
 # Logging compatibility
 
-Robotweax Transport implements the Haivision SRT v1.5.7 logging-control surface
+Robotweax Transport implements the Haivision SRT v1.5.7 logging-control API
 without adding logging dependencies or policy to the native protocol core.
 The public boundary includes:
 
@@ -23,7 +23,7 @@ telemetry interface later.
 
 The configuration uses a fixed 64-bit functional-area set and does not grow
 with input. `srt_resetlogfa` accepts at most 64 entries, ignores out-of-range
-values, and safely handles a null pointer. These are deliberate safety
+values, and safely handles a null pointer. These are safety
 improvements over relying on unchecked bitset positions or pointer arithmetic.
 
 ## Callback and concurrency contract
@@ -31,22 +31,22 @@ improvements over relying on unchecked bitset positions or pointer arithmetic.
 Handler and opaque-context replacement is serialized with delivery. Once a
 callback begins, a concurrent replacement waits until that invocation has
 finished, so one event cannot combine an old handler with a new context.
-Handler-side configuration changes are supported. Recursive log emission on
-the same thread is suppressed, and a C++ exception raised by a handler is
-caught before it can cross the C ABI or alter the result of the triggering SRT
-operation.
+Handler-side configuration changes are supported. The library suppresses
+recursive log emission on the same thread. It catches a C++ exception raised
+by a handler before the exception can cross the C ABI or alter the result of
+the triggering SRT operation.
 
 Final `srt_cleanup()` called from a log handler closes runtime admission and
 hands teardown to a bounded callback worker. It returns before teardown finishes,
 so the emitting worker can exit and other pending log deliveries can complete.
-Startup and socket creation from that handler fail while teardown is pending;
-ordinary threads wait for the next runtime generation. If no callback worker is
+Startup and socket creation from that handler fail while teardown is pending.
+Ordinary threads wait for the next runtime generation. If no callback worker is
 available, cleanup fails with `SRT_ENOBUF` without consuming the final startup
-reference, allowing the application to retry outside the handler.
+reference, so the application can retry outside the handler.
 
-When no handler is installed, enabled events are written to `stderr`. The
+When no handler is installed, the library writes enabled events to `stderr`. The
 default threshold is `LOG_WARNING`, matching v1.5.7. Connection failures and
-listener rejections use this level in `SRT_LOGFA_CONN`; successful lifecycle
+listener rejections use this level in `SRT_LOGFA_CONN`. Successful lifecycle
 events use `LOG_NOTICE`. Logging filters apply to both.
 
 ## Formatting
@@ -57,14 +57,14 @@ control time, thread identity, severity/logger prefix, and the final newline.
 Tests disable all optional fields to enforce a deterministic exact string in
 addition to checking individual metadata fields.
 
-The default timestamp and thread rendering are intentionally Robotweax-owned;
-applications that require structured, stable metadata should consume the
+The default timestamp and thread rendering are intentionally Robotweax-owned.
+Applications that require structured, stable metadata should consume the
 separate callback arguments instead of parsing a reference-library text
 prefix.
 
 ## Connection diagnostics
 
-A terminal failed connection attempt emits `connection setup failed`; a listener
+A terminal failed connection attempt emits `connection setup failed`. A listener
 that answers a rejected setup emits `handshake rejected`. Both warning messages
 include the local protocol socket ID, numeric peer address and port, peer protocol
 socket ID when known, API rejection reason, symbolic reason name, and wire code.
@@ -76,7 +76,7 @@ No passphrase, key material, or Stream ID appears in these messages.
 
 Each listener admits at most one rejection warning per 100 milliseconds across
 all peers, with one fixed deadline and no per-peer allocation. This limits
-formatting and callback work during a rejection flood; suppressed warnings do not
+formatting and callback work during a rejection flood. Suppressed warnings do not
 change protocol responses. Callers emit one terminal warning per failed attempt.
 Closing an in-progress attempt locally does not emit a failure warning. Handlers
 run outside internal socket and group locks and may query socket state.

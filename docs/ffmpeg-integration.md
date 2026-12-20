@@ -28,7 +28,7 @@ a Robotweax release.
 ## Build and install Robotweax
 
 The initial FFmpeg integration supports a shared Robotweax library. Configure
-an isolated install tree and explicitly enable the compatibility metadata:
+an isolated install tree and enable the compatibility metadata:
 
 ```sh
 cmake -S . -B build-ffmpeg-srt \
@@ -46,7 +46,7 @@ Robotweax build because FFmpeg's C-only configure probe cannot portably infer
 the C++ runtime required by the static Robotweax archive.
 
 Install the compatibility file only into an isolated prefix. An upstream
-Haivision SRT installation may provide its own `srt.pc` and `libsrt`; mixing
+Haivision SRT installation may provide its own `srt.pc` and `libsrt`. Mixing
 both providers in one prefix makes dependency and runtime selection
 ambiguous.
 
@@ -69,7 +69,7 @@ make -j2
 
 Library directories may differ on non-default toolchains. Use the actual
 install location rather than assuming `lib`. The repository helper configures
-a deliberately minimal FFmpeg build for the automated gate:
+a minimal FFmpeg build for the automated gate:
 
 ```sh
 "$robotweax_source/tests/ffmpeg/configure.sh" \
@@ -139,7 +139,7 @@ reordering, reconnect behavior, and run duration.
 The smoke harness retains its temporary directory on failure, including the
 generated MPEG-TS fixture, received streams, elementary payloads, and process
 logs. CI uploads only these logs and generated media as `ffmpeg-smoke-failure`
-for seven days; no provider or FFmpeg binaries are included. Set
+for seven days. No provider or FFmpeg binaries are included. Set
 `ROBOTWEAX_FFMPEG_KEEP_ARTIFACTS=1` to retain successful local runs as well.
 
 ## FFmpeg URL examples
@@ -181,5 +181,5 @@ Qualify these separately instead of inferring them from the Live/MPEG-TS gate:
 - the opt-in Robotweax AES-GCM extension.
 
 The default FFmpeg SRT adapter has no Robotweax AES-GCM AVOption. Adding that
-surface would require an explicit, versioned FFmpeg change and is outside the
+option would require an explicit, versioned FFmpeg change and is outside the
 initial drop-in integration.

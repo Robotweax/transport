@@ -6,13 +6,13 @@ roles, transport mode, address family, and encryption profile stated here.
 
 Robotweax Transport is an independent implementation. Compatibility means that the
 documented public behavior and wire exchange have been validated against the
-stated SRT profile; it does not imply shared implementation code or universal
+stated SRT profile. It does not imply shared implementation code or universal
 drop-in compatibility with every `libsrt` deployment.
 
 See the [0.5.2 release notes](release-notes-0.5.2.md) for changes and migration.
 Applications linked to ABI line 0.4 must rebuild for 0.5, which adds the 11
 `robotweax_srt_group_admission_*_v1` C exports while preserving existing 0.4 C
-exports and layouts; source-tree C++ consumers must rebuild.
+exports and layouts. Source-tree C++ consumers must rebuild.
 
 ## Version boundary
 
@@ -34,7 +34,7 @@ the Robotweax release number.
 The primary external reference is the unmodified official Haivision SRT
 v1.5.7 tag at commit
 `899348d8318eb9a3c5a5b6ec43c4a1114288773a`. Focused 1.5.5 backward and 1.5.6
-security lanes remain separate evidence; they do not replace the 1.5.7 gate.
+security lanes remain separate evidence. They do not replace the 1.5.7 gate.
 
 Robotweax Transport 0.5.2 does not establish positive HSv4 sessions. Applications
 that require genuine HSv4 must remain on the immutable 0.1 line or upgrade the
@@ -47,7 +47,7 @@ instead of causing an automatic downgrade.
   is covered by public behavior and interoperability validation.
 - **Foundation** means the public contract is implemented, but not every
   behavior of every external SRT release is claimed.
-- **Partial** means the listed subset is available; applications must not
+- **Partial** means the listed subset is available. Applications must not
   assume complete API or behavioral parity.
 - **Not claimed** means the combination may be rejected or unqualified and
   must not be used as an interoperability guarantee.
@@ -104,7 +104,7 @@ AES-CTR provides confidentiality but does not authenticate DATA payloads.
 ### AES-GCM extension profile
 
 AES-GCM is released in 0.2.0 as an explicit Robotweax extension. It is
-compiled into every build and declared in the public header; no build option
+compiled into every build and declared in the public header. No build option
 is needed:
 
 ```sh
@@ -143,7 +143,7 @@ by [Encryption and key rotation](encryption.md).
 
 - Robotweax Transport 0.5.2 is a pre-1.0 release and does not promise binary
   compatibility with 0.1, 0.2, 0.3 or 0.4. Applications must be rebuilt against ABI line 0.5.
-- The default public header intentionally matches the SRT 1.5.7 profile;
+- The default public header intentionally matches the SRT 1.5.7 profile.
   AES-GCM does not constitute a complete SRT 1.6 API or ABI claim.
 - Positive HSv4 establishment is not supported in the 0.5 release.
 - Complete behavioral parity for every lifecycle, epoll, statistics,
@@ -183,7 +183,7 @@ Immutable application source pins:
 
 Individual guides pin reference peers and dependency archives separately.
 Windows uses the OBS dependency archive's FFmpeg. Keep one SRT provider per
-application process; never infer provider identity solely from a connection.
+application process. Never infer provider identity solely from a connection.
 The [Windows preview](obs-windows-preview.md) is a manual development recipe,
 not a CI-produced or official release artifact. Third-party licenses continue
 to apply to adapted application builds.
@@ -205,9 +205,9 @@ during interruption.
 Since 0.2.8 the library provides default-off
 `SRTO_ROBOTWEAX_SESSIONAUTH`. Its private version-2 protocol authenticates
 session key controls and FEC parity. Both peers must opt in and support the
-same version; version-1 peers are rejected without fallback. It is outside the
-Haivision interoperability boundary. Enabling it does not select AES-GCM;
-select GCM separately for source-DATA integrity. The standard wire format and
+same version. Version-1 peers are rejected without fallback. It is outside the
+Haivision interoperability boundary. Enabling it does not select AES-GCM.
+Select GCM separately for source-DATA integrity. The standard wire format and
 optional AES-CTR clear-receive behavior remain unchanged when it is disabled.
 See [session authentication](session-authentication.md) for the wire contract,
 40-byte parity overhead, replay window, and coordinated upgrade requirement.
@@ -224,8 +224,8 @@ for liveness, admission and application-recovery timing.
 
 ## Empty DATA payloads and File/Stream drop requests
 
-Zero-byte `DATA` packets on the wire—including tag-only zero-plaintext AEAD
-`DATA` packets and zero-length FEC recoveries—are rejected rather than buffered
+Zero-byte `DATA` packets on the wire, including tag-only zero-plaintext AEAD
+`DATA` packets and zero-length FEC recoveries, are rejected rather than buffered
 as empty application reads or premature stream EOF. Stream EOF continues to be
 signaled only by orderly peer shutdown or connection close.
 
@@ -255,8 +255,8 @@ rebase. The common group delivery cursor remains unchanged.
 A send-side Backup probe runs alongside the current authority. After one full
 member stability interval, fresh group DATA ACK progress and a recent response
 qualify promotion. If it cannot qualify and another eligible member exists, the
-coordinator probes the next member in cyclic weight/socket-ID priority order;
-a failed preferred path cannot indefinitely block a third fallback. Each new
+coordinator probes the next member in cyclic weight/socket-ID priority order.
+A failed preferred path cannot indefinitely block a third fallback. Each new
 attempt starts its own interval and ACK cursor. A responsive authority permits
 only better-priority failback probes and cancels a lower-priority probe on
 recovery. With no alternative candidate, the existing probe continues waiting
@@ -265,7 +265,7 @@ for ACK qualification. Probe rotation alone does not change sender authority.
 An established connection exceeding both its `SRTO_PEERIDLETIMEO` budget
 and the [response-expiration guard](idle-readiness.md#short-peer-idle-liveness-budgets) makes one best-effort
 SHUTDOWN send attempt before publishing terminal failure. Forward DATA can keep
-a Backup receiver alive while reverse control traffic is lost; the notice lets
+a Backup receiver alive while reverse control traffic is lost. The notice lets
 that receiver stop sending ACK/NAK after the local member expires. It bypasses
 obsolete queued DATA and consumes one channel send-budget slot, without retrying
 or extending the idle deadline. Other members sharing the UDP channel remain
@@ -279,7 +279,7 @@ additional local peer-idle budget, capped at 30 seconds, to consume delayed
 control traffic when the close notice was lost during an outage. This deadline
 starts at the idle failure, not a later application close, and incoming traffic
 cannot renew it. The retirement pool holds at most 256 distinct channels, never
-the old connection runtime or crypto session; a full pool or worker failure
+the old connection runtime or crypto session. A full pool or worker failure
 falls back to immediate release. Shared channels remain usable by live routes
 and compatible reusable bindings, while a non-reusable rebind can conflict
 until the native endpoint is released. Cleanup releases all retired owners
@@ -303,8 +303,8 @@ A listen callback admitting a group member must authorize it and set a nonzero
 returning success. Returning zero alone rejects the group member, unlike the
 Haivision callback contract. Use `SRTO_ROBOTWEAX_PEERGROUP` only as proposed
 peer metadata, never as proof of authorization. Later members must match the
-application's admission domain. Ordinary non-group callbacks are unaffected;
-listeners without a callback use the documented automatic group admission.
+application's admission domain. Ordinary non-group callbacks are unaffected.
+Listeners without a callback use the documented automatic group admission.
 See [group admission](connection-groups.md) for the complete domain contract.
 
 ## Removed Mbed TLS backend
@@ -320,11 +320,11 @@ backend capability matrix.
 
 Default-OFF [experimental NPD](null-packet-deletion.md) is implemented for
 individual Live/Message Caller/Listener sockets and first included in 0.3.4.
-Its identifiers are provisional and it is outside the supported boundary. Self-peer validation covers clear/CTR/GCM and FEC;
-stock peers do not implement NPD, and REQUIRED explicitly fails against them.
+Its identifiers are provisional and it is outside the supported boundary. Self-peer validation covers clear/CTR/GCM and FEC.
+Stock peers do not implement NPD, and REQUIRED explicitly fails against them.
 An IF_OFFERED listener preserves ordinary SRT for stock callers. The contract
-records the pinned black-box evidence and remaining qualification;
-there is no RIST or general relay-interoperability claim.
+records the pinned black-box evidence and remaining qualification.
+There is no RIST or general relay-interoperability claim.
 
 ## Remote implementation identity
 
@@ -343,4 +343,4 @@ strict session-authentication version 3 for Caller/Listener, version 4 for
 Rendezvous, version 5 for Broadcast/Backup Caller/Listener group members, or
 version 6 for Group Rendezvous members, with authenticated runtime controls. It is experimental and outside the supported
 security and Haivision interoperability boundary. SESSIONAUTH alone continues
-to use version 2; ordinary connections retain their existing behavior.
+to use version 2. Ordinary connections retain their existing behavior.

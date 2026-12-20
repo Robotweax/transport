@@ -9,7 +9,7 @@ documentation, reproducible black-box observations, and, for the explicitly
 identified profiles below, review of public upstream source at immutable
 revisions. The project therefore describes its provenance as independently
 authored rather than claiming a strict no-source-review process. Recorded
-upstream references provide traceability; they do not make upstream source part
+upstream references provide traceability. They do not make upstream source part
 of Robotweax Transport or change the license of independently authored Robotweax
 files.
 
@@ -33,7 +33,7 @@ wire-profile references. Robotweax currently pins these four revisions:
 
 Historical release notes and the frozen Robotweax 0.2.0 AES-GCM manifest keep
 their original version-scoped references. They do not redefine the current
-default baseline. The Ubuntu bootstrap uses the primary 1.5.7 pin; older
+default baseline. The Ubuntu bootstrap uses the primary 1.5.7 pin. Older
 profiles remain separate CI configurations.
 
 Haivision SRT is distributed under the
@@ -41,10 +41,10 @@ Haivision SRT is distributed under the
 `interop/bootstrap_ubuntu.sh` may clone and build the applicable revision in
 ignored, temporary development directories. Those checkouts, Haivision
 libraries and executables, and helpers linked against Haivision libraries are
-not part of the Robotweax Transport source tree or release packages. They must not be
-uploaded or published as GitHub Actions artifacts by this project.
+not part of the Robotweax Transport source tree or release packages. This project must not
+upload or publish them as GitHub Actions artifacts.
 Repository-scoped GitHub Actions caches may retain these exact, pinned build
-trees solely to accelerate later CI jobs; those caches are not release assets
+trees solely to accelerate later CI jobs. Those caches are not release assets
 or downloadable workflow artifacts.
 
 The AES-GCM manifest retains exact public upstream files reviewed while
@@ -69,7 +69,7 @@ upstream files and scoped qualifications are recorded in those guides and the
 [ecosystem matrix](docs/compatibility.md#ecosystem-build-profiles).
 
 The VLC recipe adjusts an obsolete option registration. OBS recipes select
-restricted plugin sets; desktop profiles additionally apply a pinned lifecycle
+restricted plugin sets. Desktop profiles also apply a pinned lifecycle
 correction, and platform recipes make documented build-only adaptations.
 These hash-guarded transformations do not relicense the upstream projects.
 Source-built and prebuilt dependencies retain their own licenses and notices.
@@ -78,7 +78,7 @@ CI publishes diagnostic evidence, not these third-party application binaries.
 The optional [OBS Windows preview](docs/obs-windows-preview.md) is manually
 invoked and is not an SRT SDK release asset. Bundled notices alone do not
 establish redistribution permission or fulfill every corresponding-source
-obligation; follow that guide's distribution boundary before sharing a build.
+obligation. Follow that guide's distribution boundary before sharing a build.
 
 
 ## srt-live-transmit application recipe
@@ -87,9 +87,9 @@ The optional [srt-live-transmit recipe](docs/srt-live-transmit.md) prepares a
 pinned Haivision 1.5.7 application outside the tracked source tree and builds it
 against an installed Robotweax SDK. The input manifest lists the reviewed
 application files and five upstream utility headers at the immutable revision.
-Own build/test scripts and support overlays are MIT-licensed; fetched and
+Own build/test scripts and support overlays are MIT-licensed. Fetched and
 adapted upstream files retain MPL-2.0. No Haivision transport translation unit
 is compiled. CI uploads only allowlisted JSON qualification summaries, never
 the application, external source, generated source or build trees. The recipe
-adds no SDK component or permission to publish application binaries; the
+adds no SDK component or permission to publish application binaries. The
 existing distribution boundary above remains in force.
