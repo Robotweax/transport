@@ -20,15 +20,15 @@ for pairwise credentials, bounded automation, and reported media gaps.
 Contribution supports real MPEG-TS ingress, recording, and UDP playback output.
 Its default mode, plus recovery and device workloads, uses synthetic 1,316-byte
 frames with reproducible bodies and exact payload validation.
-Live/Sensor completion means the receiver measured a finite stream; it does not
+Live/Sensor completion means the receiver measured a finite stream. It does not
 mean every source frame arrived. Inspect `summary.missing` separately from the
 process exit status. Control requires every command to execute in order.
 
 ## Build
 
-Use the [normal library build dependencies](../../docs/building.md). Python
-3.10+ is needed for the helpers and tests; FFmpeg is needed only for the media
-checks and console. The C++ executables do not require either at runtime.
+Use the [normal library build dependencies](../../docs/building.md). The
+helpers and tests need Python 3.10+. Only the media checks and console need
+FFmpeg. The C++ executables do not require either at runtime.
 
 From the repository root:
 
@@ -44,9 +44,9 @@ cmake --build build-applications --parallel \
 ```
 
 Executables are in `build-applications/examples/applications`. Multi-config
-generators add a configuration directory; pass `--config Release` when building.
+generators add a configuration directory. Pass `--config Release` when building.
 Commands below use POSIX shell syntax. The C++ samples and Python helpers also
-support Windows; use the corresponding executable paths and environment syntax.
+support Windows. Use the corresponding executable paths and environment syntax.
 Python helpers require Python 3.10+, with no extra packages. On Windows, replace
 `./tools/python` with the selected Python interpreter.
 
@@ -60,7 +60,7 @@ For encryption, populate an environment variable in both terminals and pass
 its **name**, for example `--passphrase-env SRT_SAMPLE_SECRET`. The applications
 never print its value. CTR without a passphrase is unencrypted. GCM requires
 both a passphrase and a matching library/application build configured with
-`-DENABLE_AEAD_API_PREVIEW=ON`; unsupported selection fails explicitly.
+`-DENABLE_AEAD_API_PREVIEW=ON`. An unsupported selection fails explicitly.
 
 ## Graphical console and real video
 
@@ -74,8 +74,8 @@ that supports H.264 (`libx264`), AAC, MPEG-TS, and MJPEG:
 ```
 
 Open the printed URL, including its session fragment. The console binds only
-`127.0.0.1:8787`; `--port` selects another port. No Python packages are required.
-The launch token authorizes local controls; requests also validate Host and
+`127.0.0.1:8787`. `--port` selects another port. No Python packages are required.
+The launch token authorizes local controls. Requests also validate Host and
 Origin. Keep this process console on loopback.
 
 The three tabs control video contribution, recovery, and the device simulator.
@@ -83,15 +83,16 @@ Video generates encoded H.264/AAC test media, sends MPEG-TS through two SRT
 relay paths, and decodes received frames for a live silent preview. On completion,
 the received recording becomes a seekable browser MP4 with audio. To use a local
 video instead, launch with `--media /absolute/path/to/video.mp4` and choose the
-configured-file source. The source is transcoded to a bounded sample clip.
+configured-file source. The console transcodes the source to a bounded sample
+clip.
 
 Choose Backup or Broadcast, duration, latency, and loss parameters before Start.
 Pause/Resume relay controls drop all packets on a logical path, including control
-traffic. They simulate outages; they do not disable a network interface. A broken
-SRT member may need a new run after a long outage; resuming a relay is not an
+traffic. They simulate outages. They do not disable a network interface. A broken
+SRT member may need a new run after a long outage. Resuming a relay is not an
 automatic SRT reconnect. Path labels use complete `path_snapshot` membership
 reports and distinguish broken sockets from idle members. Rebuild the contribution
-binary with the console; older binaries without snapshots show an awaiting-status
+binary with the console. Older binaries without snapshots show an awaiting-status
 label rather than a cached connection claim. Recovery offers ARQ, Row, Column, and Matrix FEC, including two Matrix 8×8
 choices: always-on parity and ARQ-first.
 Device
@@ -121,11 +122,11 @@ ffmpeg -re -i input.mp4 -t 20 -c:v libx264 -c:a aac \
 ```
 
 A local player can listen on UDP port 9200, or play `received.ts` afterward.
-`--record` overwrites the explicitly selected file. Media mode transports raw TS
-without sample framing: each UDP datagram must contain 1–7 complete 188-byte TS
-packets. Duration bounds the session; a receiver with no media fails. Media
+`--record` overwrites the selected file. Media mode transports raw TS
+without sample framing. Each UDP datagram must contain 1–7 complete 188-byte TS
+packets. Duration bounds the session. A receiver with no media fails. Media
 observations report datagrams, bytes, and userspace interarrival gaps. Encrypted
-CLI media uses the same passphrase/crypto options described above; GUI runs use
+CLI media uses the same passphrase/crypto options described above. GUI runs use
 unencrypted loopback transport.
 
 ## 1. Multi-path contribution
@@ -155,7 +156,7 @@ mirrors traffic and demonstrates receiver deduplication using the same setup.
 `--fail-after` closes one running member immediately before submitting the
 specified zero-based source frame. `--restore-after` adds a replacement endpoint
 with the same local application token. Events report the requested transition,
-member socket IDs, weights and member states; subsequent `path` events establish
+member socket IDs, weights and member states. Subsequent `path` events establish
 whether the replacement connected. Tokens are local metadata, not transmitted
 path labels or per-message receive-path attribution.
 
@@ -165,18 +166,18 @@ the same receiver, listening on `0.0.0.0:9000`. Confirm OS routes use independen
 links. Source binding alone does not establish physical path diversity. The
 loopback recipe proves logical failover and replacement only. Disconnecting a
 physical link exercises different detection behavior from explicitly closing a
-member; record those experiments separately. Replacement is application-owned
+member. Record those experiments separately. Replacement is application-owned
 and explicitly triggered in this version, not an automatic reconnect policy.
 
-Success observations: `summary.unique == summary.expected`, zero duplicates,
+A successful run shows `summary.unique == summary.expected`, zero duplicates,
 both close/rejoin events, and a new connected member ID after replacement.
-`max_receive_gap_ms` measures the largest userspace gap between unique frames;
-it is not an isolated failover latency or hardware wire timestamp. Loss is
+`max_receive_gap_ms` measures the largest userspace gap between unique frames.
+It is not an isolated failover latency or hardware wire timestamp. Loss is
 reported, not hidden. Real-network runs may legitimately have missing frames.
 
 ## 2. Recovery comparison
 
-Run the comparison launcher; it starts and cleans up its own loopback peers and
+Run the comparison launcher. It starts and cleans up its own loopback peers and
 bounded impairment relay. It compares Matrix 8×8 always-on parity with ARQ-first,
 then runs the existing baseline, ARQ,
 Row, Column and Matrix-on-request cases:
@@ -189,11 +190,11 @@ Row, Column and Matrix-on-request cases:
 ```
 
 Each case sends 320 source frames at 5-ms intervals with 200-ms configured SRT
-latency. The two comparison modes use the same 8×8 `arq:always` filter; only the
+latency. The two comparison modes use the same 8×8 `arq:always` filter. Only the
 sender policy differs. One JSON result per case reports exact application
 delivery, sent/received socket bytes, FEC supply, parity, retransmissions,
 receiver drops, belated packets, interarrival gaps, and actual relay
-impairment counters. Row and Column use `arq:never` to isolate FEC; Matrix uses
+impairment counters. Row and Column use `arq:never` to isolate FEC. Matrix uses
 `arq:onreq`. Increase `--burst` to demonstrate unrecoverable FEC geometry. A
 nonzero missing count is a measurement, not automatically a failed experiment.
 A failed connection, corrupt payload or failed completion exchange exits nonzero.
@@ -216,7 +217,7 @@ option. Start the receiver first:
 filter unless `--filter` supplies another compatible matrix geometry.
 Without the switch, existing defaults and filter behavior are unchanged.
 For an always-on comparison, set the same `--filter` without `--arq-first`.
-The receiver needs no new option; it accepts the negotiated FEC filter.
+The receiver needs no new option. It accepts the negotiated FEC filter.
 
 The same switch is available in the Live Caller/Listener Message demo and on
 the UDP-to-SRT sender of `robotweax_srt_udp_bridge`. It is not offered for
@@ -225,7 +226,7 @@ The graphical Recovery selector offers Matrix 8×8 always-on FEC and ARQ-first
 with identical filter geometry. No demo option enables the tail loss probe.
 
 The sender's `recovery_mode` event reports the actual socket policy and probe
-setting. Socket byte counters describe SRT accounting, not captured IP bytes;
+setting. Socket byte counters describe SRT accounting, not captured IP bytes.
 `belated` is the library's belated-packet counter, not an application deadline
 score. The comparison is a local observation, not a throughput or WAN
 qualification. See [ARQ-first FEC and tail loss probes](../../docs/arq-first-fec.md)
@@ -251,13 +252,13 @@ For independent endpoints or custom geometry, run three terminals:
 ```
 
 The relay pins one client endpoint and one target. By default it impairs only
-forward original SRT source DATA; retransmissions, parity, handshake and reverse
+forward original SRT source DATA. Retransmissions, parity, handshake and reverse
 traffic pass through. `--impair-direction reverse` applies the same rules in
 the opposite direction. It inspects the public DATA header without decrypting
 payloads. Drop periods count original DATA, including application completion
 markers, not just workload frames. Delayed packets occupy at most 4,096 queue
-slots; overflow/backpressure is counted separately. Runtime is capped at one hour.
-This isolates recovery behavior; it does not model a whole WAN, impair every
+slots. Overflow/backpressure is counted separately. Runtime is capped at one hour.
+This isolates recovery behavior. It does not model a whole WAN, impair every
 packet class, or replace netem/two-node qualification.
 
 ## 3. Device simulator
@@ -278,14 +279,14 @@ Then start its operator:
 
 | Port | Direction | Profile | Demonstration |
 | --- | --- | --- | --- |
-| Base | Device → operator | Live | Synthetic video-sized frames with deadline-based transport |
-| Base + 1 | Device → operator | Sensor | Independent numbered samples, 100-ms TTL, FEC without ARQ |
-| Base + 2 | Operator → device | Control | Ordered actuator increments with request IDs and execution acknowledgements |
+| Base | Device to operator | Live | Synthetic video-sized frames with deadline-based transport |
+| Base + 1 | Device to operator | Sensor | Independent numbered samples, 100-ms TTL, FEC without ARQ |
+| Base + 2 | Operator to device | Control | Ordered actuator increments with request IDs and execution acknowledgements |
 
 The Control lane issues `max(1, count / 20)` commands at twenty times the frame
 interval (capped at 1,000 ms). Each command increments a simulated actuator once
 and is acknowledged **after execution**. The operator waits for that specific
-acknowledgement before issuing the next command. This deliberately simple
+acknowledgement before issuing the next command. This simple
 workflow separates local send acceptance from remote execution.
 
 Sensor observations retain the highest source sequence as the latest reading
@@ -299,42 +300,42 @@ application delivery. Sensor checks require a majority of samples and a newest
 sequence within the final eighth of the stream (at least four sample positions),
 plus zero retransmissions. Even the loopback case can lose Sensor samples when
 scheduling or network delay exceeds its TTL or receive-gap deadline. The impaired
-case additionally requires observed Sensor loss. These are bounded stream-health
-checks, not a Sensor delivery guarantee; payload integrity is checked on every
+case also requires observed Sensor loss. These are bounded stream-health
+checks, not a Sensor delivery guarantee. Payload integrity is checked on every
 received frame.
 
 Request history is bounded and connection-local. Durable command identities,
 cross-reconnect deduplication, real actuators, and camera encoding remain
-follow-on work. The console controls and observes this synthetic device workflow. The Sensor channel must not be used for command execution ACKs.
+follow-on work. The console controls and observes this synthetic device workflow. Do not use the Sensor channel for command execution ACKs.
 
 ## Shared observations and checks
 
-Stdout is JSONL; stderr contains errors and SRT diagnostics. Events include
+Stdout is JSONL. Stderr contains errors and SRT diagnostics. Events include
 `ready`, `stats`, `summary`, `sent_summary`, `path`, `path_closed`,
 `path_rejoining`, and `executed_ack`. Socket statistics are cumulative,
 non-destructive `srt_bistats(..., 0, 1)` snapshots. A group snapshot describes
-logical group activity; member snapshots describe individual paths. Do not sum
+logical group activity. Member snapshots describe individual paths. Do not sum
 group and member counters as if they were disjoint traffic. `rtt_ms` may be an
-initial estimate; the optional RTT-provenance API is not integrated yet.
+initial estimate. The optional RTT-provenance API is not integrated yet.
 Members can change lifecycle state between a group snapshot and their statistics
 query. Contribution reports `stats_unavailable` with the socket, error code and
-current socket state for that observation; it does not invent zero counters.
+current socket state for that observation. It does not substitute zero counters.
 Transport failures, payload validation and unexpected statistics errors remain
 fatal.
 
 Outside raw media mode, the sample wire protocol has a fixed frame size, marker, 32-bit source sequence,
 and deterministic body. Receivers bound their sequence history to the configured
-count (maximum one million). An end marker carries that count; the receiver
+count (maximum one million). An end marker carries that count. The receiver
 allows a bounded drain window before sending a completion acknowledgement.
 Repeated end markers accommodate finite Live/Sensor tail loss, but no sample
 claims reliable loss-free completion of arbitrary Live traffic. The maximum
-gap uses only the receiver's local monotonic clock; it is not one-way latency.
+gap uses only the receiver's local monotonic clock. It is not one-way latency.
 
 ## Validation and limits
 
 Use a separate build directory to enable the automated checks. The optional
-FFmpeg setting adds byte-preservation, decoding and malformed-TS checks;
-omit that setting if FFmpeg is unavailable.
+FFmpeg setting adds byte-preservation, decoding and malformed-TS checks.
+Omit that setting if FFmpeg is unavailable.
 
 ```sh
 cmake -S . -B build-applications-check -DCMAKE_BUILD_TYPE=Debug \
@@ -351,7 +352,7 @@ ctest --test-dir build-applications-check -L application --output-on-failure
 Multi-config generators also require `--config Debug` for the build and
 `-C Debug` for CTest. On POSIX, select the intended Python interpreter with
 `-DPython3_EXECUTABLE="$(./tools/python -c 'import sys; print(sys.executable)')"`
-when configuring; on Windows, pass the selected interpreter's absolute path.
+when configuring. On Windows, pass the selected interpreter's absolute path.
 
 Integration scenarios cover baseline recovery, ARQ, FEC, both Matrix
 policies, group replacement and the device profiles in CTR and, when enabled,
@@ -366,7 +367,7 @@ Linux ARM64 and hosted Windows. This does not qualify every media codec,
 browser, platform/crypto combination or external SRT provider. The media test
 checks byte-identical MPEG-TS delivery and decoding for Backup and Broadcast
 with explicit member closure and replacement. FFmpeg encodes and decodes over
-UDP here; these checks do not exercise FFmpeg's SRT protocol implementation.
+UDP here. These checks do not exercise FFmpeg's SRT protocol implementation.
 
 A separate Linux two-host contribution baseline run 39920332950 (private Lab)
 at SRT revision
@@ -377,20 +378,20 @@ was 13.993090 ms.
 
 At the same revision, a separate path-outage run 39936957533 (private Lab)
 measured one baseline and each path interrupted/restored under each policy.
-The four faults each dropped both directions for approximately three seconds;
-queue readbacks and captures established the interruption and restoration.
+The four faults each dropped both directions for approximately three seconds.
+Queue readbacks and captures established the interruption and restoration.
 All 10,998 datagrams arrived without duplication, and all received recordings
 decoded to the source frame counts. The largest receiver-local gap was
 14.459375 ms among the four outage cases and 16.732118 ms across all six cases.
 
 These are measurements for those fixed workloads, not acceptance limits or
-latency guarantees; receive-gap and missing-frame thresholds remain unset.
+latency guarantees. Receive-gap and missing-frame thresholds remain unset.
 Both runs used two logical paths sharing a WAN underlay. Independent physical
 links, automatic member reconnection and uninterrupted player playback remain
 unqualified.
 
 The console and recovery relay provide bounded local demonstrations. The
-console launches its peers on loopback; use the CLI for separate hosts.
+console launches its peers on loopback. Use the CLI for separate hosts.
 Long-outage member reconnection, durable command identity across reconnects,
 real camera/actuator integration, transmitted path labels and RTT provenance
 are outside these samples' current scope. This set does not claim bandwidth

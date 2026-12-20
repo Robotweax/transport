@@ -19,8 +19,8 @@ cmake -S . -B build-bcrypt -A x64 -DROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt
 cmake --build build-bcrypt --config Release --parallel 2
 ```
 
-Use a separate build directory for each backend. BCrypt is rejected on non-Windows
-platforms and unknown backend values are errors. BCrypt builds link the native
+Use a separate build directory for each backend. The build rejects BCrypt on
+non-Windows platforms, and unknown backend values are errors. BCrypt builds link the native
 `bcrypt` system library and do not discover or require OpenSSL. Installed CMake
 and pkg-config metadata reflect the selected provider.
 
@@ -32,7 +32,7 @@ library. The OpenSSL SDK bundles its dependency and license.
 
 ## Implementation boundary
 
-The existing internal `CryptoProvider` contract is used unchanged:
+The backend uses the existing internal `CryptoProvider` contract unchanged:
 
 - System-preferred CNG RNG and PBKDF2-HMAC-SHA1 for SRT key establishment.
 - AES-CTR constructed from batched AES-ECB counter blocks, incrementing the
@@ -79,7 +79,7 @@ and CNG P-256 fault-injection/handle-leak checks (`compare_providers` and
 `provider_failures`), and a `2x2` OpenSSL/BCrypt public-API interoperability
 matrix covering unicast (`HYBRID_PSK + ACP1`, `PASSWORDLESS + ACP1`,
 `COMPAT_NO_ACP1`), M2 public `GROUP_BOUND` Broadcast/Backup (`0x05`/`0x07`),
-mixed `GROUPCONNECT=1` listeners, and mode-mismatch rejections. The Release job additionally builds the pinned Haivision
+mixed `GROUPCONNECT=1` listeners, and mode-mismatch rejections. The Release job also builds the pinned Haivision
 1.5.7 reference (`899348d8318eb9a3c5a5b6ec43c4a1114288773a`) locally and runs
 CTR interoperability. No reference binaries are uploaded.
 
@@ -96,13 +96,13 @@ The original BCrypt qualification jobs passed for commit
 [PR #19](https://github.com/Robotweax/transport/pull/19), and their results were reviewed
 on 2026-09-10. The selected standard CI checks, including platform builds,
 sanitizers, reference interoperability and FFmpeg integration, also passed.
-This supports merging the opt-in experimental backend; it is not a production
+This supports merging the opt-in experimental backend. It is not a production
 qualification or an independent cryptographic audit.
 
 ### Open intermittent setup observation
 
 [Run 34444279850](https://github.com/Robotweax/transport/actions/runs/34444279850)
-failed in the first Release AES-128 CTR baseline: the BCrypt caller timed out
+failed in the first Release AES-128 CTR baseline. The BCrypt caller timed out
 (`reject_reason=16`), while the OpenSSL listener had accepted a connection but
 received no payload. This is an unresolved setup observation, not a confirmed
 cryptographic calculation failure or a proven fix.
@@ -114,7 +114,7 @@ completed ten alternating direct/handshake-proxy pairs, each in both directions:
 regular CI also passed. The proxy changes scheduling, so traced successes do
 not replace direct controls. These results do not establish a failure-rate
 bound or resolve the original timeout. The temporary repetitions were removed
-to avoid recurring CI costs; normal baseline checks and timeouts remain intact.
+to avoid recurring CI costs. Normal baseline checks and timeouts remain intact.
 The diagnostic recipe remains available in that commit. Reinvestigate with
 direct controls and handshake traces if the setup failure recurs.
 
@@ -146,11 +146,11 @@ qualification jobs:
   byte payload, CTR transform and GCM seal/open. Cipher preparation is excluded;
   clock overhead is included. Synthetic keys/nonces are used only for this test.
 
-Logs, build settings and CSV are retained for seven days; no dependency binaries
-are uploaded. Preserve reviewed evidence before expiry. Shared-runner scheduling,
+The workflow retains logs, build settings and CSV for seven days. It uploads no
+dependency binaries. Preserve reviewed evidence before expiry. Shared-runner scheduling,
 CPU frequency and power management are not controlled. These measurements are
 diagnostics, not an automatic performance gate, throughput guarantee or proof of
-equivalence under production load. No default is changed by a successful run.
+equivalence under production load. A successful run changes no default.
 
 The Windows comparison project includes a separate `provider_failures` test
 executable that injects an unsuccessful CNG status into algorithm opening,
@@ -163,7 +163,7 @@ failure, cleanup failure or provider implementation, and is not an independent
 cryptographic review. Execution evidence must come from Windows CI.
 
 The transition is not enabled yet. Qualification must precede changing the
-default; a successful retry of a setup timeout does not explain its cause.
+default. A successful retry of a setup timeout does not explain its cause.
 The provider comparison also checks invalid GCM nonce/tag lengths, short
 output buffers and failed authentication, comparing both errors and output
 storage against OpenSSL. These checks do not inject CNG failures.

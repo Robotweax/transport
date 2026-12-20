@@ -3,7 +3,7 @@
 v0.3.7 supports opt-in remote implementation identity for **Robotweax-to-Robotweax
 HSv5 Caller/Listener and Rendezvous connections**. Advertising is **off by
 default**. Enable it only on sockets intended for Robotweax peers. A Caller
-can disclose its label before it learns the Listener’s implementation.
+can disclose its label before it learns the Listener's implementation.
 
 An application can display the peer's implementation name and product release
 for diagnostics. These strings are **self-reported claims**. They do not prove
@@ -23,10 +23,10 @@ numbers or private features it supports.
 | 2 | `ROBOTWEAX_SRT_IDENTITY_NAME_AND_RELEASE` | Name and loaded library's product release |
 
 Set policy before connect/listen. An accepted socket inherits the listener's
-policy; its admission callback can adjust the child's policy before its reply.
+policy. Its admission callback can adjust the child's policy before its reply.
 The policy is frozen for the subsequent handshake and retries. Arbitrary runtime
 identity overrides are unsupported. Application labels belong in an agreed
-application channel; the library never rewrites Stream ID. Receive-side
+application channel. The library never rewrites Stream ID. Receive-side
 observation works even when local advertisement is off.
 
 ```c
@@ -40,8 +40,8 @@ if (srt_setsockflag(socket, SRTO_ROBOTWEAX_IDENTITY_ADVERTISEMENT,
 `SRTO_ROBOTWEAX_PEER_IDENTITY` (`0x0100000b`) returns a copied
 `ROBOTWEAX_SRT_PEER_IDENTITY_V1` snapshot. Its 132-byte layout has ABI version,
 availability mask, name/release byte lengths, NUL-terminated 33/65-byte arrays,
-two explicit padding bytes and four reserved words. ABI version is always 1;
-padding/reserved bytes are zero. Lengths exclude terminators. The ABI version is
+two explicit padding bytes and four reserved words. The ABI version is always 1.
+Padding/reserved bytes are zero. Lengths exclude terminators. The ABI version is
 independent of wire format and product release.
 
 ```c
@@ -63,8 +63,8 @@ A valid socket with no observation returns success, ABI version 1, zero mask,
 zero lengths and empty strings. Name-only sets the name bit and leaves release
 unavailable. Missing, invalid, duplicate or unsupported metadata has the same
 unavailable-value semantics. Short/null buffers fail with `SRT_EINVPARAM` without
-partial writes. The peer option is read-only. Both options are socket-only;
-group handles return `SRT_EINVOP`, because individual members may differ.
+partial writes. The peer option is read-only. Both options are socket-only.
+Group handles return `SRT_EINVOP`, because individual members may differ.
 Invalid/closed handles follow normal `SRT_EINVSOCK` rules.
 
 The snapshot is available on the provisional accepted socket during the listen
@@ -106,10 +106,10 @@ per-word character transformation. Name starts with an alphanumeric byte and
 then permits alphanumerics, spaces, `.`, `_`, `+` and `-`, with no trailing space.
 Nonempty release starts with an alphanumeric byte and permits alphanumerics,
 `.`, `_`, `+` and `-`. Release is opaque text, including prerelease/build labels.
-The maximum record is 112 bytes; `Robotweax SRT`/`0.2.9` takes 36 bytes.
+The maximum record is 112 bytes. `Robotweax SRT`/`0.2.9` takes 36 bytes.
 
 Identity is sent only with an existing HSv5 CONCLUSION containing HSREQ or
-HSRSP. Caller identity is available to Listener admission; Listener identity
+HSRSP. Caller identity is available to Listener admission. Listener identity
 arrives in HSRSP and is available to Caller after connect. In Rendezvous, each
 protocol initiator/responder advertises its own label independently of payload
 direction. Empty AGREEMENT/DONE packets do not clear identity. No new handshake,
@@ -119,27 +119,27 @@ carry no identity.
 Only one identity record is accepted, in any record order. Wrong magic, unknown
 format/flags, reserved fields, invalid text/length/padding or a missing CONFIG
 bit makes identity unavailable without rejecting an otherwise valid handshake.
-Any duplicate, including identical copies, makes the observation unavailable;
-values are never merged and first/last copies are never preferred. Broken outer
+Any duplicate, including identical copies, makes the observation unavailable.
+Values are never merged and first/last copies are never preferred. Broken outer
 TLV framing still has normal packet rejection/retry behavior.
 
 Core records have priority. Identity is omitted when the destination or current
 MSS budget cannot hold it (using the existing conservative 48-byte envelope
-allowance); enabling diagnostics must not enlarge core limits or fail setup.
+allowance). Enabling diagnostics must not enlarge core limits or fail setup.
 No packet-path allocation or RNG is added. Identity storage is fixed-size:
 100 bytes per internal value, two values per socket plus the local policy, and
 bounded copies in protocol configuration/actions/messages. Payload processing,
 crypto and scheduler policies are unaffected. Identity remains visible in the
-handshake even when payload encryption is enabled; existing key-material proofs
+handshake even when payload encryption is enabled. Existing key-material proofs
 do not authenticate the library name or release.
 
 ## Evidence and qualification boundary
 
 The public [SRT protocol draft](https://haivision.github.io/srt-rfc/draft-sharabayko-srt.html)
-describes compatibility version/flags and application Stream IDs; neither is a
+describes compatibility version/flags and application Stream IDs. Neither is a
 general implementation/product-release exchange. MistServer uses Stream ID for
 [stream selection](https://docs.mistserver.org/mistserver/outputs/TSSRT/) and
-[push tokens](https://docs.mistserver.org/howto/integration/stream_keys/), making
+[push tokens](https://docs.mistserver.org/howto/integration/stream_keys/), which makes
 automatic library additions inappropriate.
 
 ### v0.3.7 qualification

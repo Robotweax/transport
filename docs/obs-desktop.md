@@ -2,7 +2,7 @@
 
 This profile builds the real OBS Studio Qt frontend with Robotweax Transport in
 both its native MPEG-TS output and FFmpeg-backed media source. It extends
-the [headless integration](obs-integration.md); it does not replace that
+the [headless integration](obs-integration.md). It does not replace that
 profile or qualify a general-purpose OBS distribution.
 
 ## Build boundary
@@ -14,7 +14,7 @@ listed in the integration guide. The desktop profile selects `obs-ffmpeg`,
 version-locked MPEG-TS lifecycle correction described below. It does not
 change the SRT protocol implementation. Service-list updates and the What's New dialog
 are disabled for this isolated build.
-The source revisions and build profile are pinned; distribution dependency
+The source revisions and build profile are pinned. Distribution dependency
 updates mean this is not a promise of bit-identical binaries.
 
 ### Desktop MPEG-TS lifecycle correction
@@ -27,7 +27,7 @@ cleanup, reconnect can discard the previous error-string allocation and
 FFmpeg state. Existing serialized start/writer joins remain unchanged.
 It also flushes the custom I/O context before closing and freeing the SRT or
 RIST URL context that the flush writes through. The pinned source frees the URL
-context first; a flush that still holds buffered data then reads and writes
+context first. A flush that still holds buffered data then reads and writes
 freed memory, which a native AddressSanitizer reproduction of that function
 confirms. It is not established as the cause of the intermittent desktop
 reconnect failures.
@@ -35,16 +35,16 @@ Finally, it discards the packets a failed writer left queued. A writer that
 stops on a write error leaves its queue and semaphore counts behind, and the
 next writer starts before the new muxer header is written. It then passes a
 stale packet to an uninitialized FFmpeg muxer, which calls a null function
-pointer; the crashing OBS sends nothing and the new listener times out with
+pointer. The crashing OBS sends nothing and the new listener times out with
 zero bytes. Hosted run 43313241961 (macOS) sampled that state: the newest OBS
 thread at address zero called from libavformat, all other threads frozen. A
 native FFmpeg reproduction of a write before the header faults the same way.
 The Windows reconnect timeout of hosted run 43232416015 has the same
-signature; that a stale packet was queued in either run is inferred, not
+signature. That a stale packet was queued in either run is inferred, not
 observed.
 The correction validates the original file's SHA-256, is idempotent, and
 rejects unknown or partially modified source. The headless recipe remains
-unpatched; do not reuse a desktop checkout for it.
+unpatched. Do not reuse a desktop checkout for it.
 
 The lifecycle analysis used OBS revision
 `ba2f32bdf791005443988a4955e963663e16b1ed`,
@@ -54,7 +54,7 @@ on the synthetic reconnect fixture identified a retained 61-byte error
 string in the MPEG-TS logging path per tested interruption. This is an
 OBS-version-scoped lifecycle finding, not an SRT wire-compatibility rule.
 The script contains no copied upstream implementation. The modified OBS
-build retains OBS's upstream license; this does not relicense its source.
+build retains OBS's upstream license. This does not relicense its source.
 
 The supported test setup is Ubuntu 26.04, X11/Xvfb, Mesa software rendering,
 IPv4 loopback, H.264/AAC MPEG-TS, and cleartext or AES-CTR. The restricted
@@ -74,10 +74,11 @@ sudo apt-get install qt6-base-dev qt6-base-private-dev libqt6svg6-dev \
 
 First run `tests/obs/build_and_test.sh` as documented there. This produces
 the isolated Robotweax, FFmpeg, GStreamer and reference-provider prefixes.
-Keep these installed prefixes in place: runtime library paths are absolute.
+Keep these installed prefixes in place, because runtime library paths are
+absolute.
 
 Use a **second, clean OBS checkout** at the pinned revision. A checkout
-already prepared for the headless profile is deliberately rejected rather
+already prepared for the headless profile is rejected rather
 than silently repurposed. No OBS submodules are needed for this selection.
 
 ```sh
@@ -89,7 +90,7 @@ JOBS=4 tests/obs/build_desktop.sh \
 ```
 
 The last directory must not exist. The helper configures, builds and installs
-the frontend to `new-desktop-work/obs`; it records the build log under
+the frontend to `new-desktop-work/obs`. It records the build log under
 `new-desktop-work/evidence`. It does not install a desktop package globally.
 The equivalent lower-level configure command is:
 
@@ -120,23 +121,24 @@ public synthetic fixtures, not credentials.
 
 The test opens the real Qt application and operates its start/stop streaming
 hotkeys. The fixture resolves the unmodified XKB keycode and injects that numeric
-code: symbolic libxdo lookup can select an Alt-modified alias for F9. Opt-in
+code, because symbolic libxdo lookup can select an Alt-modified alias for F9. Opt-in
 diagnostics record the loaded streaming bindings, Qt key events and routed
-callbacks in the fixture log. It checks native SRT output against an isolated Haivision-backed
+callbacks in the fixture log. The test checks native SRT output against an isolated Haivision-backed
 GStreamer receiver, cleartext and encrypted. An additional encrypted duplex
 case receives through the GUI media source and forwards through the native
 output in the same OBS process. The visible application window must exist.
 All cases require decoded
 moving video and audible audio, the expected installed library mappings with no
 second SRT provider, frontend stop acknowledgement and bounded normal shutdown.
-OBS's reported allocation count is compared with an idle frontend run and
-must not increase. The pinned frontend can report one allocation even without
-streaming; this comparison does not certify that OBS or Qt is leak-free.
+The test compares OBS's reported allocation count with an idle frontend run,
+and the count must not increase. The pinned frontend can report one allocation
+even without streaming. This comparison does not certify that OBS or Qt is
+leak-free.
 The separate headless gate continues to verify the native and FFmpeg symbol
 providers and its full existing interoperability matrix.
 
 Logs and decoded frame hashes are diagnostic evidence. The default invocation
-does not exercise reconnect or long durations; use the additional options
+does not exercise reconnect or long durations. Use the additional options
 below. Neither mode establishes A/V synchronization, adverse-network
 performance or every desktop workflow.
 
@@ -146,28 +148,28 @@ performance or every desktop workflow.
 
 Add `--reconnect-cycles 3 --soak-seconds 3600` to the desktop smoke command
 above, with a fresh evidence directory. CI selects three reconnects and a
-30-second soak; this is a regression check, not a long-duration qualification.
+30-second soak. This is a regression check, not a long-duration qualification.
 The additional checks use the encrypted native output and a looping local
 synthetic source. They terminate the receiver, leave it absent for eight
-seconds, and restart it on the same port. OBS automatic reconnect is enabled;
-no additional start hotkey is sent. Each new receiver must decode moving
+seconds, and restart it on the same port. OBS automatic reconnect is enabled.
+No additional start hotkey is sent. Each new receiver must decode moving
 video and non-silent audio within 15 seconds of restarting.
 
 The soak starts after recovery and repeatedly decodes fresh byte ranges, so
 old successful media cannot hide a later stall. Bounded two-MiB snapshots
 avoid loading an hour-long capture into memory. The full transport capture
-remains on disk; allow at least one GiB of free space per hour. The
+remains on disk. Allow at least one GiB of free space per hour. The
 `desktop-soak-memory.jsonl` evidence records elapsed time, OBS resident memory
 and received bytes. Memory is recorded for analysis, not judged against an
 arbitrary universal growth threshold. Existing provider and normal-shutdown
 allocation checks still apply. This does not measure A/V synchronization,
 qualify network-source reconnect, or inject packet loss/jitter.
-For a soak, the harness explicitly sets `ROBOTWEAX_TEST_PEER_TIMEOUT_SECONDS`
+For a soak, the harness sets `ROBOTWEAX_TEST_PEER_TIMEOUT_SECONDS`
 to the requested duration plus 60 seconds. The reference test peer retains
 its 20-second default otherwise and rejects values outside 1..86500 seconds.
 
 Shorter durations are useful harness checks, but must not be reported as a
-60-minute qualification. A failed recovery fails the run; there is no manual
+60-minute qualification. A failed recovery fails the run. There is no manual
 restart fallback.
 
 ### Manual desktop checks
@@ -187,18 +189,18 @@ env -u LD_PRELOAD -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH -u OBS_PLUGINS_PATH \
   /path/to/new-desktop-work/obs/bin/obs --disable-updater
 ```
 
-Stop if directory creation fails; choose a new directory instead of deleting
+Stop if directory creation fails. Choose a new directory instead of deleting
 existing data. Use the isolated prefixes without inherited `LD_PRELOAD`,
 `LD_LIBRARY_PATH`, `QT_PLUGIN_PATH` or custom OBS plugin-path overrides.
 
 1. Add a **Media Source** containing the generated H.264/AAC `fixture.ts`.
    Enable looping. Confirm a moving preview and audio-meter activity.
-2. In **Settings → Stream**, select the custom service and use an isolated
+2. In **Settings**, under **Stream**, select the custom service and use an isolated
    test receiver's `srt://127.0.0.1:PORT?mode=caller` URL. Select software x264
    and AAC output. Start and stop streaming using the visible controls.
    Verify moving video and audible audio at the receiver after each start.
 3. Repeat with AES-CTR and matching test passphrases. Verify that a wrong
-   passphrase produces no decoded media; restore the correct configuration
+   passphrase produces no decoded media. Restore the correct configuration
    and confirm recovery. Do not publish real keys or unredacted profiles.
 4. Disable **Local File** on a second Media Source and use an SRT sender URL
    with MPEG-TS input. Confirm preview/audio and forward that scene to a
@@ -219,7 +221,7 @@ result. Mark unperformed cases **not tested**, not passed. Retain receiver
 evidence and sanitized logs. Fail acceptance on crashes, hangs, provider
 mixing, unintended media delivery with a wrong key, or a failed claimed
 recovery. Agree quantitative loss/jitter and A/V drift thresholds before
-making performance claims; the short smoke test supplies no such guarantee.
+making performance claims. The short smoke test supplies no such guarantee.
 
 OBS and its dependencies retain their upstream licenses. This repository
 provides build recipes and tests, not a relicensed OBS binary distribution.
@@ -230,7 +232,7 @@ revision's `frontend/CMakeLists.txt`, `frontend/cmake/ui-qt.cmake`,
 `widgets/OBSBasic_{Hotkeys,Service,SceneCollections,Streaming}.cpp` files,
 `frontend/utility/CrashHandler.cpp`, `libobs/obs-scene.c`, and
 `plugins/rtmp-services/{CMakeLists.txt,rtmp-custom.c}`. Configuration
-fixtures and build selection are independently authored; no upstream
+fixtures and build selection are independently authored. No upstream
 implementation is copied into Robotweax.
 The same pinned revision's `frontend/utility/SimpleOutput.cpp` and
 `frontend/utility/AdvancedOutput.cpp` were inspected to confirm the public

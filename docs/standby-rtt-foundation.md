@@ -13,20 +13,20 @@ different library versions should discover the getter from the loaded library.
 Set `SRTO_ROBOTWEAX_STANDBYRTT_REQUIRED` (`0x01000008`, bool) before connecting
 the caller Backup group and before listening on the listener, which also needs
 `SRTO_GROUPCONNECT=true`. Ordinary callers and listeners without group admission
-cannot enable the profile at setup. Both peers must enable it; missing or
+cannot enable the profile at setup. Both peers must enable it. Missing or
 unsolicited support fails with `SRT_REJ_GROUP`, with no automatic discovery or
 silent downgrade. Group and listener templates carry the option to new members.
 
 A listener may instead set the int32 `SRTO_ROBOTWEAX_STANDBYRTT_POLICY`
 (`0x0100000f`) to `ROBOTWEAX_SRT_EXTENSION_IF_OFFERED`, with the same listener
-profile. It then negotiates each admission separately: a caller that offers
+profile. It then negotiates each admission separately. A caller that offers
 standby RTT is handled as by a required listener, and any other peer, including
 an ordinary socket, as by a listener with it off. This is a decision of the
-listening application, not a downgrade negotiated on the wire: a caller with the
+listening application, not a downgrade negotiated on the wire. A caller with the
 option required still fails against a listener that does not answer the offer.
 The offer is not authenticated without session authentication, so an on-path
 party able to strip it can make such a listener skip monitoring for that
-connection; the caller then rejects the connection rather than run without it.
+connection. The caller then rejects the connection rather than run without it.
 The accepted socket or group member reports `REQUIRED` or `OFF` through the
 policy option, and every member of one accepted group shares the same result.
 `OFF` and `REQUIRED` are equivalent to the boolean option. Groups reject
@@ -46,10 +46,10 @@ C++ interfaces remain uninstalled and outside the stable public C ABI.
 
 `HandshakeMachine::Configuration::require_standby_rtt` defaults to false.
 Enabling it requires a nonzero local 128-bit nonce supplied by the transport
-owner from its cryptographic random source. The caller must be a Backup group;
-the listener must have a group negotiator. Both require Live Message mode and
+owner from its cryptographic random source. The caller must be a Backup group.
+The listener must have a group negotiator. Both require Live Message mode and
 both TSBPD flags. The native transport draws a fresh nonce for every new member from its existing
-cryptographically seeded identity generator, failing closed if randomness is
+cryptographically seeded identity generator and fails closed if randomness is
 unavailable. Reconnect does not reuse the negotiated identity.
 
 The private Robotweax configuration extension is `0x7f12`, advertised under the
@@ -65,26 +65,27 @@ existing configuration category bit. Its exact 40-byte content is:
 Caller CONCLUSION offers its nonce and a zero listener nonce. A configured
 listener answers with the unchanged caller nonce and its distinct nonzero
 listener nonce. A missing capability, unsolicited capability, invalid profile
-or wrong caller nonce is rejected with Group reason 15; malformed length,
+or wrong caller nonce is rejected with Group reason 15. Malformed length,
 reserved words, unsupported version and zero/equal pair values fail decoding.
 There is no silent downgrade. An off/off handshake emits no new extension.
-Retransmission preserves the offer; listener replay requires the original
+Retransmission preserves the offer. Listener replay requires the original
 offer and returns the same pair. Session-authentication AGREEMENT, when used,
 must preserve the pair, but this does not authenticate the measurement control.
 
 `0x7f12` is independently selected from the experimental namespace. The source
 tree uses `0x7f10` for session authentication, `0x7f11` for path identity, and
-`0x7f03/0x7f04` for authenticated key controls; no current own identifier
+`0x7f03/0x7f04` for authenticated key controls. No current own identifier
 collides. This is not a standards registration or a reservation against future
 third-party features. A future collision requires a versioned compatibility
 decision, not reinterpretation of an existing measurement packet.
 
 ## Request and echo representation
 
-Exactly 64 bytes including the ordinary 16-byte SRT control header; trailing
-bytes and truncated packets are rejected. Control type is User-Defined
-`0x7fff`, subtype `0x7f12`, type-specific information zero. Timestamp and socket
-ID retain their ordinary envelope meaning; wire timestamps do not enter RTT.
+A request or echo is exactly 64 bytes, including the ordinary 16-byte SRT
+control header. Trailing bytes and truncated packets are rejected. The control
+type is User-Defined `0x7fff`, the subtype is `0x7f12`, and the type-specific
+information is zero. Timestamp and socket ID retain their ordinary envelope
+meaning. Wire timestamps do not enter RTT.
 The 48-byte payload is:
 
 | Payload offset | Bytes | Meaning |
@@ -108,24 +109,24 @@ new control subtype.
 
 The owner configures a valid negotiated pair, nonzero member generation, local
 role and first due time. One probe may be prepared at a time. Only a successful
-native UDP send completion starts its RTT clock; failed/backpressured sends
+native UDP send completion starts its RTT clock. Failed/backpressured sends
 consume no sample. The next attempt is at least one second after preparation
 and native acceptance. The owner calls `finish_send` for each immediate send
 attempt and must not queue or retry these controls in the DATA/ACK FIFO.
 
 Echo timing is local monotonic datagram ingress minus native send acceptance.
 The owner records ingress before later inbox/lock work. A single early echo
-can wait for send completion publication; unresolvable nonpositive timing is
+can wait for send completion publication. Unresolvable nonpositive timing is
 discarded. Correlation checks pair, initiator, ID and member generation.
-Missing, wrong, duplicate or late echoes cannot manufacture a fresh sample.
+Missing, wrong, duplicate or late echoes cannot produce a fresh sample.
 ID wrap disables further requests. No remote clock synchronization is needed.
 
-Response deadline is at most two seconds after native acceptance, capped by the
+The response deadline is at most two seconds after native acceptance, capped by the
 already existing idle deadline passed at preparation. A response exactly at
 deadline is expired. The provisional unsent slot also expires within two
 seconds or the earlier idle deadline. Expiry retains the last sample and its
-age; it does not break a connection or update an estimator. Age is unavailable
-until a positive sample exists; freshness ends after three seconds. A backward
+age. It does not break a connection or update an estimator. Age is unavailable
+until a positive sample exists. Freshness ends after three seconds. A backward
 read before the last sample reports unavailable age.
 
 `pause()` cancels an open probe when the member becomes active, a DATA probe or
@@ -133,27 +134,27 @@ otherwise ineligible. `terminate()` stops requests and replies while retaining
 the sample for a still readable terminal handle. Reconfiguration clears the
 sample history. The runtime cancels pending measurement at BROKEN, peer shutdown/error and
 explicit close. Passive UDP retirement owns no measurement runtime. Cleanup
-invalidates admission generations; delayed work cannot claim a replacement lease.
+invalidates admission generations. Delayed work cannot claim a replacement lease.
 
 `StandbyRttBudget` is a fixed 256-slot admission table with generation-bearing
 leases. Round-robin grants visit at most 256 slots. Request and echo grants are
-separately spaced by at least 31,250 microseconds (32/s, burst one); the member
-responder additionally permits at most one echo per second. The runtime uses one serialized process-wide budget and marks only due,
-eligible members ready. The next fair lease is reserved for its polling owner;
-a delayed claim also advances the claim interval, preventing a catch-up burst. No grant requires allocation, new threads or catch-up
+separately spaced by at least 31,250 microseconds (32/s, burst one). The member
+responder also permits at most one echo per second. The runtime uses one serialized process-wide budget and marks only due,
+eligible members ready. The next fair lease is reserved for its polling owner.
+A delayed claim also advances the claim interval, which prevents a catch-up burst. No grant requires allocation, new threads or catch-up
 work. Release/clear invalidate old leases without recycling serials or
 replenishing send tokens. Budget denial is local resource pressure, not loss.
 
 The compiled macOS arm64 layouts are 160 bytes per measurement and 2,336 bytes
 per budget. Compile-time ceilings are 256 and 4,096 bytes respectively. These
 numbers cover these objects, not total Runtime/Handshake/channel memory or
-network performance. The runtime additionally bounds each admitted member state to 256 bytes and
+network performance. The runtime also bounds each admitted member state to 256 bytes and
 the process service to 4,096 bytes, excluding allocator/ownership overhead and
 the pre-existing Runtime/Handshake/channel state. Its service is dormant until
 needed and adds no threads, queues or per-member timer owner. A retained terminal
 runtime keeps its admission slot until destruction, so terminal history cannot
 bypass the 256-state memory bound. Capacity exhaustion preserves the connection
-but disables both request and echo work; the public snapshot reports it. The
+but disables both request and echo work. The public snapshot reports it. The
 slot becomes available after the retained handle/runtime is closed and retired.
 
 ## Evidence and integration boundary
@@ -167,7 +168,7 @@ Deterministic tests use serialized packet bytes, injected monotonic times and
 send outcomes. They cover malformed and duplicate extensions, negotiation
 mismatch/replay, equal IDs in both directions, fast echo/completion ordering,
 backpressure, old generations, deadline caps, retained sample age, overflow,
-responder limits and full admission/fairness/reuse. The native runtime tests additionally cover the isolated receive path, endpoint
+responder limits and full admission/fairness/reuse. The native runtime tests also cover the isolated receive path, endpoint
 and destination admission, native send acceptance, backpressure, DATA/authority
 pauses, request floods, process fairness/capacity, unchanged idle expiry, retained
 history and handshake replay. Local group tests cover bilateral activation and one-sided rejection.
@@ -198,15 +199,15 @@ A request bypasses the production send FIFO and consumes an existing channel
 send-attempt slot. Contention on the channel send lock also skips monitoring
 without waiting for that lock. Its local timing begins immediately after successful native
 UDP acceptance, not preparation or enqueue. Backpressure or a transient native
-failure skips it without queuing/retrying; hard failures follow normal terminal
+failure skips it without queuing/retrying. Hard failures follow normal terminal
 connection handling. The receive time is captured after native UDP receive,
 before decoding, route lookup and runtime lock waiting. Both directions use
-only their own local monotonic times; packet timestamps are not RTT evidence.
+only their own local monotonic times. Packet timestamps are not RTT evidence.
 
 Requests pause for the selected sender, the pending recovery DATA probe, queued
 or unacknowledged outbound DATA, pending native FIFO work, and one second after
 accepted inbound or sent outbound DATA. Group metadata is checked with a short
-nonblocking lock attempt: contention skips/cancels monitoring rather than
+nonblocking lock attempt. Contention skips/cancels monitoring rather than
 introducing a reverse lock wait or holding metadata over native I/O. Echo replies
 remain bounded independently, never enter the FIFO and stop at the unchanged
 local idle deadline or terminal boundary. Neither request, reply nor reception
@@ -214,7 +215,7 @@ refreshes liveness, statistics, RTT estimators or group authority.
 
 Call `robotweax_srt_standby_rtt_data_v1` on a member handle with a caller-owned
 `ROBOTWEAX_SRT_STANDBY_RTTDATA_V1`. Initialize `struct_size=sizeof(snapshot)` and
-`abi_version=1`; supply the actual writable capacity. V1 is 48 bytes, reserved
+`abi_version=1`. Supply the actual writable capacity. V1 is 48 bytes, reserved
 words are zero and a larger buffer's tail is untouched. Invalid size/version/
 null output fails with `SRT_EINVPARAM` without changing output. Unconnected or
 CONNECTED-before-runtime-publication states return `SRT_ENOCONN`, closing
@@ -225,15 +226,15 @@ The flags are `NEGOTIATED`, `ADMITTED`, `OBSERVED`, `FRESH` and `TERMINAL`.
 `ADMITTED` records admission, including retained terminal state. Disabled
 connections have no flags or samples. A negotiated connection without a slot
 reports only `NEGOTIATED` (plus `TERMINAL` when applicable) and outcome `CAPACITY`.
-`rtt_microseconds` is a positive measured round trip, not a smoothed estimator;
+`rtt_microseconds` is a positive measured round trip, not a smoothed estimator.
 `samples` counts accepted correlations, saturating at `UINT64_MAX`.
 `age_microseconds=UINT64_MAX` means no usable sample age. `FRESH` means local age
-at most three seconds; it is a display freshness rule, not proof of DATA health.
+at most three seconds. It is a display freshness rule, not proof of DATA health.
 At 256 eligible members, the 32/s process budget can produce eight-second or
 longer intervals, so honest stale snapshots are expected.
 
 `outcome` reports `NONE`, `PENDING`, `MEASURED`, `TIMEOUT`, `SEND_SKIPPED`, `PAUSED`,
 `ID_EXHAUSTED` or `CAPACITY`. Loss, budget denial, cancellation and terminal
-transition retain the previous measurement and its increasing age; no zero
+transition retain the previous measurement and its increasing age. No zero
 measurement or freshness is fabricated. Reads and statistics resets do not
 initiate, reset or refresh probes. A new connection starts a new history.

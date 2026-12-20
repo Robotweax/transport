@@ -133,7 +133,7 @@ Live/Message mode preserves message boundaries and is the normal low-latency
 transport profile. File/Stream mode provides ordered byte-stream semantics,
 partial reads and writes, zero-byte end-of-stream behavior, and file helpers.
 
-Set `SRTO_TRANSTYPE` before `srt_bind`; set `SRTO_MESSAGEAPI`, congestion
+Set `SRTO_TRANSTYPE` before `srt_bind`. Set `SRTO_MESSAGEAPI`, congestion
 control, latency and encryption options before connection establishment. Do not change modes on an
 already connected socket.
 

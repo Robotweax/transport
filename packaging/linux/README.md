@@ -11,7 +11,7 @@ Ubuntu 26.04 (amd64, arm64, riscv64), Ubuntu 24.04 (amd64, arm64), Debian 13
 (amd64, arm64) and Raspbian 13 for Raspberry Pi OS 32-bit (armhf).
 `qualify-rpm.sh` builds `robotweax-srt` and `robotweax-srt-devel` on Fedora 44,
 AlmaLinux 9 and AlmaLinux 10 (with EPEL for Haivision's `srt-devel`), each on
-amd64 and arm64. riscv64 and armhf have no hosted runners; CI runs them in
+amd64 and arm64. riscv64 and armhf have no hosted runners. CI runs them in
 containers under QEMU user emulation, consumer tests included.
 
 Raspberry Pi OS 32-bit uses the Raspbian archive, so the packages link against
@@ -27,10 +27,10 @@ bootstraps a minimal trixie root filesystem with `mmdebstrap` from
 `A0DA38D0D76E8B5D638872819165938D90FDDD2E` and scopes it to the archive with
 APT's `Signed-By` option. That 2012 key has only SHA-1
 self-signatures, which Debian 13's `sqv` verifier rejects, so the bootstrap
-verifies with `gpgv`; Raspberry Pi OS itself trusts the same key. Binary Debian packages carry a per-release version,
-for example `0.5.2-1~ubuntu26.04` or `0.5.2-1~debian13`; the source upload keeps
+verifies with `gpgv`. Raspberry Pi OS itself trusts the same key. Binary Debian packages carry a per-release version,
+for example `0.5.2-1~ubuntu26.04` or `0.5.2-1~debian13`. The source upload keeps
 `0.5.2-1`. RPMs are told apart by their `%{?dist}` tag (`.fc44`, `.el9`, `.el10`). Both install Robotweax-specific library, headers,
-CMake target and pkg-config metadata; they leave the existing Haivision SRT
+CMake target and pkg-config metadata. They leave the existing Haivision SRT
 package in place. The qualification scripts build packages, install and run
 Robotweax consumers before and after installing Haivision, then remove
 Robotweax and rerun the Haivision consumer.
@@ -42,18 +42,18 @@ and the original tarball. Lintian checks the source package, and extraction
 checks that the original tarball is byte-for-byte the pinned upstream archive.
 The Fedora test creates an SRPM, checks its MIT license metadata and extracts
 the embedded source archive for the same comparison. CI retains these source
-artifacts for review; its unsigned Ubuntu upload cannot be sent to Launchpad.
+artifacts for review. Its unsigned Ubuntu upload cannot be sent to Launchpad.
 
 The recipes and CI checks are packaging prototypes. They are not an Ubuntu
 PPA, Fedora COPR, official distribution packages or a supported upgrade path.
 Before publication, review distribution policy, supported architectures,
 upgrade behavior, signing and repository ownership. In particular, a clean
 build/install test is not upgrade evidence. Launchpad needs a source `.changes`
-and `.dsc` signed with an upload key associated with the PPA owner; `dput`
+and `.dsc` signed with an upload key associated with the PPA owner. `dput`
 sends the signed upload to `ppa:<owner>/<archive>`. COPR accepts an SRPM through
 its web UI or `copr-cli build <owner>/<project> <source-rpm>` after its
-owner has configured a project and the desired chroots. Neither upload is
-performed by CI, and no package repository credentials belong in this tree.
+owner has configured a project and the desired chroots. CI performs neither
+upload, and no package repository credentials belong in this tree.
 
 Run **Packaging** manually with an empty `release_tag` to qualify packages
 without uploading them. To attach packages to an existing release, set

@@ -6,9 +6,9 @@ for the existing matrix FEC filter. The optional tail loss probe helps
 reveal losses at the end of a burst, when no later original packet would
 otherwise expose a gap.
 
-Available from Robotweax Transport 0.3.2. ARQ-first is a regular opt-in sender
-policy; existing applications retain always-on parity and no tail probes
-unless they explicitly enable these options.
+Both are available from Robotweax Transport 0.3.2. ARQ-first is a regular opt-in
+sender policy. Existing applications retain always-on parity and no tail probes
+unless they enable these options.
 
 ## When a Live burst ends in loss
 
@@ -106,12 +106,12 @@ time. Without an initial RTT measurement, the first interval is 120 ms,
 even if a shorter RTT is measured before that interval ends. This can
 prevent timely tail recovery on a short stream. Without measured RTT feedback,
 parity remains enabled and the probe stays disarmed. A short, incomplete FEC
-matrix can therefore still lose its final packets; enabling the probe does
+matrix can therefore still lose its final packets. Enabling the probe does
 not establish a deadline guarantee for that cold-start case.
 
 Withheld repairs do not count as sent FEC packets. Queued probes use the
 ordinary retransmission path. The internal counters `parity_withheld` and
-`tail_probes_sent` are not exposed through `SRT_TRACEBSTATS`; see
+`tail_probes_sent` are not exposed through `SRT_TRACEBSTATS`. See
 [Statistics](statistics.md#packet-filter-and-fec-counters).
 
 ## Validation scope

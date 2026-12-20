@@ -15,7 +15,7 @@ For the separate Qt application and automatic reconnect qualification, see
 
 Use macOS arm64 with full Xcode and macOS SDK 26.5 or newer, CMake 3.28+, Ninja,
 pkg-config, and Homebrew `openssl@3`. OBS pins its own prebuilt build
-dependencies; the script fetches the exact archive after verifying its
+dependencies. The script fetches the exact archive after verifying its
 SHA-256. It never loads that archive's `libsrt.dylib` into the OBS peer.
 
 Check out these immutable sources into separate directories:
@@ -32,10 +32,10 @@ JOBS=3 tests/obs/build_macos.sh \
   /path/to/obs-source /path/to/ffmpeg-source /absolute/fresh-work-directory
 ```
 
-The OBS checkout must be dedicated to this test; a hash-guarded local plugin
+The OBS checkout must be dedicated to this test. A hash-guarded local plugin
 selection is the only OBS source adjustment. The script builds a shared
 namespaced Robotweax library, an FFmpeg variant linked against it, and the
-production OBS modules. The CMake cache is checked so that OBS cannot silently
+production OBS modules. It checks the CMake cache so that OBS cannot silently
 select the OBS dependency archive's FFmpeg or SRT. At runtime, the test also
 checks loaded image paths and resolves both SRT call sites to Robotweax.
 
@@ -49,7 +49,7 @@ non-silent audio, OpenGL rendering, and clean shutdown. `tests/obs/run_macos_smo
 covers all four Caller/Listener combinations (native SRT output as Caller and
 Listener plus FFmpeg media source as Caller and Listener; the two newly added
 Listener combinations are unit-tested and pending macOS CI runner execution).
-Only the required OBS module/renderer targets are built; the unrelated Metal
+Only the required OBS module/renderer targets are built. The unrelated Metal
 renderer is not part of this profile. It does not qualify the OBS Qt frontend,
 physical-network reliability, hardware encoders, Rendezvous (single-host
 Rendezvous requires two distinct IPv4 loopback addresses on one port due to

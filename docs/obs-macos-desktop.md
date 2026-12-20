@@ -2,7 +2,7 @@
 
 This profile builds the OBS Studio 32.2.2 Qt application on Apple Silicon and
 exercises its real frontend with Robotweax Transport. It extends the
-[macOS module qualification](obs-macos.md); the same pinned OBS and FFmpeg
+[macOS module qualification](obs-macos.md). The same pinned OBS and FFmpeg
 revisions, Robotweax library, and independent Haivision SRT reference peer
 apply. The result is a local test build, not a signed or distributed OBS app.
 
@@ -11,7 +11,7 @@ apply. The result is a local test build, not a signed or distributed OBS app.
 Use the Xcode, CMake, Ninja, pkg-config and Homebrew `openssl@3` prerequisites
 in the macOS integration guide. Check out the pinned OBS and FFmpeg revisions
 into separate directories. The OBS checkout must be dedicated and otherwise
-unmodified; the desktop source preparation uses a hash-guarded plugin selection
+unmodified. The desktop source preparation uses a hash-guarded plugin selection
 and the pinned MPEG-TS lifecycle cleanup described in the
 [Linux desktop guide](obs-desktop.md). Use a fresh work directory:
 
@@ -39,7 +39,7 @@ other prebuilt dependencies, FFmpeg and Robotweax Transport are unchanged, and t
 module-only profile does not use Qt.
 
 The desktop test creates a fresh private macOS Application Support directory
-for every launch. It sets both `HOME` and `CFFIXED_USER_HOME`; macOS Foundation
+for every launch. It sets both `HOME` and `CFFIXED_USER_HOME`. macOS Foundation
 does not necessarily honor `HOME` alone for Application Support. It never reads
 or changes a real OBS profile. The test uses public synthetic media and a
 synthetic passphrase.
@@ -56,7 +56,7 @@ It starts streaming through the Qt frontend's `--startstreaming` option and
 requires moving decoded video and audible audio at an independent encrypted
 SRT receiver. After the receiver is interrupted for eight seconds, it requires
 fresh decoded media from a new receiver without restarting OBS. In a second
-launch, an independent encrypted SRT sender feeds OBS's FFmpeg media source;
+launch, an independent encrypted SRT sender feeds OBS's FFmpeg media source.
 OBS forwards the result through a separate encrypted native SRT output, whose
 video and audio must decode. The process must shut down normally with its
 allocation count no higher than the idle baseline. Build cache, app contents,
@@ -67,14 +67,14 @@ The dedicated macOS CI job enables kernel core dumps in a runner-temporary
 directory and verifies core generation and LLDB symbolization with a small
 crash probe before building OBS. A failed endpoint's recorded PID selects its
 core for LLDB's all-thread backtrace, registers, loaded images and fault-frame
-disassembly. Only text diagnostics are uploaded; binary cores remain on the
-temporary runner. Missing cores or debugger failures are reported explicitly.
+disassembly. The job uploads only text diagnostics. Binary cores remain on the
+temporary runner. The job reports missing cores or debugger failures.
 This captures a reconnect crash without attaching a debugger to the running
 qualification or changing its media deadlines.
 
 The desktop recipe applies `tests/obs/prepare_desktop_swapchain.py` to the
 pinned OBS 32.2.2 OpenGL backend. OBS defers each swap-chain framebuffer update
-to the main queue and adopts the replacement texture only as its last step; an
+to the main queue and adopts the replacement texture only as its last step. An
 update that runs after shutdown has deleted the framebuffer object fails to bind
 it and leaves that texture allocated. Hosted run 43232416015 showed this as an
 intermittent idle allocation count of two, with

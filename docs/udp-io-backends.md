@@ -6,7 +6,7 @@ offload, exist as experimental, default-off Linux build options since pull
 request 398 (merged 2026-11-16). `io_uring` and Registered I/O are not
 implemented. No backend is supported or released, the names of the two
 unimplemented options are provisional, and **no throughput or CPU improvement
-is claimed**; the figures under [Measurements so far](#measurements-so-far)
+is claimed**. The figures under [Measurements so far](#measurements-so-far)
 are observations with stated limits. Items marked *open* need a decision.
 Items marked *assumption* rest on operating-system documentation or platform
 knowledge and have not been tested in this repository. Items marked
@@ -82,7 +82,7 @@ Receive:
    endpoint and an ingress time. *Implemented:* the batched receive path
    samples the clock for each datagram when it is dispatched, as the default
    path does. The sample is therefore the dispatch time, not the arrival
-   time: a datagram late in a batch is stamped later than it arrived, by the
+   time. A datagram late in a batch is stamped later than it arrived, by the
    time spent dispatching those before it. *Open:* the effect on RTT and
    drift estimation has not been measured; kernel receive timestamps would
    remove it.
@@ -254,8 +254,8 @@ running.
   When the buffer ring runs empty the kernel ends the request with `-ENOBUFS`;
   the slice re-arms it. Datagrams wait in the socket receive buffer meanwhile,
   so nothing is lost that the default path would have kept.
-- **Wake-up.** The ring's `eventfd` is watched by the existing readiness
-  watcher, which keeps the scheduler model unchanged. The notification is only
+- **Wake-up.** The existing readiness watcher watches the ring's `eventfd`,
+  which keeps the scheduler model unchanged. The notification is only
   a hint, so a slice always inspects the completion queue. One wake hop per
   burst remains; the saving is in system calls per slice.
 - **Send.** A connection's batch is submitted as linked nonblocking `sendmsg`
@@ -295,8 +295,8 @@ Microsoft's function reference documents the following:
   may name the same one.
 - Payload and remote address must lie in registered buffers. The address
   buffer holds a `SOCKADDR_INET`.
-- Request and completion queues are not synchronized. Access from several
-  threads must be serialized by the caller.
+- Request and completion queues are not synchronized. The caller must
+  serialize access from several threads.
 - Completion notification uses an event or an I/O completion port, chosen when
   the completion queue is created.
 - The interface exists from Windows 8 and Windows Server 2012.
@@ -390,8 +390,8 @@ No numerical improvement is claimed until an isolated comparison passes.
 
 ## Measurements so far
 
-All at the experimental implementation of steps 1 and 2, default build
-against the build with both options. None is an isolated comparison under
+All measurements use the experimental implementation of steps 1 and 2 and
+compare the default build against the build with both options. None is an isolated comparison under
 the [Performance](performance.md) method, and none is a claim.
 
 | Setting | Sender CPU | Receiver CPU |

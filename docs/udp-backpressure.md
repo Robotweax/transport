@@ -9,20 +9,20 @@ thread, changing the wire format, or renegotiating transport features.
 
 An unblocked send still calls UDP directly, with no retry allocation or copy.
 On backpressure, an immutable copy enters a per-connection FIFO. Further DATA
-and FEC preparation pauses until that FIFO drains; incoming control responses
+and FEC preparation pauses until that FIFO drains. Incoming control responses
 can still be queued. Each queued datagram is allocated only when needed and
 released on completion or cancellation. The FIFO accepts at most 128 datagrams,
 with at most 1,500 wire bytes per entry plus bookkeeping and allocator overhead.
-While the FIFO is nonempty, queued ACK and ACKACK controls are replaced by
-the newest control of the same type, and redundant keepalives are omitted.
+While the FIFO is nonempty, the runtime replaces queued ACK and ACKACK controls
+with the newest control of the same type and omits redundant keepalives.
 An unsent NAK is rearmed in the bounded receive loss list before its queued
 marker is replaced. On retry, the marker is discarded and reports are rebuilt
 from losses that still exist. This covers disjoint ranges without reviving
 received or dropped DATA and works even when periodic NAK reports are disabled.
 Fresh ranges still wait for their reorder TTL. Reports larger than one packet
 remain pending for subsequent bounded batches. DATA bytes and nonperiodic
-controls retain FIFO order. Allocation failure or overflow remains terminal;
-overflow preserves the last transient system error when one is available.
+controls retain FIFO order. Allocation failure or overflow remains terminal.
+Overflow preserves the last transient system error when one is available.
 
 Retries use the existing channel scheduler, at most once per millisecond while
 UDP continues to return `would_block`. Repeated receive-driven polls before the
@@ -43,7 +43,7 @@ slot was acknowledged or dropped is canceled, and an acknowledged/replaced
 KMREQ is discarded. This prevents a delayed local retry from reviving expired
 DATA or interfering with a later key rotation. Send-drain waits include queued
 datagrams. Close cancels deferred output after its existing best-effort shutdown
-attempt; it does not leave a transport worker running after close.
+attempt. It does not leave a transport worker running after close.
 
 ## Scope and validation
 
@@ -68,6 +68,6 @@ injects `would_block` before every successful datagram in both directions.
 
 These tests complement the complete CTest suite, sanitizer runs, and black-box
 interoperability tests against the pinned Haivision SRT 1.5.7 reference. Hook
-injection reproduces the error deterministically; it does not claim to reproduce
+injection reproduces the error deterministically. It does not claim to reproduce
 every operating system's socket-buffer saturation behavior. Cross-platform
 kernel-pressure and large-connection load tests remain separate validation.

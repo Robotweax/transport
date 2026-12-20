@@ -30,7 +30,7 @@ Configure one SRT socket as follows:
 in one call.
 
 `srt_listen` and `srt_accept` are invalid on a Rendezvous socket. Both peers
-must use the same address family; mixed IPv4/IPv6 Rendezvous is rejected before
+must use the same address family. Mixed IPv4/IPv6 Rendezvous is rejected before
 handshake traffic.
 
 Blocking and nonblocking connect follow the same terminal success, timeout,
@@ -45,12 +45,12 @@ Responder. These roles are protocol-local and do not imply application sender
 or receiver direction.
 
 Role selection uses the wrapped unsigned 32-bit difference of local minus
-peer cookie: a nonzero difference below 2^31 selects Initiator, above 2^31
-selects Responder. At exactly 2^31 Robotweax uses signed-cookie ordering to
-break the tie. Equal cookies cannot resolve roles. This differs from the
+peer cookie. A nonzero difference below 2^31 selects Initiator, and a
+difference above 2^31 selects Responder. At exactly 2^31 Robotweax uses
+signed-cookie ordering to break the tie. Equal cookies cannot resolve roles. This differs from the
 draft's literal sign-extended 64-bit comparison. The bit-31 rule follows the
 version-scoped Haivision v1.5.4 `srtcore/core.cpp` rendezvous comparison
-(commit `a8c6b65520f814c5bd8f801be48c33ceece7c4a6`); the
+(commit `a8c6b65520f814c5bd8f801be48c33ceece7c4a6`). The
 half-range tie-break is Robotweax policy, not an upstream guarantee.
 
 The Initiator owns HSREQ and optional KMREQ generation. The Responder owns HSRSP
@@ -71,8 +71,8 @@ After one peer is locally connected, a duplicate valid CONCLUSION can trigger
 the final AGREEMENT again so the other peer can complete. A Responder waiting
 for final confirmation may also accept a valid connected-party DATA or control
 packet as evidence and process that first packet after the runtime attaches.
-The [experimental ACP1 profile](experimental-acp1.md) disables this shortcut:
-its Responder requires the authenticated final AGREEMENT proof. Each endpoint
+The [experimental ACP1 profile](experimental-acp1.md) disables this shortcut.
+Its Responder requires the authenticated final AGREEMENT proof. Each endpoint
 verifies its peer proof before publication, and ACP1 async publication waits
 until the protected runtime is attached.
 
@@ -102,7 +102,7 @@ and Responder roles determine key-material message direction, not application
 payload direction.
 
 AES-CTR is the default compatible profile. AES-GCM is available in every
-build and must be selected on both peers; explicit GCM never
+build and must be selected on both peers. Explicit GCM never
 falls back to CTR. Authentication completes before a received packet reaches
 reliability or the application.
 
@@ -112,7 +112,7 @@ rollover use the same per-direction state as Caller/Listener connections.
 SESSIONAUTH version 2 alone remains unsupported. With the explicitly enabled
 experimental ACP1 build and `SRTO_ROBOTWEAX_ACP1_REQUIRED=true`, both peers can
 use cookie-bound version-4 session authentication. Enable ACP1 before combining
-SESSIONAUTH with Rendezvous. This remains experimental; protected connections
+SESSIONAUTH with Rendezvous. This remains experimental. Protected connections
 require matching Robotweax support and never fall back to an unprotected peer.
 
 See [Encryption and key rotation](encryption.md).
@@ -125,7 +125,7 @@ peer maps it to its negotiated 32-bit connection timestamp and TSBPD release
 deadline.
 
 Protocol Initiator/Responder roles do not change timestamp ownership. MPEG-TS
-PCR remains application media metadata; Robotweax never derives SRT timing from
+PCR remains application media metadata. Robotweax never derives SRT timing from
 payload bytes. See [Live timing](live-timing.md).
 
 ## Errors
@@ -154,7 +154,7 @@ Rejected setup does not publish a connected runtime or application payload.
 - Configure sufficient handshake and peer-idle deadlines for the real network.
 - Avoid application retry loops that create overlapping Rendezvous attempts on
   the same endpoint pair.
-- Use a new socket after terminal failure; an existing broken socket is not an
+- Use a new socket after terminal failure. An existing broken socket is not an
   automatic reconnect object.
 - Validate both start orders, both payload directions, and the intended
   encryption/FEC mode in deployment tests.

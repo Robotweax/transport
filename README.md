@@ -1,38 +1,44 @@
 # Robotweax Transport
 
-**Robotweax Transport** is an independent, MIT-licensed C++20 live media transport library engineered for broadcast, video streaming, and real-time networking.
+Robotweax Transport is an independent C++20 live media transport library under the MIT license.
 
-It provides documented backward compatibility with the **SRT 1.5.7** wire protocol (HSv5) and public C API (`<srt/srt.h>`), allowing teams to interoperate with existing SRT endpoints (FFmpeg, GStreamer, VLC, OBS Studio, and TSDuck) while adopting a clean-room codebase built for modern security and broadcast requirements.
+It is backward compatible with the SRT 1.5.7 wire protocol (HSv5) and public C API (`<srt/srt.h>`), and the [compatibility matrix](docs/compatibility.md) documents the extent. It interoperates with existing SRT endpoints such as FFmpeg, GStreamer, VLC, OBS Studio, and TSDuck.
 
 ## Why Robotweax Transport?
 
-- **Permissive MIT License** — Embed cleanly in commercial broadcast appliances, SDKs, and cross-platform applications without copyleft constraints.
-- **Clean-Room C++20 Architecture** — Built from scratch with bounded protocol state, explicit compatibility boundaries, and reproducible automated tests (not a fork of `libsrt`).
-- **Backwards Compatible with SRT 1.5.7** — Familiar public C API (`<srt/srt.h>`), IPv4/IPv6 Caller/Listener/Rendezvous over HSv5, LiveCC/FileCC, and packet-filter FEC. Broadcast and Backup connection groups are built in. Only listener admission is disabled by default.
-- **Extended Security & Crypto Flexibility** — Default AES-CTR plus opt-in **AES-GCM** authenticated payloads, selectable crypto backends (**OpenSSL 3.x** and native **Windows x64 BCrypt**), path MTU / Don't-Fragment reporting, and pinned-key P-256 **peer/group authentication** with offline post-quantum release manifest signing.
-- **Verified Ecosystem Adoption** — Used as the default Windows transport backend in **TSDuck** (`v3.45-4798+`), with documented CI build profiles for FFmpeg, GStreamer, VLC, and OBS Studio.
+- **MIT license.** Commercial broadcast appliances, SDKs, and cross-platform applications can embed the library without copyleft obligations.
+- **Clean-room C++20 code.** Robotweax Transport is written from scratch and is not a fork of `libsrt`. It has bounded protocol state, explicit compatibility boundaries, and reproducible automated tests.
+- **Backward compatible with SRT 1.5.7.** It has the public C API (`<srt/srt.h>`), IPv4/IPv6 Caller/Listener/Rendezvous over HSv5, LiveCC/FileCC, and packet-filter FEC. Broadcast and Backup connection groups are built in. Only listener admission is disabled by default.
+- **More encryption and authentication options.** AES-CTR is the default, and AES-GCM authenticated payloads are opt-in. The crypto backend is OpenSSL 3.x or native Windows x64 BCrypt. The library reports path MTU and Don't-Fragment status. It supports pinned-key P-256 peer and group authentication, and release manifests carry offline post-quantum signatures.
+- **Use in other projects.** TSDuck (`v3.45-4798+`) uses Robotweax Transport as its default Windows transport backend. CI build profiles for FFmpeg, GStreamer, VLC, and OBS Studio are documented.
 
-The project favors explicit compatibility boundaries, bounded protocol state,
-and reproducible tests. It is suitable for developers who want to embed
-SRT-compatible transport, build live media tools, or evaluate an independent
-implementation without depending on implementation-specific C++ internals.
+The library is for developers who want to embed SRT-compatible transport,
+build live media tools, or evaluate an independent implementation without
+depending on implementation-specific C++ internals.
 
 ## Release status
 
-Version **0.5.2** preserves shared-library ABI line `0.5` (exact 97 exported C
-symbols, verified drop-in compatible against `0.5.0` binaries in CI) and adds
-external P-256 ECDSA signer support (for HSM/KMS/enclave keys), PeerAuth flood
-fairness and listener admission stats, order-free PeerAuth configuration,
-monotonic wait primitives immune to wall-clock jumps, opt-in relative install
-RPATH, transport telemetry and IP/UDP max-bandwidth pacing, AES-GCM 16-byte tag
-wire-stats alignment, directional KMREQ and LiveCC/FileCC flow-control fixes,
-MPEG-TS ServiceFilter `PCR_PID == PMT_PID` and Multi-PPS CI gates, and
-automated offline post-quantum release signing (`ML-DSA-87` /
-`SLH-DSA-SHA2-256f`). AES-GCM, ACP1, (on OpenSSL and BCrypt) peer
-authentication, and the MPEG-TS Service Filter are compiled in by default while
-staying runtime opt-in and off by default on new sockets. Connection group
-admission remains disabled by default on listeners. See the
-[release notes](docs/release-notes-0.5.2.md) for details, including the
+Version 0.5.2 keeps shared-library ABI line `0.5`. It exports exactly 97 C
+symbols, and CI verifies drop-in compatibility against `0.5.0` binaries.
+Version 0.5.2 adds:
+
+- external P-256 ECDSA signer support for HSM, KMS, and enclave keys;
+- PeerAuth flood fairness and listener admission statistics;
+- order-free PeerAuth configuration;
+- monotonic waits that wall-clock jumps do not affect;
+- opt-in relative install RPATH;
+- transport telemetry and IP/UDP max-bandwidth pacing;
+- wire statistics that count the 16-byte AES-GCM tag;
+- directional KMREQ and LiveCC/FileCC flow-control fixes;
+- MPEG-TS ServiceFilter `PCR_PID == PMT_PID` and Multi-PPS CI gates;
+- automated offline post-quantum release signing (`ML-DSA-87` /
+  `SLH-DSA-SHA2-256f`).
+
+AES-GCM, ACP1, peer authentication (on OpenSSL and BCrypt), and the MPEG-TS
+Service Filter are compiled in by default. Each is a runtime opt-in and is off
+on new sockets. Connection group admission remains disabled by default on
+listeners. See the [release notes](docs/release-notes-0.5.2.md) for details,
+including the
 [scope of the security review](docs/release-notes-0.5.2.md#security-audit-and-release-scope).
 
 | Axis | Robotweax Transport 0.5.2 |
@@ -46,7 +52,7 @@ admission remains disabled by default on listeners. See the
 | Optional security extensions | AES-GCM, ACP1, and P-256 peer authentication (compiled in by default; runtime opt-in, off by default on new sockets) |
 
 The project version, shared-library ABI, compatible API version, wire
-handshake, and encryption profile are separate version axes. In particular,
+handshake, and encryption profile are separate version axes.
 `srt_getversion()` reports the compatible SRT API target, not the Robotweax
 release number.
 
@@ -65,7 +71,7 @@ for qualified VLC, GStreamer and OBS build profiles and platform limits.
 - LiveCC and FileCC congestion control;
 - AES-CTR with 128-, 192-, or 256-bit keys and runtime key rotation;
 - released, opt-in AES-GCM extension with authenticated payloads;
-- Sender-side MPEG-TS service and PID filtering with PAT/PMT regeneration,
+- sender-side MPEG-TS service and PID filtering with PAT/PMT regeneration,
   live service switching, optional CBR stuffing and per-service statistics;
 - Row, Column, and Matrix packet-filter FEC;
 - Broadcast and Backup connection groups for supported Live use cases;
@@ -73,8 +79,8 @@ for qualified VLC, GStreamer and OBS build profiles and platform limits.
 - static and shared libraries on Linux, macOS, and Windows;
 - CMake package and pkg-config metadata for installed consumers.
 
-Robotweax implements a substantial SRT 1.5.7-compatible surface, but it does
-not claim to be a universal drop-in replacement for every `libsrt` deployment.
+Robotweax implements much of the SRT 1.5.7 API and protocol, but it is not a
+drop-in replacement for every `libsrt` deployment.
 Unsupported features and combinations fail explicitly. Review
 [known limitations](docs/limitations.md) before deployment.
 
@@ -153,8 +159,8 @@ pkg-config --cflags --libs robotweax-srt
 
 The default library name is `robotweax-srt` (`librobotweax-srt` on Unix-like
 systems, `robotweax-srt.dll` for Windows shared builds). Headers live below
-`include/robotweax-srt`; package metadata supplies that include root, preserving
-`#include <srt/srt.h>`. See [installation layouts](docs/building.md#installation-layouts)
+`include/robotweax-srt`. Package metadata supplies that include root, so
+`#include <srt/srt.h>` keeps working. See [installation layouts](docs/building.md#installation-layouts)
 for the optional legacy layout and migration guidance.
 
 ## Public API
@@ -182,15 +188,15 @@ SRTSOCKET socket = srt_create_socket();
 ```
 
 Configure connection-stage options before `srt_bind`, `srt_listen`, or
-`srt_connect`. Select Message or Stream semantics deliberately and use
-`srt_sendmsg2`/`srt_recvmsg2` when message-control metadata is required.
+`srt_connect`. Choose Message or Stream semantics, and use
+`srt_sendmsg2`/`srt_recvmsg2` when you need message-control metadata.
 
 Read the [Integration guide](docs/integration.md),
 [public API compatibility](docs/api-compatibility.md), and
 [socket-option reference](docs/socket-options.md) before porting an existing
 application.
 
-For a continuous MPEG-TS UDP → SRT → UDP relay, start with the
+For a continuous MPEG-TS relay from UDP to SRT and back to UDP, start with the
 [live UDP/SRT bridge demo](docs/udp-srt-bridge.md).
 
 For runnable public-API examples, build the opt-in
@@ -198,12 +204,17 @@ For runnable public-API examples, build the opt-in
 or copy the
 [standalone installed-package consumer](examples/installed-consumer/README.md)
 to validate a downstream CMake integration.
-The three networked demos demonstrate Caller, Listener, and Rendezvous
-operation; Message and Stream I/O; Stream ID; nonblocking epoll usage;
-`srt_sendfile`/`srt_recvfile`; Broadcast and weighted Backup groups with a
-controlled member failover; AES-CTR or opt-in AES-GCM; packet-filter
-configuration; and `srt_bistats` without depending on private implementation
-headers.
+The three networked demos use no private implementation headers. They show:
+
+- Caller, Listener, and Rendezvous operation;
+- Message and Stream I/O;
+- Stream ID;
+- nonblocking epoll usage;
+- `srt_sendfile`/`srt_recvfile`;
+- Broadcast and weighted Backup groups with a controlled member failover;
+- AES-CTR or opt-in AES-GCM;
+- packet-filter configuration;
+- `srt_bistats`.
 
 ## Encryption profiles
 
@@ -270,7 +281,7 @@ their own networks and workloads.
 
 ## Contributing and security
 
-Bug reports and focused changes are welcome. Please read
+Bug reports and focused changes are welcome. Read
 [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. Report
 security issues through the process in [SECURITY.md](SECURITY.md), not a public
 issue.

@@ -23,7 +23,7 @@ The baseline is GStreamer **1.28.7**, commit
 `070125524a8422e29d3b69a372ed4f62fd343ffa`. The CI workflow pins that commit,
 the FFmpeg revision, and the Haivision SRT reference revision independently.
 The Robotweax release and compatible SRT API version remain different
-version axes; `srt.pc` exposes the latter.
+version axes. `srt.pc` exposes the latter.
 
 Prerequisites are a C/C++ toolchain, CMake, OpenSSL 3, Python 3.10 or newer,
 Meson 1.9.1, Ninja, pkg-config, GLib/GIO development files, Flex, and Bison
@@ -96,15 +96,15 @@ export GST_REGISTRY_1_0="$gst_prefix/robotweax-registry.bin"
 ```
 
 Check the `Filename` in both reports. On Linux, inspect `libgstsrt.so` with
-`ldd`; on macOS inspect `libgstsrt.dylib` with `otool -L` and its `LC_RPATH`
-entries with `otool -l`. The qualification peer additionally resolves the
+`ldd`. On macOS inspect `libgstsrt.dylib` with `otool -L` and its `LC_RPATH`
+entries with `otool -l`. The qualification peer also resolves the
 actual loaded `srt_startup` address with `dladdr` and fails if its library
 directory differs from the requested provider. It does not link directly to
 libsrt, so this check follows the plugin's own dependency.
 
 Keep Robotweax and Haivision installations in different prefixes and
 processes. Do not replace the library underneath a prebuilt distribution
-plugin: rebuild against the selected provider's headers and library.
+plugin. Rebuild against the selected provider's headers and library.
 
 A receiver for an ongoing MPEG-TS stream can use:
 
@@ -114,7 +114,7 @@ A receiver for an ongoing MPEG-TS stream can use:
   ! filesink location=received.ts
 ```
 
-GStreamer's `latency` property uses milliseconds; FFmpeg's SRT `latency` URL
+GStreamer's `latency` property uses milliseconds. FFmpeg's SRT `latency` URL
 option uses microseconds. GStreamer's payload option is `payloadsize`, while
 FFmpeg uses `payload_size`. Do not copy an entire FFmpeg query string into a
 GStreamer pipeline without checking its option names and units.
@@ -180,4 +180,4 @@ The baseline does not infer their GStreamer support from the core SRT tests.
 
 The complete `build_and_test.sh` helper verifies every supplied upstream HEAD
 against the qualified pins before creating build output. Use clean dedicated
-checkouts; pin checks identify revisions but do not certify arbitrary local edits.
+checkouts. Pin checks identify revisions but do not certify arbitrary local edits.

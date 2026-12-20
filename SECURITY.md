@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-Robotweax Transport is a pre-1.0 project. Security fixes are provided for the current
-`main` branch and the latest published release line. The cutover from
+Robotweax Transport is a pre-1.0 project. The maintainers provide security fixes
+for the current `main` branch and the latest published release line. The cutover from
 `0.4.x` to `0.5.x` takes effect when the 0.5.0 release and its upgrade
 artifacts are published.
 
@@ -27,8 +27,8 @@ Do not open a public issue for a suspected vulnerability.
 
 Email suspected vulnerabilities to Robotweax GmbH at
 [info@robotweax.ai](mailto:info@robotweax.ai), with the subject
-`Robotweax SRT security report`. This contact is available to new reporters;
-no prior relationship with the maintainers is required.
+`Robotweax SRT security report`. This contact is available to new reporters.
+No prior relationship with the maintainers is required.
 
 Alternatively, use GitHub's **Report a vulnerability** button on the
 repository's [Security advisories page](https://github.com/Robotweax/transport/security/advisories)
@@ -48,8 +48,8 @@ Never send production passphrases, private keys, credentials, unredacted
 packet captures, or confidential application data.
 
 The maintainers will acknowledge the report, reproduce it, determine affected
-versions, and coordinate a fix and disclosure. No fixed response-time or
-embargo guarantee is offered for this pre-1.0 release line.
+versions, and coordinate a fix and disclosure. They offer no fixed
+response-time or embargo guarantee for this pre-1.0 release line.
 
 ## Security model
 
@@ -68,7 +68,7 @@ not a modern password-storage recommendation.
 ### AES-GCM extension
 
 Since 0.2.0, Robotweax Transport also provides a version-pinned authenticated AES-GCM
-extension. It is compiled into every build; the former
+extension. It is compiled into every build. The former
 `ENABLE_AEAD_API_PREVIEW` build option was removed after 0.5.2, and passing
 `-DENABLE_AEAD_API_PREVIEW=OFF` is now a configure error. New sockets
 use AUTO. With encryption configured, two AUTO peers use CTR, but an AUTO
@@ -79,14 +79,14 @@ to CTR.
 
 Starting in 0.5.0, builds also compile in opt-in ACP1 runtime-control
 authentication and (on OpenSSL and Windows BCrypt) pinned-key P-256 peer
-authentication and authenticated `GROUP_BOUND` groups; all remain off by default
+authentication and authenticated `GROUP_BOUND` groups. All remain off by default
 on new sockets. The Stage B security audit for 0.5.0 was a project-owner
-security review, not an independent third-party audit; an independent external
+security review, not an independent third-party audit. An independent external
 security audit is planned for a later release.
 
-The supported algorithms, wire contract, interoperability boundary, and
-deployment limits are documented in [Encryption and key rotation](docs/encryption.md)
-and the [AES-GCM extension contract](docs/aes-gcm-contract.md).
+[Encryption and key rotation](docs/encryption.md) and the
+[AES-GCM extension contract](docs/aes-gcm-contract.md) document the supported
+algorithms, wire contract, interoperability boundary, and deployment limits.
 
 ### Runtime key material
 
@@ -97,21 +97,22 @@ state or enabling clear payload. Authentication failures never publish
 provisional plaintext.
 
 Established-session packets must also match the connection's source endpoint.
-That check limits off-path injection, but it does not authenticate a packet:
-an on-path sender or someone able to spoof the peer endpoint can still submit
+That check limits off-path injection, but it does not authenticate a packet.
+An on-path sender or someone able to spoof the peer endpoint can still submit
 runtime controls and AES-CTR DATA. A single packet that violates the negotiated
 encryption policy is counted and dropped without acknowledging it or refreshing
-peer liveness; it does not terminate the established session. Rejected KMREQs that leave an already secured/securing receive state unchanged
+peer liveness. It does not terminate the established session. Rejected KMREQs
+that leave an already secured/securing receive state unchanged
 are silently discarded. Where a failure KMRSP is sent, responses are limited
 to one per 100 ms per connection. These bounds are not a recovery guarantee. AES-CTR
-still has no payload integrity guarantee; use the opt-in AES-GCM extension
+still has no payload integrity guarantee. Use the opt-in AES-GCM extension
 when authenticated DATA is required.
 
 AES-GCM has one case where rejected packets do end a session. Each receive
 key allows 2^24 (16,777,216) DATA packets whose authentication tag fails to
 verify. When the current receive key for either selector reaches that limit,
 the connection is broken, its key material is erased, and it cannot be
-recovered; the application must connect again. The limit bounds forgery
+recovered. The application must connect again. The limit bounds forgery
 attempts against one key. It also means that an on-path sender, or one able to
 spoof the peer endpoint, can end an AES-GCM connection by delivering that many
 bad packets within one key's lifetime. See
@@ -123,17 +124,17 @@ During caller setup, responses and rejections after induction must match the
 learned cookie. A CONCLUSION response or a rejection with cookie 0 is also
 accepted because deployed listeners omit the echo (see
 [Caller cookie continuity](docs/protocol-edge-cases.md#caller-cookie-continuity)).
-The induction socket ID is not pinned: compatible listeners may
+The induction socket ID is not pinned. Compatible listeners may
 echo the caller ID and then assign a child ID at conclusion. Rendezvous packets
 must match the learned peer cookie, socket ID and flow window. Mismatched or
-out-of-state setup packets are ignored before crypto and metadata processing;
-they do not reset retry budgets. Legitimate early rejections remain supported
+out-of-state setup packets are ignored before crypto and metadata processing.
+They do not reset retry budgets. Legitimate early rejections remain supported
 before peer binding exists. Compatible setup is not cryptographically
 authenticated, and endpoint spoofing before binding remains a protocol limit.
 
-The explicitly enabled, default-off `SRTO_ROBOTWEAX_SESSIONAUTH` extension
+The default-off `SRTO_ROBOTWEAX_SESSIONAUTH` extension
 authenticates session key establishment and runtime KM controls. Both peers
-must support it; enabled sessions do not interoperate with ordinary Haivision
+must support it. Enabled sessions do not interoperate with ordinary Haivision
 peers. See the [wire contract and protection limits](docs/session-authentication.md).
 The standard compatible mode remains unchanged. Its bounded receive-key history
 cannot reject every captured KMREQ after history eviction. GCM authenticates
@@ -154,9 +155,9 @@ and only reuses entries whose full burst has replenished.
 Excess conclusions are dropped before key derivation and normally before
 accepted-socket allocation. If a listen callback enables encryption, the same
 budget is checked after that callback and before crypto construction. Peers
-can retry within their connection timeout; clients sharing a NAT also share
+can retry within their connection timeout. Clients sharing a NAT also share
 the source budget. Existing established connections and plaintext admissions
-are unaffected. These bounds contain listener-local derivation work; they do
+are unaffected. These bounds contain listener-local derivation work. They do
 not guarantee admission during a distributed flood or impose a process-wide
 limit across multiple listeners.
 
@@ -180,8 +181,8 @@ explicit replies in `backlog_rejections_sent` and silent backlog drops in
 Additional members of an existing group do not publish another accept. A
 cookie-valid bonding proposal may proceed without an accept reservation only
 when a live mirror of the proposed remote group already exists within this
-listener or its explicit listener bond. This lookup does not authorize the peer;
-the callback's admission domain and negotiated extension checks still apply.
+listener or its explicit listener bond. This lookup does not authorize the peer.
+The callback's admission domain and negotiated extension checks still apply.
 Unknown bonding groups are dropped before provisional allocation or callbacks.
 Multicast proposals use the exceptional path because their admission key is
 selected by the callback. Before provisional allocation, plaintext proposals
@@ -195,12 +196,12 @@ through group-marked conclusions.
 
 Every group also has a durable membership limit, including pending and connected
 members. The build option `ROBOTWEAX_SRT_MAX_GROUP_MEMBERS` defaults to 64
-(range 1..65536); coordinated multicast additionally retains its 64-member
+(range 1..65536). Coordinated multicast also retains its 64-member
 implementation limit. Enrollment reserves a slot under the group lock before
 transport attachment, including joins that do not publish an accept. Failed
-enrollment leaves the group unchanged; rollback and removal free the slot.
+enrollment leaves the group unchanged. Rollback and removal free the slot.
 Broken members remain charged until removed. This is a per-group limit, not a
-process-wide quota; applications must still bound the number of groups.
+process-wide quota. Applications must still bound the number of groups.
 
 ## Secure integration guidance
 
@@ -245,7 +246,7 @@ domain-separated `SHA384SUMS` (`"Robotweax Release Manifest Signature v1\n"`):
   - PEM SHA-256: `1c456565daab7569e8351ddae79c5f1833630f59954939e28fe1e34798add9b0`
   - SPKI DER SHA-256: `eb3f28bbd3b24732354525a53347dc4e88dd2383508e9a1774c56ffd6190d2aa`
 
-Private signing keys (`*.key.pem`) remain strictly offline on maintainer-owned
+Private signing keys (`*.key.pem`) remain offline on maintainer-owned
 media and are never stored in Git, GitHub Actions secrets, or CI runners.
 
 To verify a signed release locally (requires Python 3 and OpenSSL `>= 3.5`):

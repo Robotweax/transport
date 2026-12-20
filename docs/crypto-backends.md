@@ -2,7 +2,7 @@
 
 OpenSSL 3 is the default cryptographic backend on all platforms. Windows x64
 also supports the native [BCrypt opt-in](windows-bcrypt.md) (`-DROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt`).
-Backend selection is a build-time choice; the SRT wire format, key derivation,
+Backend selection is a build-time choice. The SRT wire format, key derivation,
 key exchange, rotation, and authentication protocols stay the same across
 supported backends.
 
@@ -41,7 +41,7 @@ validate `session_authentication` and `ACP1` against Ubuntu 22.04's OpenSSL
 3.0.2 in CI (`openssl_floor`) so older distribution packages remain covered
 alongside current OpenSSL 3.5+/3.6+ releases. With `ROBOTWEAX_SRT_ENABLE_PQC=AUTO`
 (default) or `ON`, OpenSSL `>= 3.5` is probed for `ML-KEM-768`, `ML-KEM-1024`,
-`X25519`, `P-384`, and `HKDF-SHA384`; when PQC is enabled, `libcrypto >= 3.5` is
+`X25519`, `P-384`, and `HKDF-SHA384`. When PQC is enabled, `libcrypto >= 3.5` is
 recorded in `pkg-config` and CMake package metadata.
 
 The existing [fork and lifecycle boundary](api-compatibility.md) applies to all
@@ -56,8 +56,8 @@ configure time with a migration diagnostic pointing to `openssl` or Windows x64
 Mbed TLS 3.6 LTS reaches upstream end-of-life in March 2027 (see the
 [upstream support policy](https://github.com/Mbed-TLS/mbedtls/blob/development/BRANCHES.md)
 and [PSA migration guide](https://github.com/Mbed-TLS/TF-PSA-Crypto/blob/tf-psa-crypto-1.1.1/docs/1.0-migration-guide.md)),
-and no EOL `3.6.x` dependency is carried past upstream support. Migration to
-Mbed TLS 4.x / TF-PSA-Crypto was explicitly rejected after an empirical
+and no EOL `3.6.x` dependency is carried past upstream support. The project
+rejected migration to Mbed TLS 4.x / TF-PSA-Crypto after an empirical
 evaluation of TF-PSA-Crypto 1.3.0 against Mbed TLS 3.6.7 and OpenSSL 3.5.9
 (macOS ARM64, AppleClang 21.0.0, Release, 1,316-byte SRT payloads) confirmed
 that the PSA cipher/AEAD APIs cannot preserve the library's allocation-free,
@@ -66,15 +66,15 @@ prepared-key packet path:
 - **Default TF-PSA-Crypto 1.3.0:** 16,000 heap allocations (11.74 MB) across
   4,000 AES-256-CTR packets and 48,000 (multipart) / 40,000 (one-shot)
   allocations (23.71 MB) across 8,000 AES-256-GCM seal/open operations, versus
-  0 allocations for Mbed TLS 3.6.7; median single-thread AES-256-CTR cost rose
+  0 allocations for Mbed TLS 3.6.7. Median single-thread AES-256-CTR cost rose
   to 498.9 ns/pkt (2.18x Mbed TLS 3.6.7 at 229.2 ns/pkt, 3.76x OpenSSL 3.5.9 at
   132.6 ns/pkt, and 6.02x Mbed TLS 3.6.7 on 188-byte payloads).
 - **Tuned TF-PSA-Crypto 1.3.0 (`MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS` +
   `MBEDTLS_THREADING_PTHREAD`):** `mbedtls_cipher_setup` (`aes_ctx_alloc`)
   still performs 1 heap allocation (288 B) per packet (4,000 allocations across
   4,000 CTR packets; 8,000 across 8,000 GCM operations) because PSA tears down
-  operation contexts on finish; `MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS` rejects
+  operation contexts on finish. `MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS` rejects
   in-place 1,316-byte AES-CTR (`PSA_ERROR_INVALID_ARGUMENT`, since
-  `1316 % 16 != 0`); and per-packet global PSA key-slot locking degraded
+  `1316 % 16 != 0`). Per-packet global PSA key-slot locking degraded
   4-thread concurrent AES-256-CTR throughput to 4.98x slower than Mbed TLS
   3.6.7 (8.41x slower than OpenSSL 3.5.9).

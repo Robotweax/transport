@@ -14,8 +14,7 @@ The program demonstrates the minimum integration lifecycle:
 
 The networked Message, File, and Connection Group examples remain the source
 for complete connection, data-transfer, and `srt_bistats` flows. Statistics
-require a connection and are deliberately not queried by this network-free
-package probe.
+require a connection, so this network-free package probe does not query them.
 
 ## Build from an install prefix
 
@@ -52,5 +51,5 @@ example `--config Release` and `ctest -C Release`.
 
 If OpenSSL is installed in a nonstandard prefix, pass its normal discovery
 hint, such as `-DOPENSSL_ROOT_DIR=/path/to/openssl`, while configuring the
-consumer. `find_package(RobotweaxSRT CONFIG REQUIRED)` deliberately resolves
+consumer. `find_package(RobotweaxSRT CONFIG REQUIRED)` resolves
 the same OpenSSL and thread dependencies exported by the library package.

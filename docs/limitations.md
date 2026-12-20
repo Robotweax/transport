@@ -10,8 +10,8 @@ with defined errors rather than being silently approximated.
 - The project version is 0.5.2 and the shared-library ABI line is 0.5.
 - Binary compatibility with the 0.1, 0.2, 0.3 or 0.4 ABI is not promised. Rebuild
   applications and dependencies against the 0.5 package.
-- The default compatible API target and `srt_getversion()` value are 1.5.7;
-  they do not report the Robotweax release number.
+- The default compatible API target and `srt_getversion()` value are 1.5.7.
+  They do not report the Robotweax release number.
 - Before 1.0, do not assume binary compatibility across minor ABI lines. The
   draft [stability policy](stability-policy.md) describes the rules from 1.0.
 - The stable installed integration boundary is the public C API. Native
@@ -19,10 +19,10 @@ with defined errors rather than being silently approximated.
 
 ## Compatibility scope
 
-Robotweax implements a substantial SRT 1.5.7-compatible surface, not every
+Robotweax implements much of the SRT 1.5.7 API and protocol, not every
 behavior of every `libsrt` release. Some declarations remain available so an
 application receives a defined unsupported-operation result. Do not infer
-feature support only from the presence of a symbol or enum value; consult the
+feature support only from the presence of a symbol or enum value. Consult the
 [API compatibility](api-compatibility.md) and [Socket options](socket-options.md)
 documents.
 
@@ -49,7 +49,7 @@ downgrade. An integrated HSv5 peer must identify coherently as SRT 1.3.0 or
 newer.
 
 The initial HSv5 discovery exchange contains a version-4 induction value as
-part of the protocol; applications must not interpret that field alone as a
+part of the protocol. Applications must not interpret that field alone as a
 successful HSv4 connection.
 
 ## Encryption boundaries
@@ -74,7 +74,7 @@ the exact peer profile.
 Key-material (KM) rollback protection is bounded. Known duplicate announcements
 can be answered again without reinstalling old keys. Known key material must
 retain its original salt, selector and cipher mode across current receive slots
-and the retired-key history (four generations per key parity); relabelled
+and the retired-key history (four generations per key parity). Relabelled
 material is rejected. Requests containing only retired keys are rejected while
 those generations remain in the history. A captured KM announcement older than
 both histories is indistinguishable from a fresh announcement and can install
@@ -86,32 +86,34 @@ routed by accepted sequence position. If a receiver accepts nothing of an
 entire companion generation, the first packets of the replacement generation
 are ambiguous with late packets of the retired generation. AES-GCM resolves
 this by verifying the tag against the generations the position rules still
-allow; AES-CTR cannot and applies a documented policy until one
+allow. AES-CTR cannot. It applies a documented policy until one
 companion-generation packet is accepted or the companion generation is itself
-retired, so the packets routed before that, at most one key generation, can
-decrypt to wrong bytes without an error. A retired generation is never used once the frontier has advanced half
-the sequence space past its retirement; the receiver relies on the sender
+retired. The packets routed before that, at most one key generation, can
+therefore decrypt to wrong bytes without an error. A retired generation is
+never used once the frontier has advanced half
+the sequence space past its retirement. The receiver relies on the sender
 rotating keys within that distance, as the default refresh rate does.
 
-Control packets, including KM, ACK, NAK, DROPREQ and KEEPALIVE, are not
-authenticated by the protocol. AES-CTR provides payload confidentiality only;
-AES-GCM additionally authenticates protected DATA packets. GCM authentication
+The protocol does not authenticate control packets, including KM, ACK, NAK,
+DROPREQ and KEEPALIVE. AES-CTR provides payload confidentiality only.
+AES-GCM also authenticates protected DATA packets. GCM authentication
 does not extend to these runtime control packets.
 
 Optional [session authentication](session-authentication.md) authenticates
 initial/runtime key material and FEC parity. It requires a passphrase and
-enforced encryption on both Robotweax Caller/Listener peers; Rendezvous is
+enforced encryption on both Robotweax Caller/Listener peers. Rendezvous is
 unsupported. It does not authenticate all ACK/NAK/DROPREQ/SHUTDOWN controls.
 
 File/Stream plus packet-filter FEC is not a supported combination. GCM payloads
-also reserve a 16-byte authentication tag, reducing the application payload
+also reserve a 16-byte authentication tag, which reduces the application payload
 budget relative to AES-CTR for the same MSS and address family.
 
 ## MSS and datagram size
 
-`SRTO_MSS` accepts values from 76 through 1,500 bytes. Jumbo MSS values above
-1,500 are not supported by the fixed receive-datagram storage. A truncated UDP
-datagram is discarded as a whole and is not passed to packet decoding.
+`SRTO_MSS` accepts values from 76 through 1,500 bytes. The fixed
+receive-datagram storage does not support jumbo MSS values above 1,500.
+Robotweax discards a truncated UDP datagram as a whole and does not pass it to
+packet decoding.
 
 The application payload ceiling depends on:
 
@@ -130,9 +132,9 @@ settings and follow the calculations in [Socket options](socket-options.md).
   unsupported on macOS and Windows and may require operating-system privileges.
 - Winsock does not expose a settable IPv6 traffic-class option equivalent to
   `IPV6_TCLASS`. An explicitly configured IPv6 `SRTO_IPTOS` therefore fails on
-  Windows; IPv4 TOS and IPv4/IPv6 TTL remain available.
-- Native socket buffer sizes can be adjusted or doubled by the operating
-  system. Robotweax reports its portable effective SRT values rather than
+  Windows. IPv4 TOS and IPv4/IPv6 TTL remain available.
+- The operating system can adjust or double native socket buffer
+  sizes. Robotweax reports its portable effective SRT values rather than
   promising identical kernel bookkeeping on all platforms.
 
 Always test binding, dual-stack behavior, interface selection, and packaging
@@ -156,22 +158,22 @@ profiles in 0.3:
 - inferring encrypted mixed-implementation group support without an exact
   peer qualification.
 
-Members configured with `SRTO_MESSAGEAPI=false` are accepted by the group
-option setter but do not take part in group receive; group I/O requires the
-message API on every member.
+The group option setter accepts members configured with
+`SRTO_MESSAGEAPI=false`, but they do not take part in group receive. Group I/O
+requires the message API on every member.
 
 When an explicitly closed member still holds complete unread messages, the
 group copies them into bounded receive-only storage (8,192 packets,
 11,927,552 payload bytes, 16 batches, 120 s unread lifetime; see
 [Connection groups](connection-groups.md)). Exceeding a bound or expiry drops
-retained receive data; allocation failure discards the affected batch. The
+retained receive data. Allocation failure discards the affected batch. The
 closed-member copy keeps the earliest complete messages within its packet and
-byte budget and skips individually oversized messages. At group capacity, older
-batches are evicted to make room for newer ones. Receive and readiness inspection
+byte budget and skips individually oversized messages. At group capacity, the
+group evicts older batches to make room for newer ones. Receive and readiness inspection
 check expiry. The group advances past data no remaining path can supply and
 counts the skipped packets in `pktRcvDropTotal`. This receive-side loss does not
 break healthy members or the group send path. Haivision SRT discards a closed
-member's unread data outright; Robotweax retention can preserve a bounded prefix
+member's unread data outright. Robotweax retention can preserve a bounded prefix
 but cannot guarantee delivery after its limits are reached.
 
 Group members retain per-path connection, security, and statistics state.
@@ -185,10 +187,10 @@ lifecycle rules.
 ## Packet-filter FEC scope
 
 The built-in packet filter supports Row, Column, and Matrix FEC for documented
-Live profiles. FEC cannot repair arbitrary loss patterns: recovery depends on
+Live profiles. FEC cannot repair arbitrary loss patterns. Recovery depends on
 geometry, available parity, group expiry, and whether ARQ remains enabled.
 
-Robotweax deliberately accepts `cols` values from 2 through 128. Haivision
+Robotweax accepts `cols` values from 2 through 128. Haivision
 v1.5.7 accepts a wider 16-bit geometry range, but mirroring that range would
 allow a peer configuration to multiply decoder group, bitmap, XOR-buffer, and
 reconstruction allocations. The 128-column ceiling is retained as bounded
@@ -201,7 +203,7 @@ without a traffic-specific geometry. See [Packet-filter FEC](packet-filter.md).
 
 ## Live drift correction
 
-The receiver drift tracer deliberately omits Haivision SRT v1.5.7's RTT term
+The receiver drift tracer omits Haivision SRT v1.5.7's RTT term
 (half of the RTT change since the first sample). Robotweax corrects from the
 lower envelope of arrival samples instead. A constant dispatch offset or
 delay confined to one sampling window leaves the delivery clock unchanged.
@@ -216,7 +218,7 @@ advertises periodic NAK reports. This follows the documented Haivision SRT
 v1.5.7 [Live transmission policy](https://github.com/Haivision/srt/blob/899348d8318eb9a3c5a5b6ec43c4a1114288773a/docs/API/API.md#transmission-method-live).
 The peer's receive policy controls this decision independently of local NAK
 settings and the efficient/aggressive retransmission option. NAK-selected
-retransmissions remain paced and bounded; delayed ACKs alone do not cause a
+retransmissions remain paced and bounded. Delayed ACKs alone do not cause a
 blind DATA probe. Packet-filter loss selection and Sensor's no-ARQ contract
 remain separate policies.
 
@@ -228,7 +230,7 @@ file bytes through a Live socket does not give those bytes the File contract.
 
 FileCC retains NAK and sender-timeout recovery, including the final packet,
 and does not expire data at a Live playout deadline. Use `SRTT_FILE` for reliable
-file transfer; see [File recovery](file-mode.md#retransmission-timeout-and-recovery)
+file transfer. See [File recovery](file-mode.md#retransmission-timeout-and-recovery)
 and [close/drain semantics](file-mode.md#eof-shutdown-and-linger). Peers without periodic
 NAK support retain the existing Live timeout fallback. This is a version-scoped
 policy match, not complete parity with every congestion-control behavior.
@@ -269,7 +271,7 @@ Production users should add:
 
 ## Application responsibilities
 
-Robotweax implements transport behavior; the application still owns:
+Robotweax implements transport behavior. The application still owns:
 
 - endpoint discovery and authorization;
 - passphrase storage, rotation, and redaction;

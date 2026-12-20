@@ -11,7 +11,7 @@ No new OBS transport plugin or URL scheme is required.
 The reproducible qualification profile is headless Linux with Xvfb and Mesa
 software rendering, IPv4 loopback, Live/Message MPEG-TS, H.264 video and AAC
 audio, cleartext and AES-CTR with 128-bit keys. It builds real libobs, media
-source, native SRT output, and software encoders; the test driver uses the
+source, native SRT output, and software encoders. The test driver uses the
 public libobs API. It is not an OBS Studio GUI installer, a binary drop-in
 replacement for an existing distribution, or qualification on other platforms.
 For the separate Qt frontend build and user-facing acceptance procedure, see
@@ -27,7 +27,7 @@ AES-GCM, adverse-network performance, or quantitative A/V synchronization.
 Native SRT output Rendezvous checks have been added to `tests/obs/run_smoke.py`
 (cleartext and AES-128-CTR across dual loopback `127.0.0.1`↔`127.0.0.2` on a
 shared UDP port, because upstream OBS `32.2.2` `obs-ffmpeg-srt.h:511` parses
-`localport` but binds `htons(port)` to the remote URL port); live runtime
+`localport` but binds `htons(port)` to the remote URL port). Live runtime
 verification of these newly added Rendezvous cases is pending CI runner
 execution. FFmpeg media-source Rendezvous remains unsupported upstream in
 FFmpeg `3acec0a1` (`libavformat/libsrt.c:488`).
@@ -74,7 +74,7 @@ JOBS=4 tests/obs/build_and_test.sh \
 Use a fresh work directory. This builds and installs namespaced shared
 Robotweax with opt-in `srt.pc`, the OBS-specific shared FFmpeg profile, OBS,
 and the separate reference peer. It then runs the actual media modules under
-Xvfb. `evidence/results.txt` contains successful test groups; failures remain
+Xvfb. `evidence/results.txt` contains successful test groups. Failures remain
 nonzero even though the output is also logged. Build logs, peer logs and
 decoded-frame hashes are retained for diagnosis. CI uploads only these
 diagnostics, not OBS, FFmpeg, x264 or other third-party binaries.
@@ -93,18 +93,18 @@ cmake --build /path/to/obs-build --parallel 4
 cmake --install /path/to/obs-build
 ```
 
-The standard [FFmpeg smoke profile](ffmpeg-integration.md) is intentionally
+The standard [FFmpeg smoke profile](ffmpeg-integration.md) is
 smaller and is not sufficient for OBS. This profile installs shared avcodec,
 avformat, avdevice, avfilter, avutil, swscale and swresample, along with the
 software codecs and fixture filters used by the qualification.
-PNG decoding and image demuxers are enabled for OBS desktop interface assets;
-this does not make the profile a general-purpose FFmpeg build.
+PNG decoding and image demuxers are enabled for OBS desktop interface assets.
+This does not make the profile a general-purpose FFmpeg build.
 
 The `REVISION` make variable is FFmpeg's supported version-string input. For
 this pinned snapshot it preserves the source `RELEASE` baseline (`8.0.git`)
 and commit identity. OBS's version finder cannot parse a shallow checkout's
 default `git-YYYY-MM-DD-HASH` string. This is not a claim that the snapshot is
-a released FFmpeg version; component ABI versions remain unchanged.
+a released FFmpeg version. Component ABI versions remain unchanged.
 
 ## Build adaptations and provenance
 
@@ -117,7 +117,7 @@ OBS version remains `32.2.2`.
 OBS's `FindLibsrt.cmake` searches for `libsrt.pc` and library names `srt` or
 `libsrt`. Robotweax's opt-in metadata is `srt.pc` and its namespaced library
 is `librobotweax-srt`. The helper therefore validates pkg-config provenance
-and explicitly supplies `Libsrt_LIBRARY` and `Libsrt_INCLUDE_DIR`; setting
+and explicitly supplies `Libsrt_LIBRARY` and `Libsrt_INCLUDE_DIR`. Setting
 `PKG_CONFIG_PATH` alone is insufficient. Each FFmpeg component's metadata
 must also resolve to the selected FFmpeg installation.
 
@@ -130,11 +130,11 @@ them. It changes no plugin implementation. Keep this checkout separate from
 one used to build a complete OBS desktop package.
 
 The qualification CMake hook supplies POSIX `<netdb.h>` and `<arpa/inet.h>`
-includes explicitly for `obs-ffmpeg`: its SRT adapter uses the corresponding
+includes explicitly for `obs-ffmpeg`. Its SRT adapter uses the corresponding
 declarations without including those headers itself. Robotweax's installed
 header contract is not expanded to emulate incidental transitive includes.
 The hook also restores isolated runtime library paths after OBS's target
-helpers set their defaults. `ENABLE_NEW_MPEGTS_OUTPUT` stays enabled; its
+helpers set their defaults. `ENABLE_NEW_MPEGTS_OUTPUT` stays enabled. Its
 existing build requires librist even though RIST is not exercised here.
 
 These conclusions were derived from the pinned OBS revision's
@@ -149,7 +149,7 @@ No upstream implementation, tests, or internal transport design is copied
 into Robotweax. The libobs test driver is independently authored against the
 public OBS headers `libobs/obs.h`, `obs-source.h`, and `obs-service.h`.
 The test driver's stop ordering also follows the public output lifecycle,
-cross-checked against `libobs/obs-output.c` at that same revision: it does
+cross-checked against `libobs/obs-output.c` at that same revision. It does
 not issue another forced stop after an output has become inactive.
 FFmpeg version-string handling was checked against `Makefile` and `ffbuild/version.sh` at
 the pinned FFmpeg revision.
@@ -175,7 +175,7 @@ The smoke suite requires:
 
 Observed video/audio confirms media delivery, not pixel-perfect re-encoding,
 audio fidelity, frame-perfect A/V sync, or lossless delivery during abrupt
-teardown. Native output restart is driven explicitly through libobs; this
+teardown. Native output restart is driven explicitly through libobs. This
 does not establish all GUI reconnect policies. Consult the canonical
 [compatibility boundary](compatibility.md) before widening the profile.
 

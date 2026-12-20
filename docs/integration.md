@@ -1,10 +1,10 @@
 # Integration guide
 
-This guide describes the stable integration surface of Robotweax Transport 0.5.2.
+This guide describes the stable integration API of Robotweax Transport 0.5.2.
 It assumes the library has been installed or provided through a package built
 as described in [Building and installing](building.md).
 
-## Select the public surface
+## Select the public headers
 
 For the SRT socket API, include:
 
@@ -82,7 +82,7 @@ Many options are connection-stage or pre-bind settings. Apply them before
 - Rendezvous or connection-group settings.
 
 Check every setter result. Unsupported options return `SRT_ERROR` with a
-defined last-error value; Robotweax does not silently approximate an
+defined last-error value. Robotweax does not silently approximate an
 unsupported setting. Consult [Socket options](socket-options.md) for types,
 sizes, valid ranges, and mutability.
 
@@ -142,11 +142,11 @@ startup ordering, role resolution, and failure behavior.
 Live/Message mode preserves application message boundaries. Use `srt_sendmsg2`
 and `srt_recvmsg2` when you need `SRT_MSGCTRL` sequence, source-time, TTL, or
 group metadata. Initialize send controls with `srt_msgctrl_init()`. On receive,
-message-control fields are outputs: their previous values do not restrict the
-call. Group receives additionally read `grpdata` and `grpdata_size` as the
-caller-provided metadata buffer and its capacity; initialize those two fields
+message-control fields are outputs. Their previous values do not restrict the
+call. Group receives also read `grpdata` and `grpdata_size` as the
+caller-provided metadata buffer and its capacity. Initialize those two fields
 before receiving from a group. Single-socket receives ignore them. Successful
-receives write `srctime`, `pktseq`, and `msgno`; group receives also report
+receives write `srctime`, `pktseq`, and `msgno`. Group receives also report
 metadata through the documented buffer contract.
 
 File/Stream mode is an ordered byte stream. Reads and writes may be partial,
@@ -154,21 +154,21 @@ and a zero-byte receive after buffered data is drained represents stream EOF.
 Loop until the requested byte count has been processed. The `srt_sendfile()`
 and `srt_recvfile()` helpers provide blocking path/offset adapters.
 
-Do not mix Message and Stream assumptions. In particular, a small Message
-receive buffer must not be treated like a partial Stream read. See
+Do not mix Message and Stream assumptions. In particular, do not treat a small
+Message receive buffer like a partial Stream read. See
 [File/Stream mode](file-mode.md).
 
 ## Blocking, nonblocking, and readiness
 
 `SRTO_SNDSYN` and `SRTO_RCVSYN` select synchronous behavior. Send and receive
-timeouts bound blocking calls. In nonblocking mode, retryable results are
-reported through the SRT last-error API.
+timeouts bound blocking calls. In nonblocking mode, the SRT last-error API
+reports retryable results.
 
 For event-driven applications, use the complete `srt_epoll_*` family. Register
 the desired event mask, drain edge-triggered readiness until the operation is
 retryable, and release the epoll handle with `srt_epoll_release()`.
 
-`OUT` reports available send capacity; a larger message can still return
+`OUT` reports available send capacity. A larger message can still return
 `SRT_EASYNCSND` while some packet slots are free. That failed send records a
 low epoch so a later capacity notification can produce another `OUT` edge.
 Group `OUT` watches also retain member buffer-fill epochs, and a pending
@@ -201,7 +201,7 @@ application requires authenticated payloads, evaluate the AES-GCM extension.
 
 Since 0.2.0, Robotweax Transport provides a version-pinned AES-GCM extension.
 It is compiled into every build, and `SRTO_CRYPTOMODE` is available as a
-pre-connection option. Releases up to 0.5.2 could be built without it; do not
+pre-connection option. Releases up to 0.5.2 could be built without it. Do not
 mix such a package with this one in a dependency graph.
 
 The installed CMake target propagates the compile definition. Do not manually
@@ -274,6 +274,6 @@ A listen callback admitting a group member must authorize it and set a nonzero
 returning success. Returning zero alone rejects the group member, unlike the
 Haivision callback contract. Use `SRTO_ROBOTWEAX_PEERGROUP` only as proposed
 peer metadata, never as proof of authorization. Later members must match the
-application's admission domain. Ordinary non-group callbacks are unaffected;
-listeners without a callback use the documented automatic group admission.
+application's admission domain. Ordinary non-group callbacks are unaffected.
+Listeners without a callback use the documented automatic group admission.
 See [group admission](connection-groups.md) for the complete domain contract.

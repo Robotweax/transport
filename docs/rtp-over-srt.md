@@ -2,8 +2,8 @@
 
 This document defines the tested carriage profile for transporting RFC 2250 §2
 RTP/MPEG-TS datagrams over Robotweax Transport's existing Live Message API without
-SRT wire-protocol extensions, summarizes verified interoperability boundaries
-against pinned Haivision SRT `v1.5.7`, and outlines the bounded external
+SRT wire-protocol extensions. It summarizes verified interoperability boundaries
+against pinned Haivision SRT `v1.5.7` and outlines the bounded external
 dual-path merge pattern.
 
 **Qualification baselines:**
@@ -60,8 +60,8 @@ This document does **not** claim:
 
 ## 1. Single-leg carriage contract
 
-Carry **one complete RTP datagram** (RTP header plus payload, without outer
-IP/UDP headers) in **one SRT Live Message** using `srt_sendmsg2` and
+Carry one complete RTP datagram (RTP header plus payload, without outer
+IP/UDP headers) in one SRT Live Message using `srt_sendmsg2` and
 `srt_recvmsg2`. Do not rewrite RTP headers, strip padding, repacketize TS
 packets, or split a single RTP datagram across multiple SRT messages.
 
@@ -85,35 +85,35 @@ srt_setsockflag(sock, SRTO_ROBOTWEAX_NPD_POLICY, &npd, sizeof(npd));
 
 Additional receiver requirement:
 
-- Pass a receive buffer of **at least `1,456` bytes** (or the full configured
-  maximum message size, e.g. `2,048` bytes) to `srt_recvmsg2`. Never pass a
-  `1,316`-byte buffer when a peer might transmit `1,328`-byte RTP datagrams;
-  see the Haivision silent-truncation boundary below.
+- Pass a receive buffer of at least `1,456` bytes (or the full configured
+  maximum message size, for example `2,048` bytes) to `srt_recvmsg2`. Never
+  pass a `1,316`-byte buffer when a peer might transmit `1,328`-byte RTP
+  datagrams. See the Haivision silent-truncation boundary below.
 - `SRTO_PAYLOADSIZE` is **not** negotiated during the SRT handshake. Both ends
   must be provisioned with explicit matching sizes. Never rely on
   `SRTO_PAYLOADSIZE=0`.
-- Keep `SRTO_ROBOTWEAX_NPD_POLICY` set to `OFF` (its default): NPD targets
+- Keep `SRTO_ROBOTWEAX_NPD_POLICY` set to `OFF` (its default). NPD targets
   raw aligned 188-byte MPEG-TS and reduces the `SRTO_PAYLOADSIZE` ceiling by
   one byte when enabled.
-- Treat `SRT_MSGCTRL.srctime` as a process-local monotonic clock; it is not a
+- Treat `SRT_MSGCTRL.srctime` as a process-local monotonic clock. It is not a
   wall-clock timestamp and must not be compared directly against packet capture
   timestamps or RTP media timestamps.
-- If the sender runs in SRT **Listener** mode and interoperates with a
-  Haivision `v1.5.7` **Caller**, allow a short post-`srt_accept()` settle delay
-  (e.g. `25 ms`) before transmitting single-packet or non-continuous bursts;
-  see §3.
+- If the sender runs in SRT Listener mode and interoperates with a
+  Haivision `v1.5.7` Caller, allow a short post-`srt_accept()` settle delay
+  (for example `25 ms`) before transmitting single-packet or non-continuous
+  bursts. See §3.
 
 ## 2. Size trap and MTU / overhead accounting
 
-Seven 188-byte MPEG-TS packets equal `1,316` bytes **before** RTP — exactly
+Seven 188-byte MPEG-TS packets equal `1,316` bytes **before** RTP, exactly
 the stock SRT Live default (`SRT_LIVE_DEF_PLSIZE`). Adding a minimal 12-byte
-RTP header makes the SRT message **`1,328` bytes**, exceeding the default by
+RTP header makes the SRT message `1,328` bytes, which exceeds the default by
 12 bytes.
 
 Header overheads for Live DATA packets (no AES-GCM tag, no FEC header):
 
-- **IPv4:** `20 B` IPv4 + `8 B` UDP + `16 B` SRT DATA = **`44 B`**
-- **IPv6:** `40 B` IPv6 + `8 B` UDP + `16 B` SRT DATA = **`64 B`**
+- **IPv4:** `20 B` IPv4 + `8 B` UDP + `16 B` SRT DATA = `44 B`
+- **IPv6:** `40 B` IPv6 + `8 B` UDP + `16 B` SRT DATA = `64 B`
 
 | Profile | TS pkts | RTP payload (B) | IPv4 packet (B) | IPv6 packet (B) | Fits 1,500 B MTU | Fits 1,350 B tunnel | Fits 1,280 B IPv6 min |
 | --- | :---: | ---: | ---: | ---: | :---: | :---: | :---: |
@@ -148,17 +148,17 @@ By default on Linux, neither Robotweax Transport (with default
 `SRTO_ROBOTWEAX_DONTFRAG = 0`) nor Haivision `v1.5.7` sets `IP_PMTUDISC_DO`
 (`Don't Fragment` forced). Over a routed `1,350`-byte egress hop, sending
 `1,328`-byte RTP (`1,372`-byte IPv4) triggered one ICMP Fragmentation Needed
-(`MTU=1350`) message, after which Linux's default `IP_PMTUDISC_WANT` silently
+(`MTU=1350`) message. After that, Linux's default `IP_PMTUDISC_WANT` silently
 fragmented every subsequent SRT packet into two IPv4 fragments (`DF=0`) with
 zero SRT API error (`1,500 → 3,000` frames in `v0.3.7`; `374/400` sender/receiver
 fragments on a `200`-packet probe in `v0.5.0`). The `1,140`-byte (6-TS) profile
 passed the same hop with zero fragmentation (`max_ip=1,184 B`, `DF=1`).
 
-An accepted `SRTO_PAYLOADSIZE` socket option only enforces the local API limit;
-it does not verify path MTU. To fail visibly instead of fragmenting silently,
+An accepted `SRTO_PAYLOADSIZE` socket option only enforces the local API limit.
+It does not verify path MTU. To fail visibly instead of fragmenting silently,
 verify the path with captures or enable the opt-in Don't-Fragment socket option
 (`SRTO_ROBOTWEAX_DONTFRAG = 1`, `PRE_BIND`, default `0`) and monitor
-`SRTO_ROBOTWEAX_PMTU_STATS` (`ROBOTWEAX_SRT_PMTU_STATS_V1`), which counts
+`SRTO_ROBOTWEAX_PMTU_STATS` (`ROBOTWEAX_SRT_PMTU_STATS_V1`). That option counts
 datagrams refused with `EMSGSIZE` / `WSAEMSGSIZE` (dropped as lost without
 breaking the connection) alongside `dontfrag_active`, `last_refused_bytes`, and
 `last_system_error`. On `v0.5.0` over the same `PMTU=1350` hop, enabling
@@ -172,13 +172,13 @@ and `0` fragments. See [Socket options](socket-options.md) and
 
 Single-leg transfers passed across all four provider pairings (`rw→rw`,
 `rw→hv`, `hv→rw`, `hv→hv`) and both caller/listener orientations with explicit
-equal `SRTO_PAYLOADSIZE`. The following boundary behaviors were verified across
-`v0.3.7` and `v0.5.0` (noting where `v0.5.0` aligned with Haivision `v1.5.7`)
-and must be accounted for by applications:
+equal `SRTO_PAYLOADSIZE`. Applications must account for the following boundary
+behaviors, which were verified across `v0.3.7` and `v0.5.0` (noting where
+`v0.5.0` aligned with Haivision `v1.5.7`):
 
 | Boundary | Robotweax Transport | Haivision SRT `v1.5.7` | Operational guidance |
 | --- | --- | --- | --- |
-| `1,328 B` sent to default `1,316 B` RX with `1,316 B` buffer | **Truncates** to `1,316 B`, consumes packet, and returns `1316` with no API error (matching `v1.5.7` when buffer `>=` local `SRTO_PAYLOADSIZE`; Live socket and group buffers `<` the selected receiver’s `SRTO_PAYLOADSIZE` fail unconsumed with `SRT_EINVALMSGAPI`) | **Silently truncates** to `1,316 B`, consumes packet, returns `1316` with no API error (logs `copied only 1316/1328 bytes`) | Always set explicit `SRTO_PAYLOADSIZE` on both peers and pass `>=1,456 B` RX buffers |
+| `1,328 B` sent to default `1,316 B` RX with `1,316 B` buffer | **Truncates** to `1,316 B`, consumes packet, and returns `1316` with no API error (matching `v1.5.7` when buffer `>=` local `SRTO_PAYLOADSIZE`; Live socket and group buffers `<` the selected receiver's `SRTO_PAYLOADSIZE` fail unconsumed with `SRT_EINVALMSGAPI`) | **Silently truncates** to `1,316 B`, consumes packet, returns `1316` with no API error (logs `copied only 1316/1328 bytes`) | Always set explicit `SRTO_PAYLOADSIZE` on both peers and pass `>=1,456 B` RX buffers |
 | `SRTO_PAYLOADSIZE = 0` (single IPv4 Live socket, `MSS=1500`, no encryption or FEC) | `0` pre-connect; `1,456 B` when connected (matches `v1.5.7`; `v0.3.7` returned `1,316 B`) | `0` pre-connect; `1,456 B` when connected | Never use `0`; always pass an explicit byte size |
 | `SRTO_TRANSTYPE = SRTT_LIVE` after `SRTO_PAYLOADSIZE` | Resets `SRTO_PAYLOADSIZE` to `1,316 B` | Resets `SRTO_PAYLOADSIZE` to `1,316 B` | Always set `SRTO_TRANSTYPE` first |
 | IPv6 `SRTO_PAYLOADSIZE = 1456` (`MSS=1500`) | Clamps to `1,436 B` (64 B overhead) | Leaves readback at `1,456 B`; `hv→hv` IPv6 self-dropped `1,456 B` in `6/6` probes | Cap IPv6 payload at `<= 1,436 B` |
@@ -192,44 +192,44 @@ and must be accounted for by applications:
 Redundant RTP-over-SRT delivery duplicates packets **after** RTP packetization
 so both independent SRT Live sessions carry identical SSRC, RTP sequence
 numbers, timestamps, and payload bytes. De-duplication, reordering, conflict
-detection, and deadline management belong in a **bounded external gateway
-adapter** outside the SRT core:
+detection, and deadline management belong in a bounded external gateway
+adapter outside the SRT core:
 
 - **Independent identity spaces:** Deduplicate by `(generation, extended_rtp_seq)`
   using RFC 3550 16-bit rollover extension (`34.50 s` per wrap at `1,899.70 pps`),
   **never** by SRT sequence number.
 - **Separate time and packet bounds:** Size both explicitly for the measured
-  packet rate; do not inherit another vendor's constants blindly. At
+  packet rate. Do not inherit another vendor's constants blindly. At
   `20 Mbit/s` CBR TS (`7 TS = 1,328 B` RTP, `1,899.70 pps`), a `1,024`-packet
-  window spans **`539.03 ms`** (observed cutoff: `1,023 pkts / 538.2–539.0 ms`
-  across `v0.3.7` and `v0.5.0` runs), while `750 ms` of skew requires **`1,425`
-  packets** (`~1.85 MB`).
+  window spans `539.03 ms` (observed cutoff: `1,023 pkts / 538.2–539.0 ms`
+  across `v0.3.7` and `v0.5.0` runs), while `750 ms` of skew requires `1,425`
+  packets (`~1.85 MB`).
 - **Fail closed on ambiguous identity:** A sender restart (changed SSRC or
   discontinuous sequence jump) must not silently splice old and new epochs.
   Either reject unexpected SSRCs (`reject`) or require an explicit, logged
   confirmation sequence (`confirm-N`) before incrementing `generation`.
 - **Exact-byte conflict detection:** Keep a bounded post-emission byte history
-  ring (e.g. `4,096` packets) alongside the reorder buffer. If the second leg
+  ring (for example `4,096` packets) alongside the reorder buffer. If the second leg
   delivers differing bytes for the same `(generation, extended_rtp_seq)`, count
   and alarm on the conflict. Never report a conflicted stream as hitless or
   assume the earliest copy is authoritative.
 - **Bandwidth budgeting and shared bottlenecks:** Dual-path doubles base wire
   rate (`20.85 → 41.71 Mbit/s` IPv4 at `20 Mbit/s` TS, before ARQ). On an
   oversubscribed shared `30 Mbit/s` bottleneck, single-leg SRT ran lossless
-  while dual-path surged to `~52.3 Mbit/s` offered load with severe losses on
+  while dual-path rose to `~52.3 Mbit/s` offered load with severe losses on
   both `failover` (`2,955–5,163` missed / `9,498` in `v0.3.7`) and `merge`
   (`1,429–1,656` missed / `9,498`, `+300 ms` delay across `v0.3.7` and
   `v0.5.0`).
 - **`SRTO_MAXBW` vs latency stalls:** Unthrottled `SRTO_MAXBW=-1` can mask an
   `800 ms` single-leg outage with `0` SRT drops by bursting retransmissions at
-  up to `1 Gbit/s`, hiding a `~707 ms` end-to-end delivery stall (`max ~848 ms`
-  vs `~133 ms` merged). Under a realistic `1.25×` rate cap (`26 Mbit/s`), SRT
+  up to `1 Gbit/s`, which hides a `~707 ms` end-to-end delivery stall
+  (`max ~848 ms` vs `~133 ms` merged). Under a realistic `1.25×` rate cap (`26 Mbit/s`), SRT
   drops late packets via `TLPKTDROP` and merge recovers `100%` of the gap from
   the healthy leg with `0 ms` steady-state delay.
 - **Compare against single-leg and failover honestly:** For mild random loss
   (`2%`), single-leg SRT ARQ recovers without dual-path cost. For asymmetric
   links where the fast leg fails and returns, simple silence-triggered
-  `failover` stays stuck on the slow leg (`+200 ms`), whereas `merge` returns
+  `failover` stays on the slow leg (`+200 ms`), whereas `merge` returns
   to the fast leg once the gap is filled. For simultaneous dual-leg outages,
   merge bounds queue age and reports the exact unrecoverable sequence range.
 
@@ -267,8 +267,8 @@ in-order delivery, so an unrecovered loss would head-of-line-block a leg
 indefinitely rather than handing off cleanly to the other leg.
 
 Instead, each leg's SRT latency (`--latency-a-ms`, `--latency-b-ms`) bounds
-that leg's independent ARQ recovery window, while the receiver's unified
-**`90 kHz` RTP-timestamp playout clock** (`--playout-mode rtp-ts`, the default)
+that leg's independent ARQ recovery window. The receiver's unified
+`90 kHz` RTP-timestamp playout clock (`--playout-mode rtp-ts`, the default)
 anchors to the lower envelope of arrivals across both legs and schedules
 merged output at `t_base + (rtp_ts - rtp_ts_base) / 90000 + playout_delay_ms`.
 Sizing `--playout-delay-ms` to cover `max(latency_a, latency_b) + skew_margin`
@@ -282,7 +282,7 @@ single-leg outages.
 Gate B regression comparisons.
 
 `--max-window-pkts` (default `2,048`) must cover the packet rate multiplied by
-`--playout-delay-ms`; `2,048` packets at `300 ms` is about `6,800` packets/s.
+`--playout-delay-ms`. `2,048` packets at `300 ms` is about `6,800` packets/s.
 A faster stream keeps a steady output, but the receiver releases the oldest
 packet early for each one that overflows the window, which shortens the
 effective playout delay. `playout_window_evictions` in the stats and
@@ -290,14 +290,14 @@ effective playout delay. `playout_window_evictions` in the stats and
 
 ### Stream restarts and timestamp discontinuities
 
-The receiver fails closed by default (`--reanchor reject`): packets from a new
-SSRC, and packets whose RTP timestamp is more than `--max-ts-jump-ms` (default
-`10,000`) away from the playout clock, are rejected until the gateway is
-restarted. With `--reanchor confirm`, `--reanchor-confirm-pkts` (default `8`)
-consecutive sequence numbers on the new SSRC, or on a new timestamp base of
-the same SSRC, start a new generation: buffered packets are flushed, the
-playout clock is re-anchored, and an `ssrc_reanchor` event is logged (with
-equal `old_ssrc` and `new_ssrc` for a timestamp re-base). The run may be
+The receiver fails closed by default (`--reanchor reject`). It rejects packets
+from a new SSRC, and packets whose RTP timestamp is more than
+`--max-ts-jump-ms` (default `10,000`) away from the playout clock, until the
+gateway is restarted. With `--reanchor confirm`, `--reanchor-confirm-pkts`
+(default `8`) consecutive sequence numbers on the new SSRC, or on a new
+timestamp base of the same SSRC, start a new generation. The receiver flushes
+buffered packets, re-anchors the playout clock, and logs an `ssrc_reanchor`
+event (with equal `old_ssrc` and `new_ssrc` for a timestamp re-base). The run may be
 assembled from both legs, so a loss on one leg during confirmation does not
 delay it. A single packet with a wild timestamp is rejected under either
 policy.
@@ -311,8 +311,8 @@ authentication rejection with `--fail-on-auth-reject`.
 
 ### Security, dual-stack, and operational controls
 
-- **Encryption and P-256 Peer Authentication:** Supports cleartext, AES-CTR
-  (`--crypto ctr --passphrase-env VAR`), AES-GCM (`--crypto gcm`), and P-256
+- **Encryption and P-256 Peer Authentication:** The gateway supports cleartext,
+  AES-CTR (`--crypto ctr --passphrase-env VAR`), AES-GCM (`--crypto gcm`), and P-256
   Peer Authentication (`--peer-auth hybrid-psk|passwordless` with
   `--peer-auth-key-file` or `--peer-auth-key-env`, plus
   `--peer-auth-trusted-file` or per-leg `--peer-auth-trusted-a/b`). On
@@ -334,9 +334,9 @@ authentication rejection with `--fail-on-auth-reject`.
   `--maxrexmitbw-a/b`, `--bind-a/b`, `--bind-device-a/b`, `--stream-id-a/b`,
   `--passphrase-env-a/b`, `--peer-auth-trusted-a/b`).
 - **`v0.5.2` wire pacing, DF, and telemetry:** `--maxbw-include-ipudp` enables
-  `SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP`; `--dont-fragment` enables
+  `SRTO_ROBOTWEAX_MAXBW_INCLUDE_IPUDP`. `--dont-fragment` enables
   `SRTO_ROBOTWEAX_DONTFRAG` and monitors `SRTO_ROBOTWEAX_PMTU_STATS` with a
-  rate-limited `alarm_pmtu_oversize_drop` event; periodic stats and Prometheus
+  rate-limited `alarm_pmtu_oversize_drop` event. Periodic stats and Prometheus
   output export `SRTO_ROBOTWEAX_TRANSPORT_TELEMETRY` (`wire_bytes_sent`,
   `maxrexmitbw_throttled_packets`, `maxrexmitbw_deferred_bytes`,
   `pacer_late_wake_resets`).

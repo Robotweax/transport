@@ -66,7 +66,7 @@ total sent wire bytes = unique sent wire bytes + retransmitted wire bytes + sent
 ```
 
 The parity terms are zero without FEC. Sent parity packets are exposed as
-`pktSndFilterExtra*`; the public API has no separate parity-byte field.
+`pktSndFilterExtra*`. The public API has no separate parity-byte field.
 
 Received FEC parity counts toward total received traffic and
 `pktRcvFilterExtra*`, even when the parity packet carries the wire
@@ -87,7 +87,7 @@ or receiver loss observation.
 Mbit/s, or zero without an arrival-rate sample. It does not estimate the link
 capacity carried by peer ACKs and may be zero on a send-only socket.
 `pktCongestionWindow` reports the FileCC window when available and otherwise
-the configured flow window; Live mode does not report a fixed 1,000-packet
+the configured flow window. Live mode does not report a fixed 1,000-packet
 reference window. These fields remain partial compatibility metrics and
 should not be used as a link-capacity estimate.
 
@@ -121,7 +121,7 @@ arrival.
 ## Buffer state
 
 Sender and receiver queue state use fixed-size samplers. Moving averages are
-time-weighted over a one-second window; a long sampling gap restarts the
+time-weighted over a one-second window. A long sampling gap restarts the
 average from current state.
 
 - `srt_bstats` and `srt_bistats(..., instantaneous = 0)` report moving values,
@@ -141,8 +141,8 @@ The v1.5.7 public layout has no separate fields, so `pktSndDrop*` and
 
 For TLPKTDROP, a sender increment means that the packet aged beyond the
 negotiated sender-drop deadline, measured from its first transmission, while
-it was still unacknowledged, so the
-sender removed its retained copy from the send/retransmission buffer and will
+it was still unacknowledged. The sender therefore removed its retained copy
+from the send/retransmission buffer and will
 no longer retransmit it. The sender also emits a DROPREQ for the abandoned
 sequence range. A packet can already have been accepted by the UDP socket and
 remain in a kernel qdisc or elsewhere on the path when this happens. Such a
@@ -186,10 +186,10 @@ authentication protects parity, both directions count the full 40-byte
 authentication envelope on each accepted parity datagram.
 
 A reconstructed source can increment unique receive without incrementing
-physical DATA receive: a newly accepted source increases `pktRecvUnique*` and
+physical DATA receive. A newly accepted source increases `pktRecvUnique*` and
 `byteRecvUnique*`, but reconstruction alone does not increase `pktRecv*` or
 `byteRecv*`. The unique byte accounting adds the same per-packet header allowance
-to the accepted source payload; it is not evidence of another datagram on the
+to the accepted source payload. It is not evidence of another datagram on the
 wire. Do not infer received parity bytes by subtracting unique receive bytes
 from total receive bytes, or multiply filter packet counts by a fixed payload
 size to obtain an exact byte count.
@@ -206,11 +206,11 @@ increment unique receive, delivery, FEC supply, or application-byte success
 counters.
 
 Key rotation itself does not reset traffic statistics. Clear interval counters
-explicitly through the snapshot API when measuring a new phase.
+through the snapshot API when measuring a new phase.
 
 ## Interpretation limits
 
-Statistics are a compatible observation surface, not a stable representation
+Statistics are a compatible observation API, not a stable representation
 of internal classes or scheduler decisions. Applications should:
 
 - prefer counter relationships over one absolute field;
@@ -227,14 +227,14 @@ See [Public API compatibility](api-compatibility.md),
 
 Statistics remain readable on a BROKEN socket while it retains its connection
 runtime, including while the application drains buffered receive messages.
-Closing the socket ends that statistics lifetime; this does not retain full
-statistics in the bounded closed-handle history.
+Closing the socket ends that statistics lifetime. The bounded closed-handle
+history does not retain full statistics.
 
 ## RTT provenance and group statistics
 
 Before any RTT observation, the estimator starts at 100 ms RTT and 50 ms
-variation; `msRTT` alone cannot distinguish that initial estimate from a sample.
-Use `robotweax_srt_rtt_data_v1` for observed-state and sample provenance; see
+variation. `msRTT` alone cannot distinguish that initial estimate from a sample.
+Use `robotweax_srt_rtt_data_v1` for observed-state and sample provenance. See
 [API compatibility](api-compatibility.md). Optional
 [standby RTT](standby-rtt-foundation.md) is a separate monitoring snapshot and
 does not replace ordinary RTT or sender authority.

@@ -1,7 +1,7 @@
 # Null packet deletion (draft contract)
 
 **Status: experimental implementation, first included in release 0.3.4.** NPD is
-available through the private options below, default OFF. Codec, socket policy,
+available through the private options below and is OFF by default. Codec, socket policy,
 Caller/Listener negotiation, encrypted DATA, FEC, retransmission, pacing input
 accounting and counters are integrated. Identifiers remain provisional and
 unregistered. This is not a supported feature or a RIST compatibility claim.
@@ -59,8 +59,8 @@ The caller fails setup in every case.
 A listener that ignores the offer answers with ordinary SRT and admits the
 caller. The caller then rejects that answer and sends one SHUTDOWN to the
 listener's socket, so the listening application's connection ends at once
-instead of lingering until its peer-idle timeout. The packet is best effort;
-if it is lost the listener falls back to that timeout. No other rejection path
+instead of lingering until its peer-idle timeout. The packet is best effort.
+If it is lost, the listener falls back to that timeout. No other rejection path
 sends it.
 
 *Open:* a caller-side fallback value that offers NPD and continues with
@@ -94,10 +94,10 @@ The stats structure is 32 bytes: two `uint32_t` fields (`abi_version`, always
 `ROBOTWEAX_SRT_NPD_STATS_VERSION` = 1, and `active`, 0 or 1), followed by three
 `uint64_t` fields: `deleted_units`, `restored_units`, `malformed_payloads`.
 Deleted units count successfully queued messages, including messages later
-dropped by the sender; restored units count uniquely accepted source packets,
+dropped by the sender. Restored units count uniquely accepted source packets,
 including FEC recovery. Malformed counts failed NPD validation after decryption.
 An unconnected socket returns version 1 with other fields zero. Supply at least
-`sizeof(ROBOTWEAX_SRT_NPD_STATS_V1)`; undersized getters fail without a partial
+`sizeof(ROBOTWEAX_SRT_NPD_STATS_V1)`. Undersized getters fail without a partial
 write. These fields do not extend or change `SRT_TRACEBSTATS`.
 
 
@@ -119,7 +119,7 @@ for connections that negotiate OFF.
 
 The HSv5 CONFIG command is `0x7f19`. INDUCTION is unchanged. The record is
 emitted only with a CONCLUSION that carries HSREQ or HSRSP, after the existing
-private records in canonical order. Content is exactly 8 bytes (2 words):
+private records in canonical order. The content is exactly 8 bytes (2 words):
 
 | Offset | Bytes | Value |
 | --- | --- | --- |
@@ -135,14 +135,14 @@ connection. The caller activates NPD only on an exact echo.
 - An OFF listener rejects a CONCLUSION that carries a valid offer. The caller
   would abandon setup without an echo, so admitting it would hand the listening
   application a connection that is already closed at the other end.
-- With policy OFF NPD content validity is not enforced. An invalid record is
-  ignored like an unknown record; the enclosing extension chain must still be
+- With policy OFF, NPD content validity is not enforced. An invalid record is
+  ignored like an unknown record. The enclosing extension chain must still be
   valid.
 - A REQUIRED listener rejects a CONCLUSION without a valid offer.
 - A REQUIRED caller that receives no echo fails setup, sends SHUTDOWN to the
   listener that admitted it, and closes.
 - Under REQUIRED, an echo that differs from the offer fails setup. An OFF
-  caller ignores an unsolicited record, preserving unknown-record behavior.
+  caller ignores an unsolicited record, which preserves unknown-record behavior.
 - Under a non-OFF policy, wrong magic, an unknown version, nonzero flags or
   reserved bytes, a wrong size, a duplicate record or a missing CONFIG bit fail
   negotiation. The decoder retains a bounded validity flag so OFF can ignore
@@ -150,9 +150,10 @@ connection. The caller activates NPD only on an exact echo.
 
 Offers and echoes are cached for handshake retries and cannot change within one
 transaction. With [session authentication](session-authentication.md), the
-caller repeats the record in AGREEMENT and the listener ignores inconsistent
-retries, requiring a matching confirmation before publishing the connection. A handshake that cannot hold the record
-within its MSS budget fails encoding; it is never truncated.
+caller repeats the record in AGREEMENT. The listener ignores inconsistent
+retries and requires a matching confirmation before it publishes the
+connection. A handshake that cannot hold the record within its MSS budget fails
+encoding. It is never truncated.
 
 A missing or invalid required record is rejected with `SRT_REJ_ROGUE` (invalid
 handshake parameters), as is a valid offer to an OFF listener. The caller fails
@@ -203,10 +204,10 @@ Restoration happens after decryption and authentication and before application
 delivery. A restored payload obeys the same local size rules as an ordinary
 received payload of that length.
 
-A malformed payload is handled like DATA that failed authentication: it is not
+A malformed payload is handled like DATA that failed authentication. It is not
 delivered or acknowledged, increments the private malformed counter and the
 existing undecryptable counter, and does not refresh peer liveness. The
-connection continues; subsequent DATA can expose the missing sequence to ARQ.
+connection continues. Subsequent DATA can expose the missing sequence to ARQ.
 
 ## Interaction with other features
 
@@ -221,17 +222,17 @@ connection continues; subsequent DATA can expose the missing sequence to ARQ.
   and parity XOR area must all accommodate `P + 1 + T` protected bytes.
   Parity payloads contain that full XOR area plus the existing four-byte FEC
   header and, when enabled, the session-authentication v2 parity overhead.
-  These sizes must fit the negotiated MSS budget; increasing only the
+  These sizes must fit the negotiated MSS budget. Increasing only the
   decoder buffer is insufficient. For an unchanged `P` of 1,316 bytes, the
   protected capacity is 1,317 bytes without GCM or 1,333 bytes with GCM,
-  making parity one byte larger than without NPD. Parity size is fixed at
+  which makes parity one byte larger than without NPD. Parity size is fixed at
   this capacity even when source units are deleted, so NPD does not reduce
   FEC bytes.
 - **ARQ.** Loss reports, ACKs and retransmission are unchanged.
 - **Pacing.** The input-rate estimate keeps observing the application payload
   before deletion, while the average packet size observes wire payloads. The
   pacing budget therefore retains the application's nominal input rate after
-  null runs. The prefix remains part of wire pacing cost; identical wall-clock
+  null runs. The prefix remains part of wire pacing cost. Identical wall-clock
   delivery times are not guaranteed.
   Explicit `SRTO_MAXBW` and `SRTO_INPUTBW` values keep their meaning.
 - **Statistics.** For negotiated NPD, source wire-byte counters count protected
@@ -246,8 +247,8 @@ connection continues; subsequent DATA can expose the missing sequence to ARQ.
 ## Alternative considered
 
 The [experimental compiled packet filters](experimental-filters.md) binding
-could carry NPD as a named filter. It was not chosen for version 1: that
-binding rejects encryption and session authentication, and it reserves 23
+could carry NPD as a named filter. It was not chosen for version 1 because
+that binding rejects encryption and session authentication, and it reserves 23
 bytes of payload capacity for its own framing.
 
 ## Out of scope for version 1
@@ -279,7 +280,7 @@ sources in reverse order across a key change, and then request the old source.
 The repair must preserve the original encryption-key selector and ciphertext
 (including the GCM tag), restore ordered bit-exact delivery, and leave counters
 unchanged on late originals or duplicate repairs. Key exchange is explicitly
-acknowledged in these deterministic fixtures; it does not simulate key-message
+acknowledged in these deterministic fixtures. They do not simulate key-message
 loss.
 
 A separate 24-case delayed-response matrix covers CTR/GCM, all three key sizes,
@@ -289,7 +290,7 @@ compressed and full-size passthrough payloads, then drains the queue. It checks
 ordered bit-exact delivery, repeated key changes, exact deletion/restoration
 counts, zero malformed or undecryptable packets, and no too-late drops. The
 100 ms cases must exercise the sender's bounded key-use pause. These fixtures
-delay rotation responses after successful setup; they do not combine delayed
+delay rotation responses after successful setup. They do not combine delayed
 key exchange with DATA loss, FEC or network reordering. The codec tests cover 3,279 deletion/retention combinations and every prefix across
 payload lengths through 1,504 bytes. The dedicated fuzz targets are
 `fuzz_null_packet_deletion` and `fuzz_handshake_decode`.
@@ -309,7 +310,7 @@ The runner records commands, binary SHA-256 hashes, source/parity byte counts,
 DATA payload hashes and handshake extension records. Comparisons exclude
 per-connection socket IDs, timestamps, cookies and initial sequence numbers.
 The deterministic corpus contains canonical nulls, real TS-shaped packets and
-non-canonical nulls; it is not a capture of a deployed broadcast stream.
+non-canonical nulls. It is not a capture of a deployed broadcast stream.
 
 A local macOS/OpenSSL run passed 20 separate-process cases using the pinned
 Haivision public-API peers at `899348d8318eb9a3c5a5b6ec43c4a1114288773a`
@@ -325,13 +326,14 @@ A local macOS/MbedTLS 3.6.7 build also passed the focused NPD suite and all
 recovery matrix passed with both providers. The Mbed TLS backend has since been
 removed (see [crypto backends](crypto-backends.md)), so that configuration can no
 longer be reproduced on current sources.
-The separate-process runner records each candidate binary hash in `report.json`;
-its current wire comparisons use clear DATA, while native tests exercise both
+The separate-process runner records each candidate binary hash in `report.json`.
+Its current wire comparisons use clear DATA, while native tests exercise both
 cipher modes. These results cover local macOS builds, not other platforms.
 
 For the 84,224-byte synthetic corpus, source DATA payload bytes fell from
 84,224 to 45,184 in each direction. With row FEC, parity payload bytes increased
-from 21,120 to 21,136 (16 parity packets), confirming the added prefix capacity.
+from 21,120 to 21,136 (16 parity packets), which confirms the added prefix
+capacity.
 These are payload-byte measurements, not an end-to-end network bandwidth claim.
 
 ### Supplied streams and burst scheduling
@@ -341,9 +343,9 @@ the deterministic corpus. The runner reads 1,316-byte application messages,
 retains a partial final message, checks bit-exact delivery in both directions
 with and without row FEC, and compares source bytes against an independent
 length oracle. It records the input SHA-256 and application byte count. A
-stream without canonical nulls is valid: its NPD source size grows by one byte
+stream without canonical nulls is valid. Its NPD source size grows by one byte
 per message. Use short clips that complete within the runner's eight-second
-process timeout. Input/output copies remain in the evidence directory; do not
+process timeout. Input/output copies remain in the evidence directory. Do not
 commit private captures.
 
 A local FFmpeg 9.0.2 MPEG-2/TS run passed all eight self-peer cases:
@@ -358,7 +360,7 @@ ffmpeg -f lavfi -i testsrc2=size=160x90:rate=25 -t 1 \
 
 The generated clip had 122,764 bytes (SHA-256
 `a8d27a52288547f2949ed6e1d98383a782536be63e593aa06113425968758abf`).
-NPD source DATA payloads totaled 51,982 bytes in each direction; row-FEC parity
+NPD source DATA payloads totaled 51,982 bytes in each direction. Row-FEC parity
 payloads changed from 30,360 to 30,383 bytes. This is a generated muxed stream,
 not a deployed broadcast capture, and counts payload bytes rather than total
 network traffic. Different FFmpeg versions can produce different input bytes.
@@ -367,14 +369,14 @@ The deterministic `npd_burst_after_null_run_preserves_sender_schedule` test
 sends sixteen all-null messages, then queues eight full-size passthrough
 messages. It compares actual pacer release deadlines with NPD OFF, permitting
 only the extra prefix's serialization time. This checks the sender scheduling
-model; operating-system wake-up and end-to-end delivery jitter still require
+model. Operating-system wake-up and end-to-end delivery jitter still require
 platform measurements.
 
 ### Linux and released OFF/OFF comparison
 
 The Linux qualification uses Ubuntu 26.10 ARM64 on Docker/LinuxKit, GCC 15.3.0,
 OpenSSL 4.0.3, and a Release build with AEAD preview and warnings-as-errors.
-The source revision is `0906db09a3bceeae626ca7eaab225bd6fb9a89c4`; the released
+The source revision is `0906db09a3bceeae626ca7eaab225bd6fb9a89c4`. The released
 baseline is v0.3.2 at `e45d0edd346e5c427d85e4c3b1ac605c81a23397`.
 The Ubuntu image is pinned to
 `sha256:93e29beff5257b2cdf1c024d831f6d2997e53655a653ff76a811fc9e6564a719`,
@@ -385,14 +387,14 @@ rerun after installing the static-link dependencies below. This includes the
 20 focused NPD native cases, the 855-case Python harness (with platform-specific
 skips), and the public-API self-peer wire test. All 16 separate-process
 qualification cases passed, including the eight released OFF/OFF comparisons.
-These results qualify this Linux ARM64 container environment; they do not cover
+These results qualify this Linux ARM64 container environment. They do not cover
 native Windows, physical network interfaces or deployed broadcast streams.
 
 Inside that image, install `g++-15 cmake make libssl-dev python3 git pkg-config`
-and `libjitterentropy3-dev zlib1g-dev libzstd-dev`. The latter packages are
-needed by the OpenSSL 4 static-link package-consumer check.
-Use an actual Git checkout: the CI-classification tests inspect its tracked
-tree. Configure and run the candidate with:
+and `libjitterentropy3-dev zlib1g-dev libzstd-dev`. The OpenSSL 4 static-link
+package-consumer check needs the latter packages.
+Use an actual Git checkout, because the CI-classification tests inspect its
+tracked tree. Configure and run the candidate with:
 
 ```sh
 CC=gcc-15 CXX=g++-15 cmake -S . -B build-npd-linux \
@@ -432,7 +434,7 @@ passed on source `d2a3ca2a3748171d426375ef33cfcdff0ae20410`:
 | Windows 11 ARM64 | BCrypt | 21 NPD, 166 runtime and 3 rotation cases; 8 wire cases passed |
 
 These were Release builds with MSVC 19.51.36260 and AEAD preview enabled.
-This evidence covers the listed configurations and loopback traffic; it does
+This evidence covers the listed configurations and loopback traffic. It does
 not establish Win32, Debug, Windows ARM64/OpenSSL or physical-network timing
 qualification.
 
@@ -449,7 +451,7 @@ architectures match. It runs the NPD, rotation and transport-runtime native
 partitions plus eight separate-process wire cases per configuration. Artifacts
 retain the tested commit, architecture, CMake dependency details, native logs,
 wire reports and binary hashes for 14 days. The other backend workflow jobs
-are skipped in this mode; repository permissions remain read-only.
+are skipped in this mode. Repository permissions remain read-only.
 
 The first Windows run exposed a test-fixture pacing assumption: one poll did
 not always drain source DATA queued behind parity before the fixture announced
@@ -470,8 +472,8 @@ endpoint adapter (private Lab)
 uses Backup/Broadcast groups, which this NPD contract rejects. Its
 source generator (private Lab)
 creates a synthetic H.264/AAC test pattern without an explicit constant mux
-rate. The reviewed tracked tree contains no MPEG-TS media file or NPD profile;
-the documented media fixtures are generated, not deployed broadcast captures.
+rate. The reviewed tracked tree contains no MPEG-TS media file or NPD profile.
+The documented media fixtures are generated, not deployed broadcast captures.
 This finding does not inventory private or externally retained captures.
 
 The assessment recommended a separate Caller/Listener profile, preserving
@@ -482,16 +484,16 @@ the existing frozen group matrix and its validators:
   rates, and record the resolved policy and NPD statistics at both ends.
 - Accept a hashed operator-supplied clip, or generate an explicitly labelled
   constant-rate MPEG-TS source with a measured canonical-null inventory. Include
-  null runs followed by full-size payload bursts; record source pacing.
+  null runs followed by full-size payload bursts. Record source pacing.
 - Reuse the isolated router and capture infrastructure for separately declared
   baseline and impairment cases. Retain original failures and verify cleanup.
 - Independently verify restored bytes and ordering, prefix/deletion counts,
   DATA/FEC/ARQ wire-byte totals, capture completeness and measured sender and
-  receiver timing. Declare measurement thresholds before executing the matrix;
-  an internally valid archive alone is not an NPD acceptance result.
+  receiver timing. Declare measurement thresholds before executing the matrix.
+  An internally valid archive alone is not an NPD acceptance result.
 
 The Lab's two-host executor (private Lab)
-is also group-based and needs supplied endpoint configuration; it is not a
+is also group-based and needs supplied endpoint configuration. It is not a
 ready-made NPD physical-network test. This assessment changed no Lab code and
 launched no Lab or cloud workload. Docker logical-path evidence and a genuine
 deployed-stream corpus remain distinct qualification requirements.
@@ -499,7 +501,7 @@ deployed-stream corpus remain distinct qualification requirements.
 ### Subsequent local Lab qualification
 
 Lab PR #387 (private) implements
-that separate profile on `srt/npd-qualification`; it remains a draft and is not
+that separate profile on `srt/npd-qualification`. It remains a draft and is not
 merged. The retained results (private Lab)
 qualify SRT commit `b06cde38704e21d2c4a152343ca972fe5b1dda9a` in a fixed,
 unencrypted 16-case Docker kernel-netem matrix: both Caller/Listener data
@@ -514,11 +516,11 @@ FEC, retransmissions and control traffic, fell from 1,068,264 to 633,470
 (40.7%). This stuffing-dependent result does not predict deployed savings.
 The largest paired increase in maximum delivery delay was 8.09 ms, within the
 predeclared 100 ms bound. An initial invalid engineering run is retained and
-documented; it exposed an oversized implicit UDP buffer request in the Lab
+documented. It exposed an oversized implicit UDP buffer request in the Lab
 peer, corrected by explicitly requesting 1 MiB without changing host settings.
 
 This is additional synthetic, single-host Linux Docker evidence. Release
-acceptance remains unset; deployed-stream captures, physical hosts and the
+acceptance remains unset. Deployed-stream captures, physical hosts and the
 other qualification requirements below remain separate. No main branch was
 merged and no cloud resources were provisioned.
 
@@ -526,15 +528,15 @@ A subsequent run with stronger capture and netem validation (private Lab)
 is incomplete: 14/16 cases and 6/8 comparisons passed. One case did not
 exercise reordering. In another, the final source packet was absent from the
 receiver-side capture, was not retransmitted, and only 801/802 messages were
-delivered before closure. This has not been attributed specifically to NPD;
-a deterministic final-packet-loss comparison with NPD OFF and ON is needed.
+delivered before closure. This has not been attributed specifically to NPD.
+A deterministic final-packet-loss comparison with NPD OFF and ON is needed.
 The failed run is retained, no cases were replaced, and the Lab PR remains
 draft. The earlier successful run does not close this later qualification gap.
 
 The subsequent 32-case deterministic tail-loss diagnosis (private Lab)
 found matching completion and delivered-message counts in all 16 OFF/ON pairs,
-in both data directions. Interior loss recovered through ARQ; an uncovered
-lost final packet remained missing with either NPD policy; a complete final
+in both data directions. Interior loss recovered through ARQ. An uncovered
+lost final packet remained missing with either NPD policy. A complete final
 four-packet FEC row repaired its lost last packet. This isolates shared
 finite-stream tail-loss behavior under the tested settings, not an NPD-specific
 regression. The peer, shutdown grace and transport defaults were unchanged.
@@ -549,7 +551,7 @@ and length/SHA256 receipts recovered all 32 declared positive cases, including
 last-media, end-marker and receipt loss. All 16 negative controls prevented
 sender success when receipts were blocked or a marker digest was corrupted.
 The peer deadline is five seconds with at most 32 end markers. Both peers must
-understand this application protocol; it does not change raw MPEG-TS behavior,
+understand this application protocol. It does not change raw MPEG-TS behavior,
 SRT defaults, or the original peer and failed matrix. Deployed captures and release acceptance remain separate work.
 
 
@@ -560,7 +562,7 @@ observed loss and reordering. Content receipts arrived within 667 ms of the
 scheduled last media message, inside the five-second window. Original media
 SRT DATA bytes fell 40.7%, with end markers, receipts and parity accounted
 separately. The initial attempt remains invalid due to an incorrect validator
-bound for reverse parity; the corrected full attempt is separately sealed.
+bound for reverse parity. The corrected full attempt is separately sealed.
 This requires completion-aware peers and does not qualify deployed captures,
 physical WANs, encryption or arbitrary raw-TS receivers. The original v1
 incomplete results remain unchanged, and neither main branch was merged.
@@ -571,13 +573,13 @@ passed 32 cases and 16 OFF/ON pairs across two unchanged public captures.
 Original media SRT DATA savings were 68.1962% for the high-stuffing Italian
 capture and 0.0349% for the low-stuffing Freeview capture, excluding
 retransmissions, parity, completion traffic and lower-layer headers. Both
-sources already fail strict decoding; replay preserved their complete bytes
+sources already fail strict decoding. Replay preserved their complete bytes
 and decoder outcomes, without claiming clean media. The short final Italian
-TS message was included. Replay uses each capture's PCR-endpoint average rate;
+TS message was included. Replay uses each capture's PCR-endpoint average rate.
 Freeview's 287.903 ms deviation from a linear source schedule remains explicit.
 An initial incomplete Freeview attempt is retained with capture drops, a
 transient diagnostic mismatch and a router-readiness race. A dedicated capture
-buffer and atomic readiness fix preceded a new full matrix; no assertions or
+buffer and atomic readiness fix preceded a new full matrix. No assertions or
 individual cases were replaced. A clean real-source fixture, live encoder
 integration and release acceptance remain separate requirements.
 
@@ -587,8 +589,8 @@ now passes strict source admission: 245 MPEG-2 video frames and 451 MP2 audio
 frames decode without diagnostics. Its compressed packet hashes match ordered
 selections from the Italian source, while remultiplexing regenerates TS tables,
 PIDs, timestamps and 8 Mb/s stuffing. The pinned recipe reproduces identical
-bytes. This admission stage preceded the separate replay matrix below;
-unchanged-capture/live-encoder qualification is not claimed. Earlier failed
+bytes. This admission stage preceded the separate replay matrix below.
+Unchanged-capture/live-encoder qualification is not claimed. Earlier failed
 source admissions remain unchanged.
 
 The subsequent separate derived-fixture replay (private Lab)
@@ -599,10 +601,10 @@ All impaired cases observed loss and reordering with zero capture kernel drops.
 Original media SRT DATA bytes fell 73.6828%, excluding retransmissions, parity,
 completion traffic, control and lower-layer headers. This saving reflects the
 fixture's regenerated 8 Mb/s stuffing, not the original encoder output.
-The longest receipt delay was 676.923 ms; the largest paired increase in maximum
+The longest receipt delay was 676.923 ms. The largest paired increase in maximum
 media delivery delay was 15.096 ms, within the declared bounds. This qualifies
-local derived-fixture transport with completion-aware peers and offline decode;
-live encoder/player integration and release acceptance remain separate work.
+local derived-fixture transport with completion-aware peers and offline decode.
+Live encoder/player integration and release acceptance remain separate work.
 
 ## Qualification required before broader support claims
 

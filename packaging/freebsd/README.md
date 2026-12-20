@@ -4,13 +4,13 @@
 GitHub's archive of the `v0.5.2` tag (`Robotweax-transport-v0.5.2_GH0.tar.gz`),
 pinned by `distinfo`. That archive's tree is identical to the pinned source
 revision `0b8b60e12790be13a0065166e0e1c3eb26e15a38` recorded in
-`../source-0.5.2.json`; CI checks this on every run.
+`../source-0.5.2.json`. CI checks this on every run.
 
 The port installs the namespaced layout below `/usr/local`: headers in
 `include/robotweax-srt`, `librobotweax-srt.so.0.5`, the `RobotweaxSRT` CMake
 package and `libdata/pkgconfig/robotweax-srt.pc`. A `post-patch` step moves the
-pkg-config file from `lib/pkgconfig` to `libdata/pkgconfig` as hier(7) requires;
-the relative path keeps the `${pcfiledir}`-based prefix correct. It uses base
+pkg-config file from `lib/pkgconfig` to `libdata/pkgconfig` as hier(7) requires.
+The relative path keeps the `${pcfiledir}`-based prefix correct. It uses base
 OpenSSL (`USES=ssl`) and installs alongside `net/srt` without touching its files.
 The port pins `ROBOTWEAX_SRT_ENABLE_PQC=ON` on FreeBSD 15+ (where base OpenSSL
 is 3.5 or later) and `ROBOTWEAX_SRT_ENABLE_PQC=OFF` on FreeBSD 14 (where base
@@ -35,7 +35,7 @@ runner and runs `qualify-freebsd.sh`. The script:
    consumers in `../tests`, installs Haivision's `srt` package, reruns the
    consumers, removes Robotweax and reruns the Haivision consumer.
 
-The package is retained as `robotweax-srt-0.5.2-freebsd<major>-amd64.pkg` and
+CI retains the package as `robotweax-srt-0.5.2-freebsd<major>-amd64.pkg`. It
 installs with `pkg add`.
 
 ## Before publication
@@ -44,7 +44,7 @@ This is a prototype, not a port in the FreeBSD ports tree, and no FreeBSD
 package repository is published. Before submitting it to FreeBSD Bugzilla:
 
 - keep `MAINTAINER` (`freebsd-ports@robotweax.ai`) pointed at a monitored
-  address: FreeBSD sends it port bug reports and update requests;
+  address, because FreeBSD sends it port bug reports and update requests;
 - run `portlint -AC` and a clean `poudriere testport` on every supported release
   and architecture; CI covers amd64 only;
 - after each release, update `DISTVERSION`, `distinfo` (`make makesum`) and

@@ -24,18 +24,18 @@ directory:
 ```
 
 The Robotweax checkout must be clean, including non-ignored untracked files.
-Its commit is captured before building and checked again during packaging; use
-a work directory outside that checkout. Commit local changes before building a
-source-identified preview.
+The build captures the checkout's commit before building and checks it again
+during packaging. Use a work directory outside that checkout. Commit local
+changes before building a source-identified preview.
 
 The strict Windows module and real Qt desktop SRT smoke tests must pass before
 the ZIP is made. The resulting files are in `C:/build/robotweax-obs-preview/preview/`:
 
-- `Robotweax-OBS-32.2.2-Windows-x64-preview.zip` — portable runtime and bundled
+- `Robotweax-OBS-32.2.2-Windows-x64-preview.zip`: portable runtime and bundled
   license notices.
-- `MANIFEST.json` — per-file SHA-256 hashes, selected Robotweax source commit,
+- `MANIFEST.json`: per-file SHA-256 hashes, selected Robotweax source commit,
   pinned OBS commit, dependency release, and selected SRT DLL hash.
-- `SHA256SUMS.txt` — SHA-256 of the ZIP.
+- `SHA256SUMS.txt`: SHA-256 of the ZIP.
 
 Check the ZIP hash before extraction:
 
@@ -49,16 +49,17 @@ Expand-Archive $zip -DestinationPath C:/test/robotweax-obs-preview
 ```
 
 The hash from `Get-FileHash` must match `SHA256SUMS.txt`. The ZIP contains
-`portable_mode.txt` at its root; OBS keeps its configuration in that extracted
+`portable_mode.txt` at its root. OBS keeps its configuration in that extracted
 tree. Do not copy its files into an existing OBS installation. The packager
 rejects a non-32.2.2 pinned OBS source, absent license/runtime inputs, an
 incorrect Robotweax DLL, or a second `srt.dll`. It excludes test peers, build
 symbols and the test's private `config` directory. The ZIP is deterministic
-for identical inputs, and its embedded manifest is verified after writing.
+for identical inputs, and the packager verifies its embedded manifest after
+writing.
 
 ## Physical Windows acceptance
 
-The CI desktop smoke runs on a hosted Windows runner; it does not establish
+The CI desktop smoke runs on a hosted Windows runner. It does not establish
 hardware or production readiness. On a physical Windows x64 machine, extract
 the ZIP into a fresh directory and verify:
 

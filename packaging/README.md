@@ -14,8 +14,8 @@ product tag so the tag can trigger qualification of that archived commit.
 ## Historical 0.3.0 publication
 
 The 0.3.0 recipes selected immutable product commit `607d0034b7977f1e5003c98c42cc934bbdf9d431`, not the
-moving checkout. The downloaded GitHub archive contains 643 regular files;
-all contents and executable bits match Git. Archive SHA-256:
+moving checkout. The downloaded GitHub archive contains 643 regular files.
+All contents and executable bits match Git. The archive SHA-256 is
 `6c6d19458838248a6c95153e8907334e6c16826c041d4e204f57b73a1750cb5c`.
 
 The [0.3.0 qualification record](qualification-0.3.0.md) and
@@ -32,17 +32,17 @@ older release records remain unchanged. No vcpkg registry, PPA or COPR is publis
 - Use the distinct package name `robotweax-srt` and namespaced install layout.
   Do not overwrite Haivision headers, libraries, `srt.pc` or package entries.
 - Export `RobotweaxSRT::srt` and `robotweax-srt.pc`. Public headers are below
-  `include/robotweax-srt`; consumers obtain include paths from package metadata.
+  `include/robotweax-srt`. Consumers obtain include paths from package metadata.
 - Use OpenSSL from the package manager. Starting in 0.5.0, package builds use
   the default CMake feature set (AES-GCM, ACP1, and P-256 peer authentication
-  compiled in, all runtime opt-in and off by default on new sockets); BCrypt
+  compiled in, all runtime opt-in and off by default on new sockets). BCrypt
   remains a Windows SDK opt-in. Do not bundle third-party application binaries.
-- State `ROBOTWEAX_SRT_ENABLE_PQC` in every recipe; never leave it to the
+- State `ROBOTWEAX_SRT_ENABLE_PQC` in every recipe. Never leave it to the
   `AUTO` probe, which follows whatever OpenSSL happens to be installed.
   Homebrew, vcpkg (`openssl >= 3.5.0`), and the Fedora/Enterprise Linux RPM
   recipe (`openssl-devel >= 3.5`, covering Fedora 44 and AlmaLinux 9/10) pin
   `ON`. The Debian/Ubuntu recipe pins `ON` on Debian/Raspbian 13+ and Ubuntu
-  26.04+ and `OFF` on older OpenSSL 3.0 releases such as Ubuntu 24.04; the
+  26.04+ and `OFF` on older OpenSSL 3.0 releases such as Ubuntu 24.04. The
   FreeBSD port pins `ON` on FreeBSD 15+ and `OFF` on FreeBSD 14. Only those
   OpenSSL 3.0 releases omit
   [PEERAUTH v2-KEM](../docs/experimental-peerauth-v2.md). The 0.5.2 source
@@ -50,10 +50,10 @@ older release records remain unchanged. No vcpkg registry, PPA or COPR is publis
 - Preserve project version 0.5.2, ABI line 0.5 and compatible API 1.5.7 as separate
   version axes. Download only the exact source revision with verified hashes.
 - Installing this package does not redirect installed FFmpeg, GStreamer, VLC or
-  OBS applications. Rebuild consumers explicitly with the selected provider;
-  filesystem coexistence does not guarantee two SRT providers in one process.
+  OBS applications. Rebuild consumers with the selected provider.
+  Filesystem coexistence does not guarantee two SRT providers in one process.
 - Keep source recipes in this repository. Distribution repositories may carry
-  reviewed copies of these recipes, version indexes and build artifacts; they
+  reviewed copies of these recipes, version indexes and build artifacts. They
   must not carry an independently modified protocol implementation.
 
 ## Linux package prototypes
@@ -120,21 +120,21 @@ consumers need the C++ linker. Windows consumers must also match the triplet's
 MSVC runtime: `x64-windows-static` uses `/MT` (`/MTd` for Debug), whereas
 `x64-windows` uses `/MD` (`/MDd` for Debug). For the static triplet, set
 `CMAKE_MSVC_RUNTIME_LIBRARY` to `MultiThreaded$<$<CONFIG:Debug>:Debug>` before
-creating consumer targets; selecting a triplet alone does not configure the
+creating consumer targets. Selecting a triplet alone does not configure the
 consumer's runtime. This overlay intentionally does not shadow the
 existing `libsrt` port or rewrite other ports' dependencies.
 
 ## Acceptance before publishing a package
 
 Test the actual manager installation in a clean environment, both alone and
-alongside its Haivision package. Compile and run installed C/C++ consumers;
-check provider identity, pkg-config/CMake paths, license and runtime dependency
+alongside its Haivision package. Compile and run installed C/C++ consumers.
+Check provider identity, pkg-config/CMake paths, license and runtime dependency
 metadata. Test relocation where required, update and removal without damaging
 the other provider. Static and dynamic vcpkg profiles need separate checks.
-Native execution evidence must be distinguished from cross-compilation.
+Distinguish native execution evidence from cross-compilation.
 
 Package recipe changes need package-focused CI. Full architecture, coexistence
-and upgrade matrices belong to release qualification; routine packaging edits
+and upgrade matrices belong to release qualification. Routine packaging edits
 do not require all OBS desktop builds.
 
 ## Automated qualification
@@ -151,15 +151,15 @@ then C/C++ consumers first without and then with Haivision installed. The vcpkg 
 vcpkg revision on Windows x64, Linux x64 and macOS arm64, with static and dynamic
 triplets. Each triplet executes Release and Debug consumers first standalone,
 then alongside Haivision, then from a moved installation prefix with the original
-path absent. Both providers execute in separate processes; removing Robotweax is
-followed by running the Haivision consumer again. Consumer sources are shared
-with the existing installed-package tests and must remain compatible with the
+path absent. Both providers execute in separate processes. After removing
+Robotweax, the workflow runs the Haivision consumer again. Consumer sources are
+shared with the existing installed-package tests and must remain compatible with the
 pinned recipe version, or the recipe and fixtures must move together.
 
 Passing this workflow does not qualify an upgrade from an older package, binary
 bottles, all OS versions, or official distribution admission. See
-[0.2.5 qualification evidence](qualification-0.2.5.md) for historical results;
-these results do not qualify the [0.3.0 release](qualification-0.3.0.md).
+[0.2.5 qualification evidence](qualification-0.2.5.md) for historical results.
+These results do not qualify the [0.3.0 release](qualification-0.3.0.md).
 
 The vcpkg qualification can also run locally using a bootstrapped checkout of
 the pinned vcpkg revision (a new work directory is required):
@@ -171,16 +171,16 @@ TRIPLET=arm64-osx python3 packaging/tests/qualify_vcpkg.py \
 
 Set `MSVC_RUNTIME` as described above when using `x64-windows-static`. The
 script isolates installed packages below its work directory. Relocation covers
-the complete vcpkg installation including dependencies; it does not claim that
+the complete vcpkg installation including dependencies. It does not claim that
 an individual library can be copied without its dependencies, or that Homebrew
 bottles are relocatable.
 
 ## Offline post-quantum release manifest signing
 
-Release artifact directories can be signed offline with
+Maintainers can sign release artifact directories offline with
 `tools/sign_release_manifest.py` (or end-to-end against a GitHub Draft release
-with `tools/sign_github_release.py`), wrapping OpenSSL `>= 3.5` to produce a
-canonical SHA-256 manifest (`SHA256SUMS-all` on GitHub releases so the Windows
+with `tools/sign_github_release.py`). The scripts wrap OpenSSL `>= 3.5` to
+produce a canonical SHA-256 manifest (`SHA256SUMS-all` on GitHub releases so the Windows
 2-line `SHA256SUMS` asset remains untouched, or `SHA256SUMS` by default),
 `SHA384SUMS`, a primary FIPS 204 `ML-DSA-87` detached signature
 (`SHA384SUMS.mldsa87.sig`), a backup FIPS 205 `SLH-DSA-SHA2-256f` detached
@@ -191,7 +191,7 @@ Signatures bind the explicit domain header
 The published public keys live in `keys/release-mldsa87.pub.pem` and
 `keys/release-slhdsa256f.pub.pem`, with their PEM and SPKI DER SHA-256
 fingerprints recorded in [SECURITY.md](../SECURITY.md) and
-[keys/README.md](../keys/README.md). Private signing keys must remain strictly
+[keys/README.md](../keys/README.md). Private signing keys must remain
 offline and must never be stored in GitHub Actions secrets or uploaded to CI
 runners. `.github/workflows/verify-release-signatures.yml` audits the committed
 public keys, runs ephemeral-key contract tests, and verifies PQC signatures on

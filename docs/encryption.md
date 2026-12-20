@@ -13,9 +13,9 @@ credentials before connecting. A new GCM-capable socket reports
 explicit GCM caller. Rendezvous requires mode `2` on both peers for GCM.
 
 Both profiles use HSv5 key-material exchange, even/odd traffic keys, runtime
-KMREQ/KMRSP rotation, and independent transmit and receive state. The complete
-GCM wire and negotiation rules are defined in the
-[AES-GCM contract](aes-gcm-contract.md).
+KMREQ/KMRSP rotation, and independent transmit and receive state. The
+[AES-GCM contract](aes-gcm-contract.md) defines the complete GCM wire and
+negotiation rules.
 
 ## Building
 
@@ -41,8 +41,9 @@ with Haivision SRT.
 OpenSSL 3 is the default cryptographic provider. Windows x64 supports
 `ROBOTWEAX_SRT_CRYPTO_BACKEND=bcrypt` as an opt-in. The loaded library
 reports its backend through `SRTO_ROBOTWEAX_CRYPTO_BACKEND`.
-See [Windows BCrypt](windows-bcrypt.md). Key schedules and provider
-contexts are prepared when a key is installed and reused by packet processing.
+See [Windows BCrypt](windows-bcrypt.md). The library prepares key schedules
+and provider contexts when it installs a key, and packet processing reuses
+them.
 
 ## Socket configuration
 
@@ -61,22 +62,23 @@ inherit the Listener's policy and complete negotiation during HSv5 setup.
 | `SRTO_RCVKMSTATE` | read-only | Receive key-material state |
 | `SRTO_CRYPTOMODE` | conditional `int32_t` | Extension build only: `0` AUTO, `1` CTR, `2` GCM; after connecting, the active suite or `0` without encryption |
 
-Invalid passphrase lengths are rejected before copying or deriving key
-material. A value longer than 80 bytes is never truncated into a different
-shared secret.
+The library rejects invalid passphrase lengths before it copies or derives
+key material. It never truncates a value longer than 80 bytes into a
+different shared secret.
 
 Some reference peers leave the handshake encryption field at `0` when
-`SRTO_PBKEYLEN` is unset. This means no encryption length is advertised;
-the key material carries the length. Callers and listeners accept this form.
+`SRTO_PBKEYLEN` is unset. This means that the peer advertises no encryption
+length. The key material carries the length. Callers and listeners accept
+this form.
 A nonzero advertisement must match the corresponding key material.
 
-For HSv5 Caller/Listener connections, an explicit caller `SRTO_PBKEYLEN` is
-retained. A different nonzero length in the listener's INDUCTION response
-fails establishment with `SRT_ESECFAIL` and `SRT_REJ_BADSECRET`; the caller
-does not silently change its key length. An unset caller may adopt the
+For HSv5 Caller/Listener connections, the caller keeps an explicit
+`SRTO_PBKEYLEN`. A different nonzero length in the listener's INDUCTION
+response fails establishment with `SRT_ESECFAIL` and `SRT_REJ_BADSECRET`. The
+caller does not silently change its key length. An unset caller may adopt the
 listener's advertised length, with AES-128 used when neither side selects one.
-This is a deliberate stricter policy than the reference's role-dependent
-conflict resolution, which can override an explicit length. See the
+This policy is stricter than the reference's role-dependent conflict
+resolution, which can override an explicit length. See the
 [reference option contract](https://github.com/Haivision/srt/blob/v1.5.7/docs/API/API-socket-options.md#srto_pbkeylen).
 
 A listener's `SRTO_PBKEYLEN` selects an advertised/default length, rather than
@@ -100,8 +102,8 @@ srt_setsockopt(sock, 0, SRTO_PBKEYLEN,
                &key_length, (int)sizeof(key_length));
 ```
 
-Use the same passphrase policy at both endpoints. The selected key length and
-key-material state can be queried after establishment.
+Use the same passphrase policy at both endpoints. The application can query
+the selected key length and key-material state after establishment.
 
 ### AES-GCM example
 
@@ -127,7 +129,7 @@ usable key (see below), so the check also rejects both.
 
 ## Roles and transport modes
 
-AES-CTR supports the normal Robotweax 0.2 encryption surface across
+AES-CTR supports the normal Robotweax 0.2 encryption features across
 Caller/Listener and Rendezvous, IPv4 and IPv6, Live/Message and File/Stream,
 supported FEC, and Broadcast/Backup groups.
 
@@ -151,16 +153,16 @@ partly changed connection profile.
 
 The ordinary `fec` filter combines with GCM in Live/Message. Sensor/GCM uses
 its required `fec-sensor-v1` filter with TSBPD disabled. GCM plus File/Stream
-plus FEC is invalid in either option-setting order; Control does not allow FEC.
+plus FEC is invalid in either option-setting order. Control does not allow FEC.
 
-For Rendezvous GCM, both peers must set explicit mode `2`. AUTO/GCM and
-CTR/GCM pairs are rejected instead of being downgraded. In Caller/Listener,
-an explicit GCM Caller may negotiate GCM through an AUTO Listener; all other
-CTR/GCM mismatches fail.
+For Rendezvous GCM, both peers must set explicit mode `2`. The library
+rejects AUTO/GCM and CTR/GCM pairs instead of downgrading them. In
+Caller/Listener, an explicit GCM Caller may negotiate GCM through an AUTO
+Listener. All other CTR/GCM mismatches fail.
 
 ## AES-CTR wire profile
 
-AES-CTR encrypts only the DATA payload; the SRT DATA header remains clear.
+AES-CTR encrypts only the DATA payload. The SRT DATA header remains clear.
 The header's key bits select no key, the current even key, or the current odd
 key.
 
@@ -183,8 +185,8 @@ or an application-level integrity mechanism where authentication is required.
 
 GCM uses the same passphrase, salt, wrapping, KMREQ/KMRSP, selector, and
 rotation framework, but accepts only the `(cipher=4, authentication=1)` suite.
-The default CTR suite is `(cipher=2, authentication=0)`; mixed pairs are
-rejected before key-state mutation.
+The default CTR suite is `(cipher=2, authentication=0)`. The library rejects
+mixed pairs before key-state mutation.
 
 For every DATA packet, GCM:
 
@@ -206,7 +208,7 @@ IPv6/MSS 1280. FEC reserves its recovery header before the tag is subtracted.
 ## Key rotation
 
 Transmit and receive directions own separate even/odd key pairs. The initiator
-creates the initial key; the responder installs and acknowledges it during the
+creates the initial key. The responder installs and acknowledges it during the
 HSv5 exchange. Before sending DATA, each Robotweax endpoint generates an
 independent transmit key and confirms it using the existing runtime
 KMREQ/KMRSP exchange. Unless `SRTO_SENDER=1` is configured (or session
@@ -226,12 +228,13 @@ After an encrypted connection is established, `SRTO_RCVKMSTATE` can report
 and the peer confirms the initial directional key. Applications checking
 encryption readiness before sending should require
 `SRTO_RCVKMSTATE=SECURED` and accept either `SECURED` or `SECURING` for
-`SRTO_SNDKMSTATE` (or set `SRTO_SENDER=1` on both endpoints). Queued DATA is
-held until the peer confirms the key, with no plaintext fallback. Lost key
-messages are retried without changing the pending key,
-and stale handshake acknowledgements cannot release DATA. After the encrypted handshake succeeds, a key-control error cannot
-downgrade this confirmation phase to plaintext. Wire formats, public options,
-and the C ABI are unchanged; the extra key exchange can add startup latency.
+`SRTO_SNDKMSTATE` (or set `SRTO_SENDER=1` on both endpoints). The library
+holds queued DATA until the peer confirms the key, with no plaintext fallback.
+It retries lost key messages without changing the pending key, and stale
+handshake acknowledgements cannot release DATA. After the encrypted handshake
+succeeds, a key-control error cannot downgrade this confirmation phase to
+plaintext. Wire formats, public options, and the C ABI are unchanged. The
+extra key exchange can add startup latency.
 This initial direction-separation behavior is included in the 0.2.3 source
 tree, not in previously released 0.2.2 binaries. See the
 [0.2.3 release notes](release-notes-0.2.3.md) for qualification status.
@@ -287,7 +290,7 @@ independently in each direction. A refresh request from the peer may repeat
 the shared handshake key next to its successor and is accepted.
 
 The option is local policy and is not negotiated. It may be set on one end
-only: a default Robotweax peer still announces its own transmit key, which the
+only. A default Robotweax peer still announces its own transmit key, which the
 shared end installs for reception.
 
 The option gives up direction separation for that connection, and with it IV
@@ -319,15 +322,15 @@ directions or when `SRTO_SENDER=1` triggers the announcement. A receive-only
 connection with the default `SRTO_SENDER=0` can receive from gosrt in default
 mode without rotation. Use default mode between Robotweax peers.
 
-Qualified on macOS arm64 loopback with AES-128-CTR. Default mode: 150-message
-echo in both roles against Haivision 1.5.7, a 0.3.6-level Robotweax build and
-itself, with and without key rotation; a 13-message echo against a
-zsiec/srtgo 0.4.0 listener was correct. With the option: 200-message echo in
-both roles against Haivision 1.5.7 and against default and shared Robotweax
-peers, with and without key rotation, and against a gosrt 0.11.0 listener
-without rotation.
+Qualification ran on macOS arm64 loopback with AES-128-CTR. In default mode it
+covered a 150-message echo in both roles against Haivision 1.5.7, a
+0.3.6-level Robotweax build and itself, with and without key rotation. A
+13-message echo against a zsiec/srtgo 0.4.0 listener was correct. With the
+option it covered a 200-message echo in both roles against Haivision 1.5.7
+and against default and shared Robotweax peers, with and without key
+rotation, and against a gosrt 0.11.0 listener without rotation.
 Key rotation against gosrt fails with this option exactly as it does for a
-Haivision 1.5.7 caller: both stall when the caller rotates and both receive
+Haivision 1.5.7 caller. Both stall when the caller rotates and both receive
 wrong bytes when gosrt rotates. Other key lengths and AES-GCM are not
 qualified.
 
@@ -350,17 +353,18 @@ different one. It then reports `SRTO_RCVKMSTATE` NOSECRET or BADSECRET and
 passphrase, its sender retains encryption and reports the failure state as
 described below. The state occupies the first byte of the four-byte value
 (`03 00 00 00` for NOSECRET), the layout the reference implementation
-produces; both byte orders are accepted on input. An incompatible cipher or
-invalid key-material format reports BADCRYPTOMODE, not BADSECRET. Repeated unusable runtime KMREQs retain the appropriate failure status;
-a configured but unusable secret is not relabeled as missing.
+produces. Both byte orders are accepted on input. An incompatible cipher or
+invalid key-material format reports BADCRYPTOMODE, not BADSECRET. Repeated
+unusable runtime KMREQs retain the appropriate failure status. A configured
+but unusable secret is not relabeled as missing.
 
 With `SRTO_ENFORCEDENCRYPTION=false`, a receiver that cannot decrypt a DATA
 packet, because it has no passphrase (NOSECRET) or could not unwrap the peer's
 key (BADSECRET), counts the packet as undecryptable, acknowledges its sequence
 number and discards the payload. Such data is never delivered, but the
 connection stays up and the sender neither retransmits it nor stalls on flow
-control, matching the reference implementation. With enforced encryption the
-same undecipherable DATA is counted and dropped without acknowledging its
+control. This matches the reference implementation. With enforced encryption
+the same undecipherable DATA is counted and dropped without acknowledging its
 sequence or ending the established session. A later valid retransmission can
 still fill the gap. Plaintext DATA on a secured CTR or GCM session follows the
 same nonterminal drop policy. Under enforced encryption, encrypted DATA without
@@ -372,7 +376,7 @@ genuine data.
 
 In message mode, discarding one fragment rejects the entire message, including
 fragments received later. Following complete messages remain readable. Missing
-sequences still require normal loss recovery; rejection does not acknowledge
+sequences still require normal loss recovery. Rejection does not acknowledge
 packets that have not arrived. In stream mode only the undecipherable packet
 is discarded.
 
@@ -381,13 +385,13 @@ A side with a passphrase never falls back to plaintext, not even with
 one, or answers the key material with a failure state, the connection is
 still established, but this side keeps encrypting its DATA with its own key,
 as the reference implementation does. The peer cannot decrypt these packets
-and discards them; the application data is not exposed. This applies to
+and discards them. The application data is not exposed. This applies to
 caller, listener and rendezvous alike. The side then reports
 `SRTO_SNDKMSTATE` NOSECRET (BADSECRET for a different passphrase) and
 `SRTO_RCVKMSTATE` UNSECURED if no peer key was offered, or the receive
 failure state if its key material was rejected. `SRTO_KMSTATE` shows the send state on a socket
 with `SRTO_SENDER` set and the receive state otherwise. `SRTO_CRYPTOMODE`
-reports `0`. Such a sender does not send further KMREQs; key refresh still
+reports `0`. Such a sender does not send further KMREQs. Key refresh still
 switches to a freshly generated key on its own schedule, without
 announcement. With AES-CTR it still delivers plaintext DATA from a peer
 without a passphrase. With AES-GCM such unauthenticated DATA is counted as
@@ -414,14 +418,14 @@ The receiver caches a key-encryption key only after the corresponding KMREQ
 has been unwrapped and accepted. Invalid fresh-salt requests therefore cannot
 evict the key used by normal rotations. In an established runtime, uncached
 (fresh-salt) KMREQs are admitted through a token bucket of four PBKDF2
-derivations per connection, refilled at one per 100 ms; rotations using the
+derivations per connection, refilled at one per 100 ms. Rotations using the
 validated cached salt bypass that budget. A request whose salt was recently
 seen uses a separate lane limited to one derivation per 100 ms. A fixed-size
 rotating Bloom filter remembers recent salts, including requests rejected by
-the bucket: three 100 ms windows of 32,768 bits (12 KiB of filter storage,
+the bucket. Three 100 ms windows of 32,768 bits (12 KiB of filter storage,
 allocated lazily on first fresh-salt admission) retain a candidate for
 200–300 ms after its latest observation. Packet-count churn
-does not evict entries within that interval; retries refresh it. An expired
+does not evict entries within that interval. Retries refresh it. An expired
 candidate is classified against the current filter and can be first-seen again.
 Filter lookup performs fixed work without further allocations. If initial
 bookkeeping allocation fails, the request is not derived and can be retried.
@@ -431,7 +435,7 @@ exchange under attack. Hash collisions or filter saturation may classify a
 new salt as a retry, so even a distinct-salt flood can compete for that lane.
 Repeated attacker salts also compete for it, and either can delay a legitimate
 request indefinitely. KMREQ has no independent authentication before its
-wrapped keys are checked; authenticated control packets are needed for a
+wrapped keys are checked. Authenticated control packets are needed for a
 stronger security contract.
 
 
@@ -451,16 +455,16 @@ the cloning operation retains key and salt and prepares key announcements.
 This is a version-scoped implementation observation, not a protocol requirement
 to reuse a DATA key in both directions, and not a finding about an upstream
 public-API vulnerability. Robotweax's direction-separation implementation and
-regressions are independently authored; no upstream code or tests are copied.
+regressions are independently authored. No upstream code or tests are copied.
 
 By `refresh_rate - preannouncement`, the sender creates the inactive key and
-sends a wrapped KMREQ; the adaptive window below may bring this forward. It
-retries the same request until the matching KMRSP is
+sends a wrapped KMREQ. The adaptive window below may bring this forward. The
+sender retries the same request until the matching KMRSP is
 received, then changes the DATA selector at the refresh boundary. If the
 KMRSP has not arrived by then, new DATA continues on the active key for at
 most one further refresh period (twice the effective refresh interval in
 total, never beyond the 31-bit IV space) and switches immediately after the
-acknowledgement; only past that bound does new DATA pause. Runtime
+acknowledgement. Only past that bound does new DATA pause. Runtime
 retries wait `max(1.5 * SRTT, 10 ms)` after successful UDP submission once
 an RTT observation is available. Before the first RTT sample, the default
 retry interval is 100 ms. While the initial directional key is pending,
@@ -480,13 +484,13 @@ KMRSP clears this retry clock so the next rotation can be announced immediately.
 The runtime may announce earlier using the highest observed consumption rate
 from samples at least 1 ms apart. Samples include sequence positions skipped by
 TTL, too-late packet drop or group skips, and exclude retransmissions. The
-configured preannouncement remains a minimum; its getter remains unchanged.
+configured preannouncement remains a minimum. Its getter remains unchanged.
 The adaptive window covers one SRTT, two retry intervals, four RTT-variation
 estimates and 10 ms of scheduling margin. Before an RTT sample, it uses 100 ms
 for the round trip and each retry. The observed peak is retained for the
 connection, so a burst can keep later announcements early. Both the configured
 and adaptive windows are capped below half the effective refresh interval.
-This changes announcement timing only: key switching and the bounded overrun
+This changes announcement timing only. Key switching and the bounded overrun
 at an unconfirmed refresh boundary retain their sequence budget.
 
 Size this window for the highest expected rate of consumed sequence positions,
@@ -518,8 +522,8 @@ network outages or arbitrary loss recovery.
 For example, at 40,000 positions/second and 40-ms SRTT, the retry interval is
 60 ms. A window for two lost attempts and the successful exchange needs at
 least 6,400 positions before adding margin. The default 4,096-position window
-covers about 102 ms at that rate. Set `SRTO_KMPREANNOUNCE` before connecting;
-without confirmation, the active key continues for at most one further
+covers about 102 ms at that rate. Set `SRTO_KMPREANNOUNCE` before connecting.
+Without confirmation, the active key continues for at most one further
 refresh period before new DATA pauses safely.
 
 The DATA IV is derived from the salt and the 31-bit sequence number, so the
@@ -529,8 +533,8 @@ for example by too-late packet drop or an expired message TTL, count toward
 the refresh as well.
 
 `SRTO_KMREFRESHRATE` accepts values up to `2^31 - 1`, the maximum positive
-`int32_t`; the same bound applies to the internal native configuration paths.
-The smallest positive interval is 3; values 1 and 2 are rejected because no
+`int32_t`. The same bound applies to the internal native configuration paths.
+The smallest positive interval is 3. Values 1 and 2 are rejected because no
 positive pre-announcement fits below half of those intervals.
 The effective refresh interval is capped at `2^30` sequence positions, and the
 pre-announcement at half of that interval. Larger configured values are
@@ -545,21 +549,21 @@ never derives this budget from a signed modular sequence distance or waits
 until UDP submission to detect an exhausted budget.
 
 If a gap carries the count past the refresh boundary before the successor key
-is acknowledged, it consumes the bounded overrun; past that bound, new DATA
+is acknowledged, it consumes the bounded overrun. Past that bound, new DATA
 waits for KMREQ/KMRSP completion. If a jump would exhaust the remaining
 31-bit IV space, the connection fails closed before encryption or submission.
 Already protected retransmissions retain their original ciphertext and do not
 consume another sequence position. Local UDP retries likewise reuse the
 prepared ciphertext without reserving the position again.
 
-Current receive keys and a bounded history of prior selector generations are
-retained for delayed packets. Known delayed KMREQ duplicates can be answered
-again without reinstalling old keys. A request containing only retired
+The receiver retains current receive keys and a bounded history of prior
+selector generations for delayed packets. Known delayed KMREQ duplicates can
+be answered again without reinstalling old keys. A request containing only retired
 selector keys is rejected while those generations remain in the bounded key
 history (four per selector). A two-selector request with a retired key and a fresh companion may restore
 that retired key only over replacements that have not received DATA. It cannot
 erase a current or intervening retained generation already used for reception.
-This is a bounded rollback guard: CTR reception does not authenticate the key
+This is a bounded rollback guard. CTR reception does not authenticate the key
 choice, and material older than both histories is still indistinguishable from
 a fresh announcement. Unused provisional replacements can still be removed to
 recover original retransmissions, while older legitimate generations remain
@@ -599,13 +603,13 @@ The receiver refuses to restore a retired key over a generation it has
 already received DATA under, so that a replayed announcement cannot roll a
 live key back. With AES-GCM, "received" means a tag verified. With AES-CTR it
 would mean any DATA carrying the selector, including DATA encrypted under the
-displaced real key, so for AES-CTR the refusal applies only to a generation
-that was announced in a chain from the session's own keys: the first key
-material, or an announcement that also carried a chained key the receiver
-already held (as current or restored from its bounded history). Replayed
-material is never chained in that sense, even when several consecutive
+displaced real key. For AES-CTR the refusal therefore applies only to a
+generation that was announced in a chain from the session's own keys: the
+first key material, or an announcement that also carried a chained key the
+receiver already held (as current or restored from its bounded history).
+Replayed material is never chained in that sense, even when several consecutive
 announcements from another session or from beyond the history are replayed in
-order. Earlier releases applied the refusal to every AES-CTR generation; one
+order. Earlier releases applied the refusal to every AES-CTR generation. One
 replayed `KMREQ` followed by ordinary DATA then made the receiver reject every
 later announcement, and the session did not recover. A peer that announces a
 new key without repeating its current one gets the same recovery, with rollback
@@ -621,13 +625,13 @@ reported by the receive window for CTR). A packet below the companion
 generation's accepted range belongs to the retired generation, a packet above
 it to the replacement, and a packet with the wrong selector inside an accepted
 range is rejected. The receive frontier at a replacement is only a floor for
-the new key: a rotation retires a generation while its companion is current,
+the new key. A rotation retires a generation while its companion is current,
 and DATA of that generation may still arrive above the frontier after a burst
 loss or delay longer than the pre-announcement window. Until a companion
 position separates the two generations, such a packet is routed by policy to
 the retired generation already seen at the frontier rather than to a key two
 generations newer, for as long as the companion generation that followed the
-retired one is itself current; once that companion is retired as well, the
+retired one is itself current. Once that companion is retired as well, the
 whole companion generation was missed and the newest key is preferred. A
 replacement without a rotated companion, that is one
 whose companion generation is older than the retiring generation or is
@@ -637,14 +641,14 @@ generation's accepted range, so a policy choice never records positions.
 
 In that ambiguous window the two modes differ. AES-GCM verifies the
 authentication tag against the policy choice first and then against the
-other generations that the position rules still allow, in order; a verified
+other generations that the position rules still allow, in order. A verified
 tag identifies the generation and records its position, a tag that verifies
 under none of them rejects the packet, and keys outside the position and
-lifetime rules are never tried. AES-CTR has no authentication: the receiver
+lifetime rules are never tried. AES-CTR has no authentication. The receiver
 cannot tell a late retired-generation packet from the first packet of a
 replacement generation whose entire companion generation was lost, and never
-guesses a key from plaintext. The policy choice is then applied as is;
-routing becomes exact again as soon as one companion-generation packet is
+guesses a key from plaintext. The policy choice is then applied as is.
+Routing becomes exact again as soon as one companion-generation packet is
 accepted, and the policy itself switches to the newest key once the companion
 generation is retired, so the window is bounded by one key generation. With
 the default refresh rate this requires a receiver to accept nothing for
@@ -652,7 +656,7 @@ almost a whole generation of 16,777,216 packets.
 
 A member of a connection group reports one more kind of position. When the
 group has already taken a sequence from another member, this member's own copy
-arrives behind its receive window and is not accepted there; the member still
+arrives behind its receive window and is not accepted there. The member still
 reports that position to its key routing. Otherwise a member whose copies of
 one whole generation all arrived second would have no position of that
 generation, although it received every packet, and would open the first copies
@@ -665,40 +669,43 @@ half the sequence space (2^30 positions) of the receive frontier. Beyond that
 its finite sequences are being reused by a later generation, and an old
 packet is rejected even where its tag would still verify. This bound assumes
 the sender rotates keys within half the sequence space, which the default
-refresh rate satisfies; a current key is never expired by the receiver.
+refresh rate satisfies. The receiver never expires a current key.
 
 A failed authenticated open leaves the ciphertext and tag unchanged, including
 when the destination buffer overlaps them, so the same bytes can be attempted
-again; destination bytes outside the inputs are erased and unauthenticated
+again. Destination bytes outside the inputs are erased and unauthenticated
 output is never published. Known key bytes must retain the same
 salt, selector, and cipher mode across both current receive slots and their
-bounded histories; relabeled material is rejected without changing the session. Stale KMRSP messages cannot
+bounded histories. Relabeled material is rejected without changing the
+session. Stale KMRSP messages cannot
 acknowledge a newer request or roll the session back.
 New receive material is also rejected atomically if either unwrapped key
 matches an active local transmit key or one of the eight most recently replaced
 transmit keys. This comparison ignores selector, salt, and mode to prevent
 relabeling a local secret into the receive direction. Cached duplicates of the
-initial handshake remain idempotent: they return the original response without
-reinstalling material, preserving legacy bootstrap compatibility. Retired local
-key storage is fixed-size and securely erased. This bounds direction-reflection
-protection to the retained generations; it does not authenticate legacy KMREQ
+initial handshake remain idempotent. They return the original response without
+reinstalling material, which preserves legacy bootstrap compatibility. Retired
+local key storage is fixed-size and securely erased. This bounds
+direction-reflection protection to the retained generations. It does not
+authenticate legacy KMREQ
 or KMRSP controls or add a connection-lifetime replay guarantee.
 
 Ciphertext outside the bounded history fails closed. Like libsrt, this side
 cannot tell a replayed announcement older than the whole history from a fresh
-key: runtime KM messages are not authenticated, so such a replay installs the
-old key and disrupt reception. Recovery at the next rotation is not guaranteed. Runtime KM messages are not bound to
-an established sender identity; an actor with the passphrase and the ability
+key. Runtime KM messages are not authenticated, so such a replay installs the
+old key and disrupts reception. Recovery at the next rotation is not
+guaranteed. Runtime KM messages are not bound to an established sender
+identity. An actor with the passphrase and the ability
 to send from the peer endpoint can still disrupt receive-key state.
 
 For this residual attack, knowing the passphrase is not necessary if an attacker
 can capture a valid KMREQ and inject it from the expected peer endpoint. Once
 both bounded histories have forgotten the material, it may be reinstalled.
 After packet sequence reuse, a captured GCM DATA packet under that same key and
-salt can also have a valid authentication tag; GCM payload authentication is
+salt can also have a valid authentication tag. GCM payload authentication is
 not a connection-lifetime key-epoch replay defense.
 
-Explicitly enabling `SRTO_ROBOTWEAX_SESSIONAUTH` on both peers prevents this
+Enabling `SRTO_ROBOTWEAX_SESSIONAUTH` on both peers prevents this
 KMREQ rollback through authenticated monotonic counters, independently of the
 bounded key histories. It requires a passphrase and enforced encryption and
 supports Caller/Listener only, not Rendezvous. This remains default-off for ordinary Haivision wire
@@ -734,7 +741,7 @@ FEC operates on wire payload rather than plaintext:
 
 With GCM, each reconstructed packet is authenticated before the decoder marks
 its sequence as seen or feeds it into the other dimension of a Matrix filter.
-A failed candidate leaves the sequence missing for on-request ARQ; an authentic
+A failed candidate leaves the sequence missing for on-request ARQ. An authentic
 late source can still fill that hole. Loss reports are retained on rejection.
 Unauthenticated parity cannot advance the source sequence anchor, expire source
 groups, replace groups containing authenticated sources, or refresh peer
@@ -772,7 +779,7 @@ or unauthenticated prefix.
 
 A [multicast dispatch group](connection-groups.md#multicast-dispatch-groups)
 sends one copy of every DATA packet to all receivers, so the rule above does
-not hold for it: **member sessions keep independent key-encrypting keys and
+not hold for it. **Member sessions keep independent key-encrypting keys and
 independent KMREQ/KMRSP exchanges, but the traffic key (SEK) and salt are
 one per dispatch sender.** This is experimental and Robotweax-to-Robotweax.
 
@@ -781,15 +788,15 @@ a `SharedTransmitKeySchedule` from the listener's crypto configuration: one
 random salt, the configured key length and mode, and the group's refresh
 rate and pre-announcement. Each admitted member session attaches the
 schedule in place of the directional transmit key it would otherwise draw
-for itself; the handshake still runs the ordinary per-connection KM exchange
+for itself. The handshake still runs the ordinary per-connection KM exchange
 and the member announces the group key to its own receiver with the usual
 runtime KMREQ, wrapped under that receiver's passphrase-derived KEK. A
 member whose receiver negotiated another mode or key length than the group
-is refused at admission; a group is encrypted for all receivers or for none.
+is refused at admission. A group is encrypted for all receivers or for none.
 
 Rotation is positional, not acknowledgement-driven. The group's 31-bit
 sequence space is divided into generations of `SRTO_KMREFRESHRATE`
-positions counted from the group's initial sequence; generation *g* uses one
+positions counted from the group's initial sequence. Generation *g* uses one
 SEK, selected on the wire by the parity of *g*, and a packet's generation is
 a pure function of its sequence number. The member that transmits the
 multicast copy and a member that later repeats the same sequence over
@@ -798,39 +805,39 @@ and the schedule retains the last four generations for repeats. Inside the
 pre-announcement window of a generation each member rebuilds its KMREQ with
 both keys and sends it at once rather than on the retry timer, because the
 switch happens at the boundary whether or not a receiver has answered. Only
-the initial key is awaited: a member does not record DATA as sent until its
+the initial key is awaited. A member does not record DATA as sent until its
 receiver acknowledged the group key, and `SRTO_SNDKMSTATE` on the member
 reports `SRT_KM_S_SECURED` at that point. A receiver that has not installed
 a generation when its first packet arrives leaves that sequence
 unacknowledged (enforced encryption, the default) and reads it from the
 unicast repeat once the key is in place, or loses it to TLPKTDROP if the
-key is later than the latency; it never sees plaintext decrypted with a
-wrong key, because a dispatch receiver does not keep the handshake key
-clone that HSv5 otherwise retains for legacy reverse reception.
+key is later than the latency. The receiver never sees plaintext decrypted
+with a wrong key, because a dispatch receiver does not keep the handshake
+key clone that HSv5 otherwise retains for legacy reverse reception.
 
 Nonce uniqueness. AES-CTR and AES-GCM derive the IV from the salt and the
 31-bit sequence number. Under one SEK a sequence number is used at most
 once because every DATA packet of the group, original or repeat, carries
-the group's sequence; a sequence number recurs only after 2^31 positions,
+the group's sequence. A sequence number recurs only after 2^31 positions,
 and a generation period is capped at 2^30 positions, so the recurrence is
 at least two generations and therefore two keys later. There is exactly one
 sender per dispatch group (the listener-side-only rule), so two senders
-never share a key. GCM additionally authenticates the header; every DATA
+never share a key. GCM also authenticates the header. Every DATA
 packet of a dispatch member names the dispatch group as destination socket
 ID so the authenticated header is identical on the multicast copy and on a
 unicast repeat.
 
 Trust boundary. Any host that can join the multicast group sees ciphertext.
 Every holder of the passphrase admitted through `SRTO_ROBOTWEAX_GROUPDOMAIN`
-and the admission key holds the plaintext; a dispatch group is one trust
+and the admission key holds the plaintext. A dispatch group is one trust
 domain per stream, as a bonded listener is. Receivers do not authenticate
 each other. The public receiver API cannot send DATA, but every admitted
 receiver holds the shared traffic keys. AES-GCM therefore does not provide
-cryptographic sender identity against another holder of those keys; source
+cryptographic sender identity against another holder of those keys. Source
 address filtering is not a sender signature. AES-CTR provides no DATA integrity.
 
 Membership is not cryptographic revocation. Joining or leaving does not force
-a new traffic-key generation; rotation follows sequence position. Closing a
+a new traffic-key generation. Rotation follows sequence position. Closing a
 receiver's control connection does not erase keys it already learned or prevent
 it from using those keys on captured multicast traffic. A late joiner learns
 the keys distributed at admission, so historical ciphertext protected by those
@@ -839,8 +846,8 @@ assume forward or backward secrecy from admission or control-link closure.
 
 The pre-announcement window
 must cover the KMREQ/KMRSP round trip at the stream's packet rate for
-receivers to follow a rotation without loss; the default of 4096 packets
-does for ordinary links, a window of a few packets at wire speed does not.
+receivers to follow a rotation without loss. The default of 4096 packets
+does for ordinary links. A window of a few packets at wire speed does not.
 
 The completed 2026-11-04 Codex Security source review covered cryptography,
 key-material state, groups and multicast at commit
@@ -857,7 +864,7 @@ Receive-window and sequence-epoch checks bound accepted input, but cannot
 distinguish forged in-window traffic from genuine reordered packets or prove
 which retained key generation encrypted it. Applications requiring DATA
 integrity must use and verify the negotiated AES-GCM profile described above.
-AES-GCM authenticates DATA, not SRT control packets: a plausible DROPREQ can
+AES-GCM authenticates DATA, not SRT control packets. A plausible DROPREQ can
 still affect reliability state. These checks do not replace authentication of
 the transport peer and path.
 
@@ -866,7 +873,7 @@ with an eight-packet receive buffer, including sequence wrap. A wrong source
 endpoint, truncated payload or ambiguous distant range leaves the receive
 floor and peer liveness unchanged. A valid range advances the floor once,
 and subsequent protected DATA retains its exact payload. These are source,
-shape and range checks; the accepted DROPREQ itself has no authentication tag.
+shape and range checks. The accepted DROPREQ itself has no authentication tag.
 
 - An incompatible cryptographic mode or transport bundle rejects
   establishment with the bad-crypto-mode state.
@@ -917,14 +924,14 @@ format and its documented residual authentication limits are unchanged.
 ## Key-option ordering and release history
 
 Set `SRTO_KMREFRESHRATE` before `SRTO_KMPREANNOUNCE`. Lowering the refresh
-interval clamps an excessive effective preannouncement to `(refresh - 1) / 2`;
-raising refresh later does not restore the former preannouncement. Setting an
+interval clamps an excessive effective preannouncement to `(refresh - 1) / 2`.
+Raising refresh later does not restore the former preannouncement. Setting an
 excessive preannouncement directly fails instead. Read back both options when
 configuration order matters.
 
 Version 0.2.8 corrected explicit caller-key preservation during INDUCTION and
 listener reporting of the accepted key length during CONCLUSION. The earlier
-unadvertised-length handling is already present in v0.2.7; do not treat all
+unadvertised-length handling is already present in v0.2.7. Do not treat all
 0.2.7 listeners as requiring an explicit PBKEYLEN workaround. Applications
 should use the current negotiation rules above rather than infer the selected
 key length from the listener's pre-admission default.

@@ -3,14 +3,14 @@
 Build VLC's existing SRT input and output modules against the namespaced
 Robotweax shared library. No new VLC protocol, URL scheme, or transport plugin
 is required. This is distinct from using an ordinary SRT-enabled VLC build as
-a network peer: interoperability alone does not mean VLC uses Robotweax internally.
+a network peer. Interoperability alone does not mean VLC uses Robotweax internally.
 
 ## Baseline and scope
 
 The Linux qualification pins VLC commit
 `6de05adcbaf2e8b85fe86aad4169393098628119` from the 3.0.x line (3.0.24-rc1),
 not an unspecified installed VLC release. Its input (`modules/access/srt.c`)
-supports Caller and Listener only (no Rendezvous); its SRT output
+supports Caller and Listener only (no Rendezvous). Its SRT output
 (`modules/access_output/srt.c`) supports Caller only (no Listener or
 Rendezvous). Older VLC releases must be qualified independently, particularly
 for listener support.
@@ -75,8 +75,8 @@ Robotweax. Do not replace a shared library underneath a prebuilt VLC plugin.
 
 At this VLC revision, the SRT input module registers `payload-size` as obsolete,
 while the output module registers the same global option with a 1316-byte
-default. In the x86-64 qualification, VLC selected the obsolete registration:
-it ignored an explicit `--payload-size=1316` and passed a zero payload size to
+default. In the x86-64 qualification, VLC selected the obsolete registration.
+It ignored an explicit `--payload-size=1316` and passed a zero payload size to
 the output module. The connection succeeded, but the module emitted no SRT
 messages despite receiving MPEG-TS blocks from its muxer.
 
@@ -85,8 +85,8 @@ only the obsolete input registration, leaving the active output option as the
 single owner. The preparation checks SHA-256 hashes of the original and
 prepared `modules/access/srt.c`, is idempotent, and refuses unfamiliar or edited
 source files. It modifies the dedicated VLC checkout, not Robotweax's transport
-or public ABI. This adjustment is part of the qualified build; the unadjusted
-VLC revision is not qualified for output by this guide. Revalidate it when
+or public ABI. This adjustment is part of the qualified build. This guide does
+not qualify the unadjusted VLC revision for output. Revalidate it when
 updating VLC instead of bypassing the source checks.
 
 The test peer also sets `--payload-size=1316` explicitly. Both SRT modules remain
@@ -112,7 +112,7 @@ in diagnostic logs or public test fixtures.
 
 ## Automated qualification
 
-The complete test build additionally needs Ninja, Meson 1.9.1,
+The complete test build also needs Ninja, Meson 1.9.1,
 `libglib2.0-dev`, and Python 3.10 or newer. It builds VLC and FFmpeg against
 Robotweax, and GStreamer against pinned Haivision SRT 1.5.7. Use clean source
 checkouts at the revisions recorded in `.github/workflows/ci.yml`:
@@ -124,7 +124,7 @@ tests/vlc/build_and_test.sh /path/to/vlc-source /path/to/gstreamer-source \
 ```
 
 The installed-API test driver uses libVLC video callbacks to hash the visible
-I420 pixels of decoded synthetic video. Incoming live samples are checked
+I420 pixels of decoded synthetic video. It checks incoming live samples
 against a synchronous libmpeg2 decode of the same fixture, independent of
 VLC playback clocks and its video-output picture pool. The oracle must produce
 all 50 distinct frames of each two-second, 25-fps fixture. Local VLC playback
@@ -138,11 +138,11 @@ stop/restart cycles while waiting for a caller.
 
 The reconnect case requires at least 15 distinct decoded frame hashes from a
 different second video, so repeated old frames cannot count as recovery.
-Frame hashes are written to separate `.frames` files to avoid interleaving
+The driver writes frame hashes to separate `.frames` files to avoid interleaving
 with libVLC's multithreaded diagnostics. The Linux gate has 15 required test
-groups; a passing local run additionally confirms the package/ABI checks.
+groups. A passing local run also confirms the package/ABI checks.
 
-Runtime provider selection is checked through the installed VLC module's
+The test checks runtime provider selection through the installed VLC module's
 `srt_startup` address, not through a direct SRT link in the test executable.
 Logs also record the actual input/output modules chosen by libVLC. The
 test rejects a second SRT library from another prefix in Linux process
@@ -171,7 +171,7 @@ The payload-option investigation also inspected `src/libvlc-module.c`,
 `src/stream_output/stream_output.c`, `modules/mux/mpeg/ts.c`, and
 `modules/packetizer/mpegvideo.c` at the same revision. Local API tracing
 confirmed that the muxer supplied TS blocks, the configured SRT payload size
-was zero, and no SRT send occurred before the compatibility adjustment; with
+was zero, and no SRT send occurred before the compatibility adjustment. With
 the obsolete registration removed, the payload size was 1316 and sends succeeded.
 The temporary tracing code is not part of the build or published artifacts.
 GStreamer's `ext/srt/gstsrtelement.c` at the revision pinned in the

@@ -8,17 +8,17 @@ provisional until Stage B external cryptographic audit sign-off and the 0.5.0
 wire freeze.
 
 **Qualification and provenance ([issue #190](https://github.com/Robotweax/transport/issues/190)):**
-Symbolic protocol properties—confidentiality of initial and rotated `AES-GCM`
-keys, mutual injective agreement on the canonical two-peer handshake transcript
+CI machine-checks the symbolic protocol properties with checksum-pinned
+ProVerif 2.05 (`formal/acp1_session_auth.pv`, `formal/acp1_rendezvous.pv`,
+`tools/run_proverif.py`). The properties are confidentiality of initial and
+rotated `AES-GCM` keys, mutual injective agreement on the canonical two-peer handshake transcript
 (Caller/Listener `v3` and `v5`, and Rendezvous `v4` and `v6` with both cookies
 in the agreement), directional `0x7f05` runtime-control authenticity in both
 directions, `#112` key-rotation binding with its `KMRSP` reply, and authentic
-`FEC` parity, paired with negative non-vacuity mutants
+`FEC` parity. Negative non-vacuity mutants
 (`formal/mutants/acp1_unauthenticated_transcript_mutant.pv`,
-`formal/mutants/acp1_rendezvous_unauthenticated_transcript_mutant.pv`)—are
-machine-checked in CI with checksum-pinned ProVerif 2.05
-(`formal/acp1_session_auth.pv`, `formal/acp1_rendezvous.pv`,
-`tools/run_proverif.py`). The models do not keep counters as state, so the
+`formal/mutants/acp1_rendezvous_unauthenticated_transcript_mutant.pv`) are
+paired with them. The models do not keep counters as state, so the
 replay rules for `KMRSP`, `FEC` and controls are outside these claims, and
 Rendezvous role resolution is not modelled. C++20 implementation properties are qualified via
 deterministic known-answer and wire-tampering suites, `LibFuzzer`
@@ -29,7 +29,7 @@ maintainer + AI-assisted cryptographic source audit. **Provenance disclosure:**
 ACP1 has **not** undergone an external third-party human cryptographic audit.
 Default unauthenticated passphrase sessions intentionally retain
 Haivision-compatible wire behavior (bounded-history replay rejection plus
-recovery on subsequent rotation); see the
+recovery on subsequent rotation). See the
 [long-horizon KMREQ replay compatibility boundary](encryption.md#long-horizon-kmreq-replay-compatibility-boundary).
 Live-UDP qualification covers long-horizon (`>= 36` rotations) `0x7f05`
 `KMREQ`/`KMRSP` replay rejection across Caller/Listener (`v3`), Rendezvous
@@ -40,7 +40,7 @@ outer `0x7f05` control sequence.
 
 ## Opt-in and compatibility
 
-Build both peers; no build option is needed:
+Build both peers. No build option is needed:
 
 ```sh
 cmake -S . -B build-acp1
@@ -68,9 +68,9 @@ srt_setsockflag(socket, SRTO_ROBOTWEAX_ACP1_REQUIRED, &enabled, sizeof(enabled))
 
 Both options are available in every build.
 Enabling REQUIRED does not implicitly enable SESSIONAUTH, encryption or
-`AES-GCM` (`SRTO_CRYPTOMODE=2`); missing prerequisites, `AUTO` (`0`) or
-`AES-CTR` (`1`) fail connect/listen/group-connect with `SRT_ESECFAIL`, and
-setting `SRTO_CRYPTOMODE` away from `2` while ACP1 is enabled is rejected.
+`AES-GCM` (`SRTO_CRYPTOMODE=2`). Missing prerequisites, `AUTO` (`0`) or
+`AES-CTR` (`1`) fail connect/listen/group-connect with `SRT_ESECFAIL`. The
+library rejects setting `SRTO_CRYPTOMODE` away from `2` while ACP1 is enabled.
 Multicast dispatch groups (`ROBOTWEAX_SRT_GTYPE_MULTICAST`) and multicast socket
 options (`SRTO_ROBOTWEAX_MCAST_*`) reject both ACP1 and `SRTO_RENDEZVOUS`.
 Listener admission revalidates final callback settings. Required policy uses strict
@@ -81,19 +81,19 @@ The prototype supports ordinary Caller/Listener and Rendezvous sockets,
 including synchronous and asynchronous setup, plus Broadcast and Backup
 Caller/Listener groups. Set REQUIRED and SESSIONAUTH on the caller group and
 GROUPCONNECT listener before opening them. Each join or replacement inherits
-that group policy; endpoint ACP1 overrides must match it. A registered member
+that group policy. Endpoint ACP1 overrides must match it. A registered member
 cannot change REQUIRED individually, and a listener callback cannot disable
 its listener's required group policy. Mirrored groups reject joins across
 ACP1 policies, including across bonded listeners. Experimental Group Rendezvous
 is supported only with ACP1 required on both groups, as described below.
 Multicast dispatch groups and dispatch listeners refuse ACP1 (`SRT_EINVOP` on
 the group, `SRT_EINVPARAM` at listen), and a multicast group refuses
-Rendezvous: version 5 does not bind the dispatch group, source or initial
+Rendezvous. Version 5 does not bind the dispatch group, source or initial
 sequence that a member learns during setup.
 
 Group ACTIVE is false for an empty group or a group without REQUIRED. It is
 true when at least one member is connected and every connected member reports
-ACTIVE. Pending, broken and closed members do not count; surviving protected
+ACTIVE. Pending, broken and closed members do not count. Surviving protected
 members can keep the group ACTIVE during join, replacement or failover.
 The query observes members individually and may conservatively return false
 during concurrent closure. It is an observation, not an authorization token.
@@ -101,15 +101,15 @@ For Rendezvous, enable ACP1 before enabling SESSIONAUTH on an already configured
 Rendezvous socket, or before enabling Rendezvous on a SESSIONAUTH socket.
 SESSIONAUTH alone remains incompatible with Rendezvous. Disabling ACP1 while
 both Rendezvous and SESSIONAUTH are enabled is rejected.
-ACP1 requires MSS at least 256;
-setting either MSS or ACP1 rejects an incompatible existing value. Negotiation
+ACP1 requires MSS at least 256.
+Setting either MSS or ACP1 rejects an incompatible existing value. Negotiation
 cannot lower an ACP1 connection below that limit.
 
 With REQUIRED false, standard connections keep their existing API and wire
 behavior, including Haivision 1.5.7 interoperability. SESSIONAUTH alone still
 uses version 2 byte for byte. ACP1 requires version 3 for ordinary Caller/Listener,
 version 4 for Rendezvous, version 5 for Caller/Listener group members, or version 6
-for Group Rendezvous members on both peers: version-2
+for Group Rendezvous members on both peers. Version-2
 SESSIONAUTH peers and stock Haivision peers cannot establish protected
 connections. These strict failures are part of the protection contract.
 Existing exported C functions and `SRTO_E_SIZE` are unchanged. The build gate
@@ -126,7 +126,7 @@ statistics and liveness mutations. Tags do not encrypt control content.
 | --- | --- |
 | ACK, ACKACK, NAK, DROPREQ | Complete original header and payload inside ACP1 envelope |
 | KEEPALIVE, SHUTDOWN, PEERERROR, congestion warning | Same envelope, including normally unused header fields/padding |
-| Runtime KMREQ/KMRSP | Existing session-bound KM counters/tag, additionally inside ACP1 |
+| Runtime KMREQ/KMRSP | Existing session-bound KM counters/tag, also inside ACP1 |
 | FEC parity | Existing separate session-bound FEC envelope, with the negotiated version-3/4/5/6 root/domain |
 | Backup standby RTT request/echo (`0x7f12`) | Version-5 ACP1 envelope before monitoring state; no reliability/liveness mutation |
 | Source DATA | Mandatory `AES-GCM` (`SRTO_CRYPTOMODE=2`); ACP1 rejects `AUTO` and `AES-CTR` |
@@ -135,7 +135,7 @@ statistics and liveness mutations. Tags do not encrypt control content.
 Nested envelopes, unknown envelope versions and other user-defined runtime
 controls are rejected. New runtime subtypes must receive an explicit coverage
 decision before they are enabled. Existing semantic/window validation still
-applies after successful authentication; a valid MAC is not permission to
+applies after successful authentication. A valid MAC is not permission to
 ignore packet bounds or sequence rules.
 
 ACP1 mandates `AES-GCM` (`SRTO_CRYPTOMODE=2`) so
@@ -153,7 +153,7 @@ be described as a reviewed general-purpose transport security layer.
 Other limits include denial of service, traffic analysis, packets withheld or
 reordered beyond the replay window, malicious peers/passphrase holders, weak
 passwords and compromised endpoints. Shared-secret holders can impersonate
-one another; there is no forward secrecy. The existing 2048-iteration PBKDF is
+one another. There is no forward secrecy. The existing 2048-iteration PBKDF is
 not a password-storage recommendation. Do not use this experimental design as
 a replacement for a reviewed network security layer.
 
@@ -181,7 +181,7 @@ All integers are network order. The existing `0x7f10` CONFIG extension remains
 100 bytes: uint32 version, caller nonce[32], listener nonce[32], proof[32].
 ACP1 selects **version 3**, with the same offer/challenge/AGREEMENT ordering as
 [SESSIONAUTH version 2](session-authentication.md). Both nonces must be nonzero.
-The caller verifies the listener proof; the listener verifies the final caller
+The caller verifies the listener proof. The listener verifies the final caller
 proof before publication. Each endpoint requires its configured version.
 
 Version 3 changes the root PBKDF salt and handshake/KM/FEC MAC label to the
@@ -192,7 +192,7 @@ cannot change the version to 2 while retaining a valid version-3 proof.
 
 Rendezvous selects **version 4** in the same 100-byte CONFIG record. The
 Initiator occupies the caller nonce/role position, and the Responder occupies
-the listener position; these roles do not imply application DATA direction.
+the listener position. These roles do not imply application DATA direction.
 Version 4 uses `RWSRT-SESSION-4` followed by NUL in the root salt and all
 handshake/KM/FEC MAC domains. Its salt is 112 bytes: the label, the two nonces,
 Initiator and Responder socket IDs as uint64, then Initiator and Responder
@@ -203,13 +203,13 @@ WAVEAHAND and empty CONCLUSION retain their normal layouts. Once roles resolve,
 the Initiator sends a version-4 nonce offer with HSREQ/KMREQ. The Responder
 returns its nonce and proof with HSRSP/KMRSP. The Initiator verifies that proof
 and sends its own proof in AGREEMENT. The Responder verifies it before becoming
-connected. Retries keep the same nonces and initial KM; modified offers, proof
+connected. Retries keep the same nonces and initial KM. Modified offers, proof
 reflection, foreign-session proofs and version changes cannot complete setup.
 No DATA or runtime control, even with a valid ACP1 MAC, substitutes for the
 final handshake proof. An asynchronous ACP1 Rendezvous socket publishes
-CONNECTED only after its protected runtime is installed; ACTIVE is then true.
-Lost AGREEMENT is recovered by the Responder's authenticated HSRSP retry and
-the connected Initiator's cached authenticated AGREEMENT.
+CONNECTED only after its protected runtime is installed. ACTIVE is then true.
+The Responder's authenticated HSRSP retry and the connected Initiator's cached
+authenticated AGREEMENT recover a lost AGREEMENT.
 
 In both version-4 Rendezvous and version-6 Group Rendezvous, the Responder
 validates and unwraps the incoming `KMREQ` before latching session
@@ -217,10 +217,10 @@ authentication so an observer without a valid passphrase-wrapped `KMREQ` cannot
 pin a forged `caller_nonce` or abort setup on a single spoofed `CONCLUSION`. If
 an on-path observer copies a genuine Initiator `KMREQ` into a `CONCLUSION` with
 a modified `caller_nonce` that arrives first, the Responder latches that
-modified nonce (`KMREQ` does not bind `caller_nonce`), causing subsequent
-genuine retransmissions and handshake proof verification to mismatch and
-aborting the setup attempt (so an on-path observer can still force a setup
-failure, though without authenticating or learning keys). Symmetric with
+modified nonce, because `KMREQ` does not bind `caller_nonce`. Subsequent
+genuine retransmissions and handshake proof verification then mismatch, and
+the setup attempt aborts. An on-path observer can therefore still force a setup
+failure, though without authenticating or learning keys. Symmetric with
 Initiator spoof resistance, up to 4 unverified, bad-passphrase, or
 incompatible-filter Responder `CONCLUSION` packets are ignored locally without
 sending a wire rejection before setup fails closed on the 5th attempt with
@@ -231,7 +231,7 @@ Responder). A wire rejection can still end setup immediately. Consequently, a
 misconfigured passphrase combined with a very short `SRTO_CONNTIMEO` (fewer than
 4 retransmissions) can end as a connection timeout (`SRT_ENOSERVER` /
 `SRT_REJ_TIMEOUT`, or `SRT_ETIMEOUT` on `srt_epoll_wait`) instead of
-`SRT_ESECFAIL`, and an honest Initiator offering an incompatible or oversized
+`SRT_ESECFAIL`. An honest Initiator offering an incompatible or oversized
 packet filter (or offering a packet filter to a Responder on the `control`
 congestion controller) observes a connection timeout without receiving a wire
 `SRT_REJ_FILTER` reason while the Responder fails locally after 4 ignored
@@ -247,11 +247,11 @@ info16     = ASCII("RWSRT-ACP1-1") || four zero bytes
 ```
 
 For version 4, `K_caller` means Initiator and `K_listener` means Responder.
-The last byte is the Expand block index. No additional Extract is performed:
-under [RFC 5869 §§3.3–3.4](https://www.rfc-editor.org/rfc/rfc5869), using the
+The last byte is the Expand block index. No additional Extract is performed.
+Under [RFC 5869 §§3.3–3.4](https://www.rfc-editor.org/rfc/rfc5869), using the
 32-byte PBKDF2 output directly as the `HKDF-Expand` PRK is suitable when the
 passphrase carries at least 128 bits of provisioned randomness (spreading
-uniform entropy across all 32 bytes), whereas an extra `HKDF-Extract` cannot
+uniform entropy across all 32 bytes). An extra `HKDF-Extract` cannot
 increase the entropy of a human-chosen passphrase. External audit review of
 using the PBKDF2 output directly as PRK remains tracked for graduation.
 The direction keys are separate from DATA keys and from the root used by
@@ -264,7 +264,7 @@ fresh nonces and the socket identities.
 Broadcast and Backup members select **version 5** in the same CONFIG record.
 Its root salt starts with `RWSRT-SESSION-5` and NUL, both 32-byte nonces and
 caller/listener socket IDs encoded as uint64, followed by this canonical
-88-byte group context. All integers use network order; absent fields are zero.
+88-byte group context. All integers use network order. Absent fields are zero.
 
 | Offset | Bytes | Meaning |
 | --- | --- | --- |
@@ -276,11 +276,11 @@ caller/listener socket IDs encoded as uint64, followed by this canonical
 | 56 | 16 | Caller standby nonce, zero if absent |
 | 72 | 16 | Listener standby nonce, zero if absent |
 
-The salt is 184 bytes. Handshake, KM and FEC MAC labels use version 5; directional
+The salt is 184 bytes. Handshake, KM and FEC MAC labels use version 5. Directional
 control-key expansion is unchanged. Both proofs therefore bind both memberships,
 the path label and both standby identities through their member root. The
 listener reserves its mirror membership and standby nonce before computing the
-proof; rejection rolls the reservation back. The callback-only local GROUPDOMAIN
+proof. Rejection rolls the reservation back. The callback-only local GROUPDOMAIN
 is never serialized. Stream ID and the rest of the handshake retain the limits
 listed above.
 
@@ -293,14 +293,14 @@ not reset that state. Valid controls from another member fail authentication.
 Standby requests and echoes use the same per-member control counter/window as
 other runtime controls. The monitoring send path seals before its direct UDP
 send, preserves its skip-on-backpressure policy, and never queues probe retries.
-Skipped sends consume counters; later controls are still accepted within the
-normal bounded replay window. Versions 3 and 4 reject this group-only subtype; group Rendezvous version 6 also permits it.
+Skipped sends consume counters. Later controls are still accepted within the
+normal bounded replay window. Versions 3 and 4 reject this group-only subtype. Group Rendezvous version 6 also permits it.
 
 ## Group Rendezvous
 
 Experimental **version 6** combines the cookie binding of version 4
-with the member binding of version 5. Both endpoints own groups of the same type;
-each paired member resolves Initiator/Responder roles independently. The peers
+with the member binding of version 5. Both endpoints own groups of the same type.
+Each paired member resolves Initiator/Responder roles independently. The peers
 use their own directional group sequence cursors and group timestamp origins.
 The role on one member imposes no role on another member.
 
@@ -308,13 +308,13 @@ The root salt is `RWSRT-SESSION-6` and NUL, the Initiator/Responder nonces,
 uint64 socket IDs and uint64 cookies in that order, followed by the version-5
 88-byte context in Initiator/Responder order, then uint32 Initiator and Responder
 initial sequences. This makes a 96-byte context and 208-byte salt. The KDF and
-one-block directional key expansion retain the existing experimental contracts;
-version-specific domains separate it from versions 2 through 5. Standby controls
+one-block directional key expansion retain the existing experimental contracts.
+Version-specific domains separate it from versions 2 through 5. Standby controls
 remain inside each member's control counter and replay window.
 
 HSREQ, HSRSP and AGREEMENT must carry matching memberships, optional path labels,
 optional standby identities and version-6 proofs. The owner validates and binds
-the canonical context before establishing keys; retries cannot replace it.
+the canonical context before establishing keys. Retries cannot replace it.
 A group member becomes usable only after authenticated peer group admission and
 runtime attachment. No DATA or runtime control can substitute for the final
 proof. Missing group metadata, mismatched paths/types, changed cookies/sequences
@@ -322,7 +322,7 @@ or a different peer group on a later join must reject without fallback.
 
 Group Rendezvous requires explicit ACP1, SESSIONAUTH and encryption policy on
 both groups, plus an explicit local address for every paired member. The build
-gate remains off by default; existing non-ACP1 group Rendezvous remains rejected.
+gate remains off by default. Existing non-ACP1 group Rendezvous remains rejected.
 The profile is experimental and outside the supported Haivision interoperability
 boundary. Ordinary groups retain their existing behavior.
 
@@ -335,7 +335,7 @@ and are authenticated in Initiator/Responder order.
 
 Use `srt_prepare_endpoint()` with both source and destination addresses for each
 paired path, then call `srt_connect_group()` on both peers. For a synchronous
-first join, start both calls concurrently; for asynchronous setup, set group
+first join, start both calls concurrently. For asynchronous setup, set group
 RCVSYN false before starting both sides. Joining or replacing a path requires
 both applications to start the corresponding member. Per-member connect
 callbacks and group readiness use the existing API. ACTIVE keeps the group
@@ -344,8 +344,8 @@ semantics described above while a new path connects or an old path fails.
 Handshake deadlines use the connection start time independently of the shared
 group timestamp origin. A late join therefore cannot inherit an expired
 handshake deadline. Publication keeps CONNECTING until runtime attachment.
-Final-proof loss recovers through the authenticated response/AGREEMENT retry;
-bare or signed controls and DATA cannot complete the pending Responder.
+Final-proof loss recovers through the authenticated response/AGREEMENT retry.
+Bare or signed controls and DATA cannot complete the pending Responder.
 
 ## Runtime envelope
 
@@ -368,8 +368,8 @@ ASCII("RWSRT-ACP1-MAC") || two zero bytes
 || outer_header || envelope_version || counter || original_packet
 ```
 
-The key is the sender's direction key. The body length is determined by the
-complete datagram length. Both header copies, all original payload bytes and
+The key is the sender's direction key. The complete datagram length
+determines the body length. Both header copies, all original payload bytes and
 the version/counter are authenticated. Receivers enforce canonical outer fields,
 header agreement, allowed inner types, packet shape and the 1500-byte global
 bound before committing replay state. There is no heap allocation in envelope
@@ -379,18 +379,18 @@ encoding, decoding or MAC preparation.
 
 Each direction has an independent uint64 send counter starting at one, and a
 highest received counter plus a 64-bit replay bitmap. Zero is invalid. A packet
-at most 63 positions behind the highest counter is accepted once; older packets
+at most 63 positions behind the highest counter is accepted once. Older packets
 and duplicates are rejected indefinitely, without retaining packet histories.
 Forged high counters and invalid tags never advance the window. Provider
 failures and sender counter exhaustion fail closed, with no bare-control
 fallback. The receiver drops a bad packet without terminating the connection.
 
-A UDP retry after EAGAIN retains the exact sealed bytes and counter; when a
+A UDP retry after EAGAIN retains the exact sealed bytes and counter. When a
 queued cumulative `ACK`, `NAK`, or `ACKACK` is superseded while deferred sends
 are pending, the replacement moves to the tail of the pending FIFO so wire
 transmission preserves monotonically increasing outer counters. A protocol
 retry, including KM timer retries, gets a new outer counter. Inner KM counters
-still increase only when material changes; retries retain the inner ID/body,
+still increase only when material changes. Retries retain the inner ID/body,
 and responses echo that ID. This permits recovery from a lost KMRSP while
 rejecting raw recorded envelopes. The KM counter rules separately prevent an
 out-of-order old announcement inside the general replay window from rolling
@@ -402,7 +402,7 @@ comparison inspect the original inner body without opening or resealing a
 local envelope. The pending FIFO retains its existing bounded capacity.
 
 Runtime handshake retries remain outside the envelope. A connected caller
-may resend only its cached AGREEMENT for a matching authenticated response;
+may resend only its cached AGREEMENT for a matching authenticated response.
 ACP1 limits those replies to one per 100 ms and does not let captured handshake
 retries refresh peer liveness. Invalid, replayed and bare runtime controls do
 not refresh the idle timer. Normal close, queued close drain and the one-shot
@@ -421,7 +421,7 @@ IPv4/IPv6, synchronous/asynchronous setup, rotation and unsupported peers.
 Group tests cover Broadcast/Backup, CTR/GCM rotation, late joins, replacements,
 strict policy, UDP membership/path/standby tampering, member replay isolation
 and standby authentication before monitoring mutations. Installed cross-provider
-peers additionally cover both group types with all key sizes and replacement.
+peers also cover both group types with all key sizes and replacement.
 Group Rendezvous tests cover IPv4/IPv6, CTR/GCM, synchronous/asynchronous setup,
 independent sequence origins, opposite member roles, late joins, replacement,
 clock/deadline separation, final-proof loss and real-wire tampering. The isolated
@@ -437,6 +437,6 @@ These are implementation checks, not independent cryptographic review. Review
 must assess KDF strength/key separation, negotiation/transcript coverage,
 replay/loss behavior, lifecycle ordering, coverage of future controls and
 resource/performance limits before any supported-profile decision. No upstream
-implementation source or private ACP draft was used; the code is independently
+implementation source or private ACP draft was used. The code is independently
 authored from the public issue and [RFC 2104](https://www.rfc-editor.org/rfc/rfc2104)
 /[RFC 5869](https://www.rfc-editor.org/rfc/rfc5869) primitive contracts.

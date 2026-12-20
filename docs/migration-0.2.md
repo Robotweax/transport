@@ -5,7 +5,7 @@ Release: **Robotweax Transport 0.2.0**
 Later-release note: this page preserves the 0.2.0 migration
 baseline. Since 0.2.2 the selected compatible API is 1.5.7. For current 0.3.5
 behavior consult [API compatibility](api-compatibility.md) and
-[release notes](release-notes-0.3.5.md); the historical table below is unchanged.
+[release notes](release-notes-0.3.5.md). The historical table below is unchanged.
 
 Historical baseline: **Robotweax Transport 0.1.0**
 
@@ -37,7 +37,7 @@ Rebuild applications and plugins against the 0.2 headers and package.
 ## HSv5 and minimum-version behavior
 
 The public `SRTO_MINVERSION` default remains SRT 1.0.0 (`0x00010000`) for API
-compatibility. The effective production floor follows from HSv5: an integrated
+compatibility. The effective production floor follows from HSv5. An integrated
 HSREQ/HSRSP identity must advertise SRT 1.3.0 or newer.
 
 Version checks are ordered as follows:
@@ -56,7 +56,7 @@ cannot publish peer metadata or create a connected runtime.
 
 HSv5 discovery deliberately starts with a version-4 INDUCTION. The numeric
 field alone does not select legacy HSv4. A normal HSv5 Listener returns version
-5 and the SRT magic value; the later CONCLUSION establishes HSv5.
+5 and the SRT magic value. The later CONCLUSION establishes HSv5.
 
 Robotweax 0.2 therefore:
 
@@ -74,14 +74,14 @@ reply would allocate state or amplify traffic.
 
 ## Public API and package changes
 
-- The project and package version become `0.2.0`; the shared-library ABI line
+- The project and package version become `0.2.0`. The shared-library ABI line
   becomes `0.2`.
 - The exact public C export count remains versioned, but pre-1.0 binary
   compatibility with 0.1 is not guaranteed.
 - Installed positive-HSv4 native declarations and state machines are removed.
-- `SRTO_SENDER` remains supported; data direction is independent of handshake
+- `SRTO_SENDER` remains supported. Data direction is independent of handshake
   generation.
-- The default public header continues to expose the selected v1.5.5 surface.
+- The default public header continues to expose the selected v1.5.5 API.
 - The optional `SRTO_CRYPTOMODE` declaration is present only when the library
   and consumer are built with `ENABLE_AEAD_API_PREVIEW=ON`.
 - CMake consumers should request version 0.2:
@@ -91,17 +91,17 @@ reply would allocate state or amplify traffic.
   target_link_libraries(my_application PRIVATE RobotweaxSRT::srt)
   ```
 
-Use a clean build directory after upgrading; do not reuse a CMake cache created
+Use a clean build directory after upgrading. Do not reuse a CMake cache created
 for 0.1.
 
 ## Private native C++ crypto changes
 
-The native C++ implementation surface is not installed and is not a public
-compatibility API. Source-tree integrations that intentionally customize
+The native C++ implementation API is not installed and is not a public
+compatibility API. Source-tree integrations that customize
 `CryptoProvider` must be updated for the authenticated-cipher capability and
 factory contract introduced in 0.2.
 
-A provider may report no GCM capability; requesting GCM through such a provider
+A provider may report no GCM capability. Requesting GCM through such a provider
 must fail closed. Implementations that advertise it must provide prepared
 AES-GCM seal/open with output erasure on authentication failure.
 
@@ -128,7 +128,7 @@ cmake -S . -B build-gcm \
 cmake --build build-gcm --parallel
 ```
 
-The flag name is retained for source and package continuity; it does not mean
+The flag name is retained for source and package continuity. It does not mean
 the 0.2 extension is an unreleased candidate.
 
 Do not assume that enabling the API expands every interoperability claim. The
@@ -145,16 +145,16 @@ must agree on the extension mode.
    `legacy_handshake.hpp`.
 3. Rebuild all applications and plugins against the 0.2 headers and ABI.
 4. Keep `SRTO_MINVERSION` at its compatible default unless the deployment
-   intentionally requires a newer peer.
-5. Test both blocking and asynchronous connection rejection; do not add an
+   requires a newer peer.
+5. Test both blocking and asynchronous connection rejection. Do not add an
    application-level automatic protocol downgrade.
 6. Verify that rejected legacy traffic cannot invoke listener admission or
    create accept readiness.
 7. Update custom native crypto providers or explicitly report no GCM
    capability.
-8. Enable `ENABLE_AEAD_API_PREVIEW` only for components that deliberately use
+8. Enable `ENABLE_AEAD_API_PREVIEW` only for components that use
    the matching GCM extension contract.
-9. Revalidate MSS and payload sizing when GCM or FEC is enabled; the GCM tag and
+9. Revalidate MSS and payload sizing when GCM or FEC is enabled. The GCM tag and
    FEC reservation reduce application payload capacity.
 10. Re-run application lifecycle, epoll, callback, File/Stream, timing, group,
     and encryption tests for every combination actually deployed.

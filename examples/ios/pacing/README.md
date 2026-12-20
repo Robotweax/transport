@@ -44,13 +44,13 @@ The bundle IDs are `ai.robotweax.srt.pacing.baseline` and
 `ai.robotweax.srt.pacing.candidate`, so both apps can coexist. Each build produces
 `Release-iphoneos/SRTMobilePacing.app`. For compile/link checks without a signing
 identity, replace the two signing arguments with
-`-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO`; that app cannot be installed.
+`-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO`. That app cannot be installed.
 
 ### Coalescing variants
 
 Bounded pacing coalescing is a further, unmeasured variant of the candidate. It
 serves a Live pacing wait up to a quantum late, so that one wake-up sends the
-packets that became due in the meantime, and it widens the pacing credit by the
+packets that became due in the meantime. It widens the pacing credit by the
 same quantum so the rate is kept. To build one, use a fresh directory with
 timer pacing and add, for a 2 ms quantum:
 
@@ -63,13 +63,13 @@ baseline and the plain candidate. Proposed quanta for a first comparison are
 2000 and 4000. Compare each against the plain candidate with the protocol
 below, and record wake-ups, CPU, delivered rate and retransmissions as before.
 Coalescing adds up to one quantum of sender delay and sends bursts of up to
-the quantum plus 1 ms of the configured rate; neither effect has been measured
+the quantum plus 1 ms of the configured rate. Neither effect has been measured
 on a device, and no result for these variants exists yet.
 
 Install using Xcode or `xcrun devicectl device install app --device "$DEVICE" APP`.
-A free Apple developer profile allows three of these apps on a device at once;
-remove one variant before installing a fourth. The developer profile must be
-trusted on the phone (Settings → General → VPN & Device Management) before the
+A free Apple developer profile allows three of these apps on a device at once.
+Remove one variant before installing a fourth. The developer profile must be
+trusted on the phone (in Settings, under General, then VPN & Device Management) before the
 first launch.
 The phone must be paired, trusted, unlocked and in Developer Mode. A Simulator
 build can exercise the harness but does not qualify phone timing or CPU.
@@ -91,11 +91,12 @@ robotweax_srt_scalability_peer listener --host 0.0.0.0 --port 24583 \
   --latency-ms 120 --timeout-ms 95000 > receiver.jsonl 2> receiver.stderr
 ```
 
-Apply an outer process timeout: the listener can wait indefinitely for admission.
+Apply an outer process timeout. The listener can wait indefinitely for admission.
 Enter the desktop's numeric IPv4 address and the same profile in the app, then
-start the trial. Keep the app foreground. It prevents idle screen sleep during a
-trial and marks a backgrounded trial invalid. A transfer failure has a bounded
-network timeout; the app does not implement background streaming or a cancel UI.
+start the trial. Keep the app in the foreground. It prevents idle screen sleep
+during a trial and marks a backgrounded trial invalid. A transfer failure has a
+bounded network timeout. The app does not implement background streaming or a
+cancel UI.
 
 For reproducible launches, these environment variables replace the UI settings:
 
@@ -106,7 +107,7 @@ xcrun devicectl device process launch --device "$DEVICE" --terminate-existing \
 ```
 
 Replace the example address with the desktop address. Rates are 2000000, 5000000
-or 8000000; payloads are 188 or 1316 bytes; durations are 10 or 30 seconds.
+or 8000000. Payloads are 188 or 1316 bytes. Durations are 10 or 30 seconds.
 Do not terminate an active trial to start the next one.
 
 The app writes UUID-named JSON resource reports and peer JSONL logs in its
@@ -121,7 +122,7 @@ xcrun devicectl device copy from --device "$DEVICE" \
 ```
 
 Pair each resource report with its referenced sender log and that trial's desktop
-receiver log. Sender completion alone is insufficient: both peers must exit 0,
+receiver log. Sender completion alone is insufficient. Both peers must exit 0,
 with exactly one `complete` event each, `integrity: true`, the requested message
 count and `bytes == messages * payload_bytes`. Keep stderr and failed attempts.
 
@@ -138,70 +139,71 @@ No device identifier or personal network address belongs in a public result.
    30 seconds. Use baseline, candidate, candidate, baseline order for each profile.
 3. Start each scored run at nominal thermal state, keep the app foreground and
    allow cooldown between runs. Restart the appropriate receiver for each run.
-   Preserve invalid attempts and their reasons; repeat a whole profile block if
+   Preserve invalid attempts and their reasons. Repeat a whole profile block if
    environmental conditions changed.
 4. Reject incomplete/backgrounded runs, any payload mismatch, unavailable CPU or
    wake-up counters, or a non-nominal thermal state before or after a scored run.
 5. Calculate useful payload throughput using `bytes * 8 / (elapsed_us / 1e6)`
    from the receiver's `complete` event. Require at least 95% of requested rate
-   for every scored run. Report sender/receiver retransmission and loss counters;
-   unexplained changes require investigation before a performance conclusion.
+   for every scored run. Report sender/receiver retransmission and loss counters.
+   Unexplained changes require investigation before a performance conclusion.
 6. Compare CPU seconds per useful Gbit and wake-ups per second, showing each run
    and per-profile medians. For this initial experiment, require at least 10%
    median CPU reduction for each 188-byte profile, and no greater than 10% median
    CPU regression for any 1316-byte control profile before recommending enablement.
    These are proposed qualification gates, not measured outcomes.
 
-188-byte messages exercise sub-millisecond pacing at these rates; 1316-byte
+188-byte messages exercise sub-millisecond pacing at these rates. 1316-byte
 messages are the control (their interval exceeds 1 ms even at 8 Mbit/s). The app
 adjusts `SRTO_MAXBW` for the 16-byte SRT data header and keeps the library
-backlogged; it does not add application rate sleeps. The app explicitly uses a
+backlogged. It does not add application rate sleeps. The app explicitly uses a
 4 MiB SRT send buffer and a 4096-packet application window. At MSS 1500 the send
-queue has 2849 slots, so it fills before the application window: backpressure
+queue has 2849 slots, so it fills before the application window. Backpressure
 uses SRT epoll rather than the benchmark's 100-microsecond window polling loop.
 The transport flow window remains 1024 packets. Queue storage remains bounded.
-The original 64-packet harness runs are retained as exploratory results; they do
+The original 64-packet harness runs are retained as exploratory results. They do
 not qualify transport wake-ups or saturation throughput. Use identical corrected
 harness settings for both variants and restart the full ABBA matrix.
 
 CPU is the whole app process's `getrusage` delta around the peer run, including
 startup and shutdown. CPU seconds depend on the clock speed the work ran at, so
-they cannot compare variants that sleep differently: a variant that sleeps
+they cannot compare variants that sleep differently. A variant that sleeps
 longer and wakes at a lower clock speed can use more CPU seconds for less work.
 The report therefore also carries `instructions` and `cycles` for the same
 interval, read with `proc_pid_rusage`, and `billed_energy_nanojoules`. The
-energy field is whatever the kernel bills to the process; where it is not
-accounted it is zero or implausibly small, and it must not be used as an energy
-measurement without checking it against a known load. Wake-up deltas come from Mach `TASK_POWER_INFO` interrupt,
-platform-idle and timer-bin counters. These categories can overlap; do not sum
+energy field is whatever the kernel bills to the process. Where it is not
+accounted it is zero or implausibly small. Do not use it as an energy
+measurement without checking it against a known load. Wake-up deltas come from
+Mach `TASK_POWER_INFO` interrupt,
+platform-idle and timer-bin counters. These categories can overlap. Do not sum
 them into a unique total, equate them with scheduler dispatches, or infer battery
 energy from them. Unsupported counters are null, not zero. More timer wakes with
-less CPU may be a valid tradeoff; present both rather than claiming every counter
+less CPU may be a valid tradeoff. Present both rather than claiming every counter
 must fall. Thermal observations are not an energy measurement.
 
 This first matrix qualifies only one foreground, cleartext, single-connection
 iPhone workload. Android physical-device qualification, encrypted performance,
 background behavior, network migration and long-running battery measurements
 remain separate work. This protocol was written while timer pacing was still
-off by default; the default has since changed on the evidence recorded in
+off by default. The default has since changed on the evidence recorded in
 [mobile-building](../../../docs/mobile-building.md).
 
 
-## Initial physical iPhone results — 2026-10-23
+## Initial physical iPhone results, 2026-10-23
 
 The timer candidate reduced CPU per delivered bit and met its scoped throughput
 and CPU gates on one iPhone. It substantially increased wake-ups for 188-byte
 messages. This is **not a full mobile qualification pass or a battery-life
-result**: the original protocol's baseline throughput gates failed for the
+result**. The original protocol's baseline throughput gates failed for the
 5/8 Mbit/s controls, and one baseline connection failure remains unexplained.
-At the time the recommendation was to keep timer pacing off by default; see the
+At the time the recommendation was to keep timer pacing off by default. See the
 November results below for what changed.
 
-Tested source: `fcead32652951dccdb550863ac527bb76c80c819`. Both installed app
-variants were Release builds from that source, differing in the mobile pacing
+The tested source was `fcead32652951dccdb550863ac527bb76c80c819`. Both installed
+app variants were Release builds from that source, differing in the mobile pacing
 option, with the corrected 4096-packet application window and 4 MiB SRT send
-buffer. Toolchain: Xcode 26.6 (17F113), iOS SDK 26.5, ARM64 deployment target 17.0;
-OpenSSL 3.6.3 at `aae016bfd52fcad2bc9657c2c782cfdf73b1ed5f`.
+buffer. The toolchain was Xcode 26.6 (17F113), iOS SDK 26.5 and ARM64 deployment
+target 17.0, with OpenSSL 3.6.3 at `aae016bfd52fcad2bc9657c2c782cfdf73b1ed5f`.
 The device was an iPhone 14 Pro (`iPhone15,2`) on iOS 27.0.1, foreground on the
 same IPv4 Wi-Fi, USB connected to the desktop. Every completed scored run
 reported nominal thermal state before/after and Low Power Mode off. This setup
@@ -209,47 +211,47 @@ did not measure energy or control ambient radio traffic.
 
 The table contains per-profile medians of two runs per variant from six complete
 ABBA blocks (24 successful transfers, requested duration 30 seconds each).
-Arrows mean **legacy baseline → timer candidate**. CPU seconds per useful Gbit
-normalizes for delivered payload; CPU percentage alone is misleading when the
+Each cell gives the **legacy baseline** value, then the **timer candidate** value. CPU seconds per useful Gbit
+normalizes for delivered payload. CPU percentage alone is misleading when the
 legacy variant misses the requested rate.
 
 | Target Mbit/s | Payload bytes | Delivered Mbit/s | CPU seconds / useful Gbit | CPU reduction | Interrupt wake-ups / second |
 | --- | --- | --- | --- | --- | --- |
-| 2 | 188 | 1.995 → 1.989 | 499.15 → 88.71 | 82.2% | 69 → 1370 |
-| 2 | 1316 | 1.978 → 1.994 | 35.86 → 28.69 | 20.0% | 764 → 814 |
-| 5 | 188 | 4.941 → 4.968 | 200.20 → 63.52 | 68.3% | 35 → 3210 |
-| 5 | 1316 | 3.962 → 4.971 | 17.02 → 15.80 | 7.2% | 536 → 631 |
-| 8 | 188 | 7.960 → 7.995 | 125.48 → 13.64 | 89.1% | 27 → 5275 |
-| 8 | 1316 | 6.218 → 7.954 | 17.09 → 14.15 | 17.2% | 692 → 853 |
+| 2 | 188 | 1.995 to 1.989 | 499.15 to 88.71 | 82.2% | 69 to 1370 |
+| 2 | 1316 | 1.978 to 1.994 | 35.86 to 28.69 | 20.0% | 764 to 814 |
+| 5 | 188 | 4.941 to 4.968 | 200.20 to 63.52 | 68.3% | 35 to 3210 |
+| 5 | 1316 | 3.962 to 4.971 | 17.02 to 15.80 | 7.2% | 536 to 631 |
+| 8 | 188 | 7.960 to 7.995 | 125.48 to 13.64 | 89.1% | 27 to 5275 |
+| 8 | 1316 | 6.218 to 7.954 | 17.09 to 14.15 | 17.2% | 692 to 853 |
 
 All 12 candidate runs delivered at least 99.3% of their requested payload rate,
 with exact sender/receiver counts and payload integrity. The three 188-byte
-profiles met the predeclared 10% median CPU reduction gate; all 1316-byte controls
+profiles met the predeclared 10% median CPU reduction gate. All 1316-byte controls
 met the no-more-than-10% CPU regression gate. Four baseline control runs missed
 the 95% throughput gate. Therefore the protocol's requirement that *every scored
 run* meet that rate gate did not pass, even though every candidate run did.
 
 Wake-ups are not energy measurements. At 188 bytes the candidate replaces a
 nearly continuously busy transport worker with roughly one timer wake per
-packet, increasing interrupt wake-up rates to about 1370/3210/5275 per second at
+packet, which increases interrupt wake-up rates to about 1370/3210/5275 per second at
 2/5/8 Mbit/s. For the 5/8 Mbit/s controls, wake-ups per second increase while
 total interrupt wake-ups per fixed payload decrease by about 6%/3%, because the
 candidate finishes sooner. Timer-bin and platform-idle counts are retained in
-the private per-run reports; the categories overlap and must not be summed.
+the private per-run reports. The categories overlap and must not be summed.
 Apple's [timer energy guidance](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/MinimizeTimerUse.html)
 recommends minimizing wake-ups and batching timers where timing permits. These
-results support investigating bounded timer coalescing and measuring energy;
-they do not establish a battery benefit from CPU savings alone.
+results support investigating bounded timer coalescing and measuring energy.
+They do not establish a battery benefit from CPU savings alone.
 
 ### Failures and limits retained in the result
 
 There were 28 scored attempts with the corrected harness: 27 complete transfers
 and one failed baseline attempt. In the first 5 Mbit/s/1316-byte block, the last
-baseline connection broke after 19.36 seconds; sender and receiver exited 5 with
+baseline connection broke after 19.36 seconds. Sender and receiver exited 5 with
 incomplete delivery. The app remained foreground at nominal thermal state, and
-the operator reported no network changes. The desktop address was unchanged;
-checking the Mac power log did not identify a sleep/wake event in that window.
-The cause is unknown. A separate instrumented baseline repeat succeeded; its
+the operator reported no network changes. The desktop address was unchanged.
+Checking the Mac power log did not identify a sleep/wake event in that window.
+The cause is unknown. A separate instrumented baseline repeat succeeded. Its
 observer overhead excludes it from performance results. The entire affected
 ABBA block was then repeated with complete data delivery. The original failed attempt and the
 three successful runs in its incomplete block remain in the evidence and are
@@ -262,14 +264,14 @@ were baseline 0/0, 0/0 and 0/15, versus candidate 1/0, 0/0 and 0/0.
 Every complete transfer retained exact application data. At 5/8 Mbit/s, comparing
 the zero-loss baseline and candidate runs still shows the large small-packet CPU
 benefit. This does not establish a loss-rate improvement or explain the isolated
-connection break; stability investigation remains required.
+connection break. Stability investigation remains required.
 
 The original 64-packet harness runs are separate exploratory evidence. They
 exposed application-window polling and saturation problems and do not qualify
 transport wake-ups or throughput. Neither those runs nor the instrumented repeat
 are included in the table. The source revision, app binary hashes, every attempt,
 resource JSON, sender/receiver logs, profile medians and comparison scripts are
-retained in private qualification evidence; device identifiers and personal
+retained in private qualification evidence. Device identifiers and personal
 network details are not published.
 
 Before default enablement: investigate the baseline connection failure, assess
@@ -277,14 +279,15 @@ timer coalescing with bounded burst/latency behavior, and perform longer device
 energy/resource checks. Android physical devices, encrypted performance,
 background execution, connection groups and network migration remain unqualified.
 
-## Physical iPhone results with coalescing — 22 and 23 November 2026
+## Physical iPhone results with coalescing, 22 and 23 November 2026
 
-Source: `main` with the late-wake fix and this app's scene-based launch and
-instruction counters. iPhone 14 Pro, iOS 27.2, foreground, Low Power Mode off,
-nominal thermal state before and after every run, receiver on a Mac on the same
-Wi-Fi. 188-byte messages, 30 seconds, means of two to four runs. The legacy
-policy was not part of these passes: a free developer profile allows three of
-these apps on a device at once.
+The source was `main` with the late-wake fix and this app's scene-based launch
+and instruction counters. The device was an iPhone 14 Pro on iOS 27.2 in the
+foreground, with Low Power Mode off, nominal thermal state before and after
+every run, and the receiver on a Mac on the same Wi-Fi. The runs used 188-byte
+messages for 30 seconds, and the table shows means of two to four runs. The
+legacy policy was not part of these passes, because a free developer profile
+allows three of these apps on a device at once.
 
 | Target | Variant | Delivered | Interrupt wake-ups / s | Instructions / packet | Cycles / packet |
 |---|---|---|---|---|---|
@@ -298,12 +301,12 @@ these apps on a device at once.
 | 8 Mbit/s | coalesce 2 ms | 95.6% | 256 | 188,000 | 101,000 |
 | 8 Mbit/s | coalesce 4 ms | 95.7% | 261 | 184,000 | 101,000 |
 
-At 8 Mbit/s every variant varied between 93 and 98% from run to run; that is
-attributed to the network. CPU seconds are not shown: variants that sleep
+At 8 Mbit/s every variant varied between 93 and 98% from run to run. That is
+attributed to the network. CPU seconds are not shown. Variants that sleep
 differently run at different clock speeds, so instructions and cycles compare
 the work better. Of 33 attempts, 7 were invalid (launch refusals and immediate
 sender failures directly after reinstalling the apps, and two launches that
-ended at start-up) and the affected blocks were repeated; all attempts are
+ended at start-up) and the affected blocks were repeated. All attempts are
 retained. The `billed_energy_nanojoules` field returned 7 to 9 mJ per run for
 every variant, too small to be a total, so no energy result exists.
 

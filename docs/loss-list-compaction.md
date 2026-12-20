@@ -16,7 +16,7 @@ The preallocated capacity, entry layout, wrap-aware comparisons and order of
 surviving ranges remain unchanged. Moving complete entries preserves fresh-loss
 TTL and initial/periodic report flags. Single-packet recovery, range splitting,
 capacity failure behavior, NAK encoding and timer/reorder rules are unchanged.
-A cutoff before the first range leaves the list intact; complete removal permits
+A cutoff before the first range leaves the list intact. Complete removal permits
 reuse of the full existing capacity.
 
 Direct callers of `ReceiveLossList` may retain entries across a full 31-bit
@@ -38,7 +38,7 @@ The single-cycle prefix regressions cover three cases:
   eight-packet window at ten cutoffs, both normally and across 31-bit sequence
   rollover. Repeating each removal also checks idempotence and periodic reports.
 - Mixed pending-report flags and fresh-loss TTL survive compaction and partial
-  trimming; freed slots permit splits, while an over-capacity split remains
+  trimming. Freed slots permit splits, while an over-capacity split remains
   transactional.
 - A full 256-range fragmented list is partially retired, completely cleared
   across rollover, and refilled to its original capacity without stale reports.
@@ -47,7 +47,7 @@ The selected existing session/runtime cases cover peer drops, receiver
 TLPKTDROP, disjoint periodic losses, reorder delay, filter-declared loss and
 group receive-prefix discard. Debug and ASan/UBSan pass on macOS ARM64. No broad
 installation, third-party or interoperability suite is required for this local
-component check; final Haivision SRT 1.5.7 and platform qualification remain due.
+component check. Final Haivision SRT 1.5.7 and platform qualification remain due.
 
 ## Measurement boundary
 
@@ -61,7 +61,7 @@ window. Reports and remaining-range checksums must match in both variants.
 Construction, loss insertion, individual recovery and result validation occur
 outside the timed interval. Four serial A-B-B-A runs each retain 31 samples per
 scenario after one warmup. Builds and tests finish before the reported run.
-This measures only bulk prefix retirement: it does not establish network
+This measures only bulk prefix retirement. It does not establish network
 throughput, end-to-end recovery latency or a speedup for individual packet
 recovery. Single-packet search/erase and report traversal still have their
-existing linear costs; no broader data-structure rewrite is included.
+existing linear costs. No broader data-structure rewrite is included.

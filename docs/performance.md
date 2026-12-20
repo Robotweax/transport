@@ -33,13 +33,13 @@ A process-wide scheduler defaults to two worker shards. Each UDP channel keeps
 one fixed shard for receive dispatch and established-connection polling, including
 packet encryption and UDP sends. More application threads or more shards do not
 parallelize the protocol work of one shared listener. Multiple channels can use
-multiple shards; placement is round-robin by channel creation, not load-aware.
+multiple shards. Placement is round-robin by channel creation, not load-aware.
 The UDP channel also serializes sends with a channel-wide mutex.
 
 See [Scheduler shards and staged scaling](scheduler-shards.md) for bounded
 process configuration, reproducible comparisons and the connection-affinity
-investigation. Throughput limits must be reported with measured host and traffic
-conditions; extrapolating thread CPU is not a measured saturation limit.
+investigation. Report throughput limits with measured host and traffic
+conditions. Extrapolating thread CPU is not a measured saturation limit.
 
 ## Comparative scorecard
 
@@ -59,16 +59,16 @@ build-performance/robotweax_srt_send_buffer_benchmark
 
 This diagnostic exercises a larger outstanding window than the ordinary
 many-socket scorecard's 64-packet pending cap. Original selection maintains a
-cursor across sent slots; acknowledgements and sender prefix drops rebase that
-cursor, while retransmissions keep their separate priority queue. Interior TTL
-drop markers are skipped once as the cursor advances. Selection is amortized
+cursor across sent slots. Acknowledgements and sender prefix drops rebase that
+cursor, while retransmissions keep their separate priority queue. The cursor
+skips interior TTL drop markers once as it advances. Selection is amortized
 constant time per original packet rather than rescanning the unacknowledged
 prefix on every call.
 
 For an A/B comparison, compile this same benchmark source against each
 revision's matching private headers and static library, using the same compiler
 and optimization flags. Run variants serially on an otherwise idle host.
-Native C++ layouts may differ between revisions; never mix candidate headers
+Native C++ layouts may differ between revisions. Never mix candidate headers
 with a baseline library. These timings measure selection only, not application
 goodput, pacing, encryption, recovery, or network capacity. Do not turn local
 nanosecond results into portable CI pass thresholds.
@@ -91,7 +91,7 @@ two complementary topologies:
   socket may remain in the public send buffer while the application is still
   enqueueing. This keeps the comparison in steady-state transport rather than
   turning a one-shot localhost burst into a measurement of the hosted runner's
-  UDP queue. These values are recorded in the JSON methodology.
+  UDP queue. The JSON methodology records these values.
 
 Both topologies support four profiles:
 
@@ -101,20 +101,20 @@ Both topologies support four profiles:
 - Haivision sender to Robotweax receiver.
 
 Every connection receives an exact deterministic payload. Process-isolated
-runs validate output SHA-256; the many-socket receiver validates every message,
+runs validate output SHA-256. The many-socket receiver validates every message,
 logical connection ID, sequence number, and payload byte in memory. Both
 implementations receive the same Live/Message configuration,
 MSS, payload size, flow window, send buffer, default `SRTO_MAXBW=-1`, latency,
-and shutdown grace. The integrity-oriented scorecard explicitly disables
-`SRTO_TLPKTDROP`: packets that miss a deliberately dense benchmark burst must
+and shutdown grace. The integrity-oriented scorecard disables
+`SRTO_TLPKTDROP`. Packets that miss a deliberately dense benchmark burst must
 remain observable as late delivery rather than being silently removed from a
 throughput result. TSBPD remains enabled. The many-socket topology defaults to
 120 ms latency and keeps completed peers alive for a separate 500 ms shutdown
-grace; process-isolated runs retain their 20 ms and 50 ms defaults. Grace time
+grace. Process-isolated runs retain their 20 ms and 50 ms defaults. Grace time
 is reported as process-exit tail and is excluded from connection-completion
 measurements. The default message sizes are 188 and 1,316 bytes. They
 cover one MPEG-TS packet and the common seven-packet MPEG-TS aggregation, but
-neither value is a Robotweax limit; `--message-sizes` accepts any valid Live
+neither value is a Robotweax limit. `--message-sizes` accepts any valid Live
 payload size through 1,456 bytes.
 
 The version-2 JSON report records:
@@ -130,7 +130,7 @@ The version-2 JSON report records:
 - sampled peak aggregate RSS and thread count on Linux;
 - every warmup and measured run plus median summaries that exclude warmups.
 
-The report is written atomically after every successful run. A later failure
+The scorecard writes the report atomically after every successful run. A later failure
 therefore retains the earlier evidence and records `status: failure` plus its
 diagnostic.
 
@@ -181,7 +181,7 @@ identity with the resulting JSON artifact. Never substitute an unpinned system
 
 Keep the reference checkout unchanged between building and measuring. If its
 revision or sources change, rebuild the reference library and both helpers in
-a new build directory; relabeling an existing binary is not a new measurement.
+a new build directory. Relabeling an existing binary is not a new measurement.
 
 ## Run profiles
 
@@ -246,7 +246,7 @@ They remain useful only as functional smoke or coarse diagnostic evidence.
 The two topologies answer different questions. Process-isolated runs expose
 aggregate system scaling with strong failure isolation but include per-process
 overhead. Many-socket runs expose how each library behaves when one application
-thread owns many sockets; their aggregate process thread count therefore
+thread owns many sockets. Their aggregate process thread count therefore
 includes the selected library's runtime workers. Neither topology alone proves
 production behavior across hosts, NICs, CPU affinities, power states, or loss.
 
@@ -266,5 +266,5 @@ TSBPD timing, or interoperability behavior.
 For real Broadcast and Backup group workloads with increasing member counts,
 use the [same-host group throughput diagnostic](group-throughput.md). Its exact
 payload and per-member copy checks keep useful throughput separate from transport
-copies; measurement spans and host limitations are recorded explicitly.
+copies. The diagnostic records measurement spans and host limitations.
 
