@@ -41,7 +41,7 @@ foreach ($Backend in $Backends) {
     $HasOpenSSL = [bool]@(Get-ChildItem $Sdk -Recurse -File | Where-Object { $_.Name -match '(?i)libcrypto|openssl' }).Count
     if ($HasOpenSSL -ne ($Backend -eq 'openssl')) { throw "Unexpected OpenSSL content in the $Backend zip" }
 
-    $ExpectPqc = if ($Backend -eq 'openssl') { '1' } else { '0' }
+    $ExpectPqc = if ([version]$Version -ge [version]'1.0.0' -and $Backend -eq 'openssl') { '1' } else { '0' }
     foreach ($Configuration in 'Debug','Release') {
         & $MSBuild "$PSScriptRoot/consumer/consumer.vcxproj" /nologo /t:Rebuild "/p:Configuration=$Configuration" /p:Platform=x64 "/p:ROBOTWEAX_SRT=$Sdk" "/p:SdkExpectPqc=$ExpectPqc"
         if ($LASTEXITCODE -ne 0) { throw "Portable $Backend $Configuration consumer build failed" }
