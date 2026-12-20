@@ -1086,8 +1086,6 @@ without the [build option](#build-option), whatever the socket's state:
 | `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS` (`0x0100002a`) | Read-only `ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1` on `SRT_GTYPE_BACKUP` group handles (`SRT_EINVOP` elsewhere): reports `zero_loss_failover_covered`, `last_discard_reason` (`NONE`, `RING_EVICTION`, `SOLE_SURVIVOR_AHEAD`, `STORAGE_FAILURE`), `replay_confirmed_position`, `replay_abandoned_position`, and discarded packet/range counters. |
 | `SRTO_ROBOTWEAX_LISTENER_ADMISSION_STATS` (`0x0100002c`) | Read-only cumulative `ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1` on listener sockets (`SRT_EINVOP` on writes and group handles); no clear-on-read. Available with and without peer authentication. |
 | `SRTO_ROBOTWEAX_PEERAUTH_STALE_MS` (`0x0100002d`) | PRE `int32_t`, `0` (automatic, equal to the listener's effective proof wait) or `1000..60000` ms (`>=` effective proof wait at `srt_listen()`). Minimum stale age before an unverified peer-auth setup becomes eligible for eviction. |
-| `SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS` (`0x0100002f`) | **Test-only** PRE write-only `int32_t` (`-1` clears, `0..255` overrides the caller's wire M1 `0x7f16` `Flags` byte, including values outside `{0x00, 0x01, 0x03}`). Compiled **only** with `-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON`; returns `SRT_EINVOP` in all default and release builds. |
-| `SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY` (`0x01000030`) | **Test-only** PRE write-only 32-byte P-256 scalar (or 0 bytes to clear) that overrides the signing key for caller M3 while keeping the M1 offered identity (key A) unchanged, so tests can offer key A and prove with key B. Compiled **only** with `-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON`; returns `SRT_EINVOP` in all default and release builds. |
 
 REQUIRED without a private key, with an empty pinned set, with
 `SRTO_ENFORCEDENCRYPTION=0`, or without `SRTO_CRYPTOMODE=2` (AES-GCM) fails
@@ -1130,6 +1128,13 @@ Release and default builds never compile fault-injection hooks into
 archive symbol checks). For downstream relay and negative-matrix test suites,
 configuring CMake with `-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON` enables three
 public C API test paths without adding any new exported C symbols:
+
+The two option names below are not part of the public API. They are declared
+in `src/compat/test_hook_options.hpp`, which is never installed, and the
+installed `srt/srt.h` only marks their values `0x0100002f` and `0x01000030`
+as reserved. A library built without the test hooks answers both values with
+`SRT_EINVOP`. A test suite outside this repository that links a library built
+with the hooks passes the numeric values to `srt_setsockflag()`.
 
 - **Invalid/unusual M1 `Flags`:** `SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS`
   (`0x0100002f`, `int32_t`, `0..255` or `-1` to clear) patches the wire M1

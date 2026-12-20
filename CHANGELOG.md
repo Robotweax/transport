@@ -6,6 +6,13 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- C API: `SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS` and
+  `SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY` are no longer declared in the
+  installed `srt/srt.h`. They only ever worked in a library built with
+  `-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON` and now live in a header that is not
+  installed. Their values `0x0100002f` and `0x01000030` stay reserved, and
+  every build still answers them with `SRT_EINVOP` unless the test hooks are
+  compiled in. Source that names either option no longer compiles.
 - AES-CTR: a replayed `KMREQ` followed by DATA no longer stops key rotation
   for the rest of the session. Key material from another session with the same
   passphrase, or this session's own from beyond the bounded history, displaced

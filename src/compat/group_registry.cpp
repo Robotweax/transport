@@ -12,6 +12,7 @@
 #include "compat/socket_registry.hpp"
 #ifdef ROBOTWEAX_SRT_REGISTRY_TEST_HOOKS
 #include "compat/socket_registry_test_hooks.hpp"
+#include "compat/test_hook_options.hpp"
 #endif
 #include "compat/transport_runtime.hpp"
 #include "robotweax/srt/sequence.hpp"

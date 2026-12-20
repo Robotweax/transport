@@ -4,6 +4,14 @@
 #include <stdint.h>
 #include <string.h>
 
+/* These two names belong to this project's fault-injection tests and must
+ * stay out of the installed header. Declaring them here fails to compile if
+ * the header declares them again. */
+enum {
+    SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS = 0,
+    SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY = 0
+};
+
 _Static_assert(SRTO_ROBOTWEAX_IDENTITY_ADVERTISEMENT == 0x0100000a,
     "identity policy option");
 _Static_assert(SRTO_ROBOTWEAX_SHARED_HANDSHAKE_KEY == 0x01000022,
@@ -345,8 +353,6 @@ int main(void)
         signer.struct_size = (uint32_t)sizeof(signer);
         if (signer.abi_version != 1u
             || SRTO_ROBOTWEAX_PEERAUTH_SIGNER != 0x0100002e
-            || SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS != 0x0100002f
-            || SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY != 0x01000030
             || ROBOTWEAX_SRT_ESIGNER != 1064)
             return 19;
     }

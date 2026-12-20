@@ -5,6 +5,7 @@
 #include "compat/error_state.hpp"
 #include "compat/readiness.hpp"
 #include "compat/socket_io.hpp"
+#include "compat/test_hook_options.hpp"
 #ifdef ROBOTWEAX_SRT_PQC
 #include "compat/peer_authentication_v2_transport.hpp"
 #endif
