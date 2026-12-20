@@ -601,12 +601,14 @@ live key back. With AES-GCM, "received" means a tag verified. With AES-CTR it
 would mean any DATA carrying the selector, including DATA encrypted under the
 displaced real key, so for AES-CTR the refusal applies only to a generation
 that was announced in a chain from the session's own keys: the first key
-material, or an announcement that also carried a key the receiver then held
-as current. Replayed material is never chained in that sense. Earlier
-releases applied the refusal to every AES-CTR generation; one replayed `KMREQ`
-followed by ordinary DATA then made the receiver reject every later
-announcement, and the session did not recover. A peer that announces a new key
-without repeating its current one gets the same recovery, with rollback
+material, or an announcement that also carried a chained key the receiver
+already held (as current or restored from its bounded history). Replayed
+material is never chained in that sense, even when several consecutive
+announcements from another session or from beyond the history are replayed in
+order. Earlier releases applied the refusal to every AES-CTR generation; one
+replayed `KMREQ` followed by ordinary DATA then made the receiver reject every
+later announcement, and the session did not recover. A peer that announces a
+new key without repeating its current one gets the same recovery, with rollback
 refusal for AES-CTR limited to its first generation.
 
 A delayed DATA packet names only its selector, which both the retired and the

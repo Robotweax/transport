@@ -887,9 +887,10 @@ private:
         CryptoMode mode = CryptoMode::automatic;
         bool received_payload = false;
         // Receive slots only: installed as the first key material of the
-        // session or by an announcement that also carried a key this side
-        // already held as current. Key material replayed from another session
-        // or from beyond the bounded history never has that property.
+        // session or by an announcement that also carried a chained key this
+        // side already held (current or restored from bounded history). Key
+        // material replayed from another session or from beyond the bounded
+        // history never acquires this flag, even across consecutive replays.
         bool chained_announcement = false;
         std::uint64_t failed_gcm_opens = 0;
         std::unique_ptr<PayloadCipher> ctr_cipher;

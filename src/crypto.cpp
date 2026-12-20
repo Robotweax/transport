@@ -1159,7 +1159,10 @@ Error CryptoSession::install_receive_key(EncryptionKey key_selection,
         // Preserve the lifetime failed-open counter verbatim across restoration
         // before erasing the history entry and moving replacement into current.
         replacement.failed_gcm_opens = restored_failed_opens;
-        // A restored generation keeps how it was first announced.
+        // A restored generation keeps whether it had already received payload
+        // and how it was first announced.
+        replacement.received_payload =
+            history->generations[restored].slot.received_payload;
         replacement.chained_announcement = chained_announcement
             || history->generations[restored].slot.chained_announcement;
         const std::size_t removed = restored + 1U;
@@ -1177,6 +1180,24 @@ Error CryptoSession::install_receive_key(EncryptionKey key_selection,
         }
         history->size -= removed;
         erase_slot(*current);
+        // Any retired generation on the companion selector whose open ceiling
+        // depended on one of the displaced generations erased above no longer
+        // has a valid following companion; close it at its retirement ceiling.
+        const EncryptionKey companion_selector =
+            key_selection == EncryptionKey::even ? EncryptionKey::odd
+                                                 : EncryptionKey::even;
+        if (ReceiveKeyHistory* companion_history =
+                receive_history(companion_selector);
+            companion_history != nullptr) {
+            for (std::size_t index = 0; index < companion_history->size;
+                ++index) {
+                auto& companion_retired = companion_history->generations[index];
+                if (companion_retired.companion_batch_at_retirement
+                    > install_batch) {
+                    companion_retired.open_above_ceiling = false;
+                }
+            }
+        }
     } else if (current->ready()) {
         // A rotation replaces a selector while the companion selector holds
         // the generation announced after the retiring one. Delayed packets of
@@ -1975,19 +1996,63 @@ Error CryptoSession::accept_key_material(std::span<const std::byte> request,
         provider_.secure_erase(salt);
         return reject(Error::cryptographic_failure, CryptoState::bad_secret);
     }
-    // Evaluated before either installation changes the current slots.
+    // Evaluated before either installation changes the current slots or
+    // histories. A chain continues only from a key already marked chained:
+    // either current, or restored from bounded history by this announcement.
+    const auto matches_chained_current = [&](EncryptionKey selector,
+                                             std::span<const std::byte> key) {
+        const KeySlot* current = receive_slot(selector);
+        return current != nullptr && current->chained_announcement
+            && matches_current(selector, key);
+    };
+    const auto restores_chained_retired = [&](EncryptionKey selector,
+                                              std::span<const std::byte> key) {
+        const auto* history = receive_history(selector);
+        if (history == nullptr) {
+            return false;
+        }
+        for (std::size_t index = 0; index < history->size; ++index) {
+            const auto& retired = history->generations[index].slot;
+            if (retired.ready() && retired.mode == selection.effective_mode
+                && constant_time_equal(
+                    key, std::span {retired.key}.first(retired.key_length))
+                && constant_time_equal(salt, retired.salt)) {
+                return retired.chained_announcement;
+            }
+        }
+        return false;
+    };
     const bool chained_announcement =
         (!receive_even_.ready() && !receive_odd_.ready())
-        || (has_even && matches_current(EncryptionKey::even, even_key))
-        || (has_odd && matches_current(EncryptionKey::odd, odd_key));
+        || (has_even
+            && (matches_chained_current(EncryptionKey::even, even_key)
+                || (replays_even
+                    && restores_chained_retired(
+                        EncryptionKey::even, even_key))))
+        || (has_odd
+            && (matches_chained_current(EncryptionKey::odd, odd_key)
+                || (replays_odd
+                    && restores_chained_retired(EncryptionKey::odd, odd_key))));
     ++receive_install_batch_;
-    if (has_even) {
-        result = install_receive_key(EncryptionKey::even, even_key, salt,
-            selection.effective_mode, chained_announcement);
-    }
-    if (result == Error::none && has_odd) {
+    // Restore a displaced key before installing its fresh companion so the
+    // companion observes the restored generation's original install batch.
+    const bool odd_first = has_even && has_odd && replays_odd && !replays_even;
+    if (odd_first) {
         result = install_receive_key(EncryptionKey::odd, odd_key, salt,
             selection.effective_mode, chained_announcement);
+        if (result == Error::none) {
+            result = install_receive_key(EncryptionKey::even, even_key, salt,
+                selection.effective_mode, chained_announcement);
+        }
+    } else {
+        if (has_even) {
+            result = install_receive_key(EncryptionKey::even, even_key, salt,
+                selection.effective_mode, chained_announcement);
+        }
+        if (result == Error::none && has_odd) {
+            result = install_receive_key(EncryptionKey::odd, odd_key, salt,
+                selection.effective_mode, chained_announcement);
+        }
     }
     if (result != Error::none) {
         provider_.secure_erase(kek);

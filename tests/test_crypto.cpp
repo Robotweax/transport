@@ -4173,14 +4173,20 @@ TEST(crypto_session_ctr_recovers_when_data_follows_replayed_key_material)
     // real receive key. AES-CTR cannot tell payloads apart, so DATA arriving
     // next is "received" under the replayed key. That must not stop the
     // sender's next announcement from restoring the real key and installing
-    // its successor.
+    // its successor, even across consecutive replayed announcements, and the
+    // repaired successor chain must still refuse rollback once live.
     enum class Replay {
         foreign_initial, // another session's handshake key material
         foreign_rotation, // another session's two-key announcement
+        foreign_chain_on_odd, // foreign (e0)..(e2, o3) while on odd
+        foreign_chain_on_even, // foreign (e0)..(e2, o3) while on even
         own_initial_beyond_history, // this session's own, aged out
+        own_chain_beyond_history, // aged-out (e0), (e0, o1), (o1, e2) on odd
     };
     for (const auto replay : {Replay::foreign_initial, Replay::foreign_rotation,
-             Replay::own_initial_beyond_history}) {
+             Replay::foreign_chain_on_odd, Replay::foreign_chain_on_even,
+             Replay::own_initial_beyond_history,
+             Replay::own_chain_beyond_history}) {
         const CryptoConfiguration configuration {
             .passphrase = "replayed material then data",
             .mode = CryptoMode::aes_ctr,
@@ -4195,6 +4201,10 @@ TEST(crypto_session_ctr_recovers_when_data_follows_replayed_key_material)
         const auto initial = sender.pending_key_material();
         const std::vector<std::byte> own_initial {
             initial.begin(), initial.end()};
+        std::vector<std::byte> own_first_rotation;
+        std::vector<std::byte> own_second_rotation;
+        std::vector<std::byte> recovery_announcement;
+        bool capture_recovery = false;
         REQUIRE_EQ(receiver.accept_key_material(initial, false), Error::none);
         REQUIRE_EQ(sender.acknowledge_key_material(
                        receiver.key_material_response(), false),
@@ -4208,6 +4218,14 @@ TEST(crypto_session_ctr_recovers_when_data_follows_replayed_key_material)
             const auto request = sender.pending_key_material();
             if (request.empty()) {
                 return;
+            }
+            if (own_first_rotation.empty()) {
+                own_first_rotation.assign(request.begin(), request.end());
+            } else if (own_second_rotation.empty()) {
+                own_second_rotation.assign(request.begin(), request.end());
+            }
+            if (capture_recovery && recovery_announcement.empty()) {
+                recovery_announcement.assign(request.begin(), request.end());
             }
             if (receiver.accept_key_material(request, false) != Error::none) {
                 ++refused_announcements;
@@ -4240,52 +4258,101 @@ TEST(crypto_session_ctr_recovers_when_data_follows_replayed_key_material)
         };
         send_packet();
         send_packet();
-        if (replay == Replay::own_initial_beyond_history) {
-            // Age the initial material out of both bounded histories and
-            // stop on the even selector with a rotation not yet due.
+        if (replay == Replay::foreign_chain_on_odd) {
+            // Advance onto the odd selector with a rotation not yet due.
+            do {
+                announce();
+                send_packet();
+            } while (sender.active_sender_key() != EncryptionKey::odd
+                || sender.packets_on_active_key() != 1U);
+        } else if (replay == Replay::own_initial_beyond_history
+            || replay == Replay::own_chain_beyond_history) {
+            // Age the recorded own announcements out of both bounded histories
+            // and stop on the selector targeted by the replay chain.
+            const EncryptionKey target_selector =
+                replay == Replay::own_chain_beyond_history
+                ? EncryptionKey::odd
+                : EncryptionKey::even;
             do {
                 announce();
                 send_packet();
             } while (announcements < 32U
-                || sender.active_sender_key() != EncryptionKey::even
+                || sender.active_sender_key() != target_selector
                 || sender.packets_on_active_key() != 1U);
         }
         REQUIRE_EQ(corrupted, 0U);
         REQUIRE_EQ(refused_announcements, 0U);
 
-        std::vector<std::byte> replayed = own_initial;
-        if (replay != Replay::own_initial_beyond_history) {
-            REQUIRE_EQ(foreign.start_initiator(), Error::none);
-            if (replay == Replay::foreign_rotation) {
+        std::vector<std::vector<std::byte>> replayed_chain;
+        if (replay == Replay::own_initial_beyond_history) {
+            replayed_chain.push_back(own_initial);
+        } else if (replay == Replay::own_chain_beyond_history) {
+            REQUIRE(!own_first_rotation.empty());
+            REQUIRE(!own_second_rotation.empty());
+            replayed_chain.push_back(own_initial);
+            replayed_chain.push_back(own_first_rotation);
+            replayed_chain.push_back(own_second_rotation);
+        } else {
+            const auto record_foreign = [&] {
+                const auto material = foreign.pending_key_material();
+                REQUIRE(!material.empty());
+                return std::vector<std::byte> {
+                    material.begin(), material.end()};
+            };
+            const auto advance_foreign_rotation = [&](int packets) {
                 REQUIRE_EQ(foreign.acknowledge_key_material(
                                foreign.pending_key_material(), false),
                     Error::none);
-                for (int packet = 0; packet < 4; ++packet) {
+                for (int packet = 0; packet < packets; ++packet) {
                     REQUIRE_EQ(foreign.note_data_packet_sent(), Error::none);
                 }
                 REQUIRE_EQ(foreign.prepare_rotation(), Error::none);
+                return record_foreign();
+            };
+            REQUIRE_EQ(foreign.start_initiator(), Error::none);
+            const auto foreign_initial = record_foreign();
+            if (replay == Replay::foreign_initial) {
+                replayed_chain.push_back(foreign_initial);
+            } else if (replay == Replay::foreign_rotation) {
+                replayed_chain.push_back(advance_foreign_rotation(4));
+            } else {
+                replayed_chain.push_back(foreign_initial);
+                replayed_chain.push_back(advance_foreign_rotation(4));
+                replayed_chain.push_back(advance_foreign_rotation(5));
+                replayed_chain.push_back(advance_foreign_rotation(5));
             }
-            const auto material = foreign.pending_key_material();
-            REQUIRE(!material.empty());
-            replayed.assign(material.begin(), material.end());
         }
-        REQUIRE_EQ(receiver.accept_key_material(replayed, false), Error::none);
+        for (const auto& replayed : replayed_chain) {
+            REQUIRE_EQ(
+                receiver.accept_key_material(replayed, false), Error::none);
+        }
         // DATA under the displaced key, before the sender's next
         // announcement. It is lost: CTR delivers it as wrong plaintext.
         send_packet();
         REQUIRE_EQ(corrupted, 1U);
 
-        // Four further rotations. The sender's first announcement repairs
-        // the session, and none is refused.
+        // Ten further rotations: the first repairs the session, none is
+        // refused, and the following nine age out the restored key of the
+        // recovery announcement while its newly installed successor stays in
+        // bounded history.
+        capture_recovery = true;
         const std::size_t before = announcements;
-        while (announcements < before + 4U) {
-            REQUIRE(next_sequence < 400U);
+        while (announcements < before + 10U) {
+            REQUIRE(next_sequence < 500U);
             announce();
             REQUIRE_EQ(refused_announcements, 0U);
             send_packet();
         }
         // Only DATA sent before that first announcement was lost.
         REQUIRE(corrupted <= 3U);
+
+        // The successor installed during recovery must remain chained so
+        // replaying the recovery announcement with a now-aged-out companion
+        // cannot roll a live generation back.
+        REQUIRE(!recovery_announcement.empty());
+        REQUIRE_EQ(receiver.accept_key_material(recovery_announcement, false),
+            Error::invalid_key_material);
+
         const std::size_t settled = corrupted;
         for (int packet = 0; packet < 10; ++packet) {
             announce();
