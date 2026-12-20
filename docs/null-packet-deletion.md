@@ -295,7 +295,7 @@ payload lengths through 1,504 bytes. The dedicated fuzz targets are
 `fuzz_null_packet_deletion` and `fuzz_handshake_decode`.
 
 ```sh
-cmake -S . -B build-npd -DCMAKE_BUILD_TYPE=Debug -DENABLE_AEAD_API_PREVIEW=ON
+cmake -S . -B build-npd -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-npd --parallel
 ctest --test-dir build-npd -R robotweax_srt_npd_tests --output-on-failure
 ./tools/python interop/run_npd_interop.py \
@@ -396,7 +396,7 @@ tree. Configure and run the candidate with:
 
 ```sh
 CC=gcc-15 CXX=g++-15 cmake -S . -B build-npd-linux \
-  -DCMAKE_BUILD_TYPE=Release -DENABLE_AEAD_API_PREVIEW=ON \
+  -DCMAKE_BUILD_TYPE=Release \
   -DROBOTWEAX_SRT_WARNINGS_AS_ERRORS=ON \
   -DROBOTWEAX_SRT_BUILD_TOOLS=ON -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF
 cmake --build build-npd-linux --parallel 4

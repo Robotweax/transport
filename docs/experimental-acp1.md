@@ -1,8 +1,8 @@
 # Experimental ACP1 runtime-control authentication
 
-ACP1 is compiled by default behind
-`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON` (defaults to
-`${ENABLE_AEAD_API_PREVIEW}`, i.e. `ON`), while runtime activation
+ACP1 is compiled into every build (the
+`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1` build option was removed after
+0.5.2), while runtime activation
 (`SRTO_ROBOTWEAX_ACP1_REQUIRED`) remains `false` by default. Wire values remain
 provisional until Stage B external cryptographic audit sign-off and the 0.5.0
 wire freeze.
@@ -40,10 +40,10 @@ outer `0x7f05` control sequence.
 
 ## Opt-in and compatibility
 
-Build both peers explicitly:
+Build both peers; no build option is needed:
 
 ```sh
-cmake -S . -B build-acp1 -DENABLE_AEAD_API_PREVIEW=ON -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON
+cmake -S . -B build-acp1
 cmake --build build-acp1 --parallel
 ctest --test-dir build-acp1 -R acp1 --output-on-failure
 ```
@@ -66,9 +66,7 @@ srt_setsockflag(socket, SRTO_ROBOTWEAX_ACP1_REQUIRED, &enabled, sizeof(enabled))
 | `SRTO_ROBOTWEAX_ACP1_REQUIRED` (`0x0100000c`) | PRE boolean, default false; inherited by accepted sockets and group members |
 | `SRTO_ROBOTWEAX_ACP1_ACTIVE` (`0x0100000d`) | Read-only boolean; established ACP1 connection, or required group with at least one connected member and every connected member ACTIVE |
 
-Both options return `SRT_EINVOP` in builds without the experimental gate, and
-configuring `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON` requires
-`ENABLE_AEAD_API_PREVIEW=ON`.
+Both options are available in every build.
 Enabling REQUIRED does not implicitly enable SESSIONAUTH, encryption or
 `AES-GCM` (`SRTO_CRYPTOMODE=2`); missing prerequisites, `AUTO` (`0`) or
 `AES-CTR` (`1`) fail connect/listen/group-connect with `SRT_ESECFAIL`, and
@@ -140,7 +138,7 @@ decision before they are enabled. Existing semantic/window validation still
 applies after successful authentication; a valid MAC is not permission to
 ignore packet bounds or sequence rules.
 
-ACP1 mandates `AES-GCM` (`ENABLE_AEAD_API_PREVIEW=ON`, `SRTO_CRYPTOMODE=2`) so
+ACP1 mandates `AES-GCM` (`SRTO_CRYPTOMODE=2`) so
 unauthenticated malleable `AES-CTR` source DATA cannot elicit authentic receiver
 controls or truncate streams. On real `v3`–`v6` handshakes, both proofs also
 bind a canonical two-peer handshake transcript covering Caller/Initiator and

@@ -101,8 +101,8 @@ encryption, and cipher-mode policy before connecting. The resolved Initiator
 and Responder roles determine key-material message direction, not application
 payload direction.
 
-AES-CTR is the default compatible profile. AES-GCM requires both the library
-and consumer to be built with `ENABLE_AEAD_API_PREVIEW=ON`; explicit GCM never
+AES-CTR is the default compatible profile. AES-GCM is available in every
+build and must be selected on both peers; explicit GCM never
 falls back to CTR. Authentication completes before a received packet reaches
 reliability or the application.
 

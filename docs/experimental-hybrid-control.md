@@ -1,8 +1,8 @@
 # Experimental hybrid control components
 
 These are staged components behind
-`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON`, default **OFF**. The build
-also requires `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON` explicitly. They provide
+`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON`, default **OFF**. ACP1,
+which they build on, is always compiled in. They provide
 strict capability/message codecs and an authenticated, bounded message gate.
 They also include a setup-only admission owner for explicit pairwise credentials,
 frozen conclusion transcripts and final local authorization checks.
@@ -27,7 +27,6 @@ versions retain their formats.
 
 ```sh
 cmake -S . -B build-hybrid-control \
-  -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
   -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON
 cmake --build build-hybrid-control --parallel
 ./build-hybrid-control/robotweax_srt_tests --include hybrid_control
@@ -2048,8 +2047,7 @@ A matching enabled Release build can be configured from the repository root:
 cmake -S . -B build-linux-release -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl \
-  -DENABLE_AEAD_API_PREVIEW=ON -DENABLE_MAXREXMITBW=OFF \
-  -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
+  -DENABLE_MAXREXMITBW=OFF \
   -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON \
   -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
   -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF

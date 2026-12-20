@@ -27,8 +27,9 @@ developers and transport integrators using the installed public API.
   group support; project-owner Stage B audit completed for 0.5.0, independent
   external cryptographic audit planned for a later release.
 
-- [Experimental PEERAUTH v2-KEM](experimental-peerauth-v2.md) — compile-time
-  opt-in (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=OFF` by default) hybrid
+- [Experimental PEERAUTH v2-KEM](experimental-peerauth-v2.md) — built when
+  OpenSSL 3.5 or newer is available (`ROBOTWEAX_SRT_ENABLE_PQC=AUTO` by
+  default; `ON` or `OFF` to pin), runtime opt-in hybrid
   post-quantum peer authentication (`X25519+ML-KEM-768` and `P-384+ML-KEM-1024`)
   with multi-slice `0x7f1a` framing, `ACP1 v2` runtime controls, and session
   key exporter.

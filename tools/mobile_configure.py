@@ -54,7 +54,6 @@ def command(args):
                "-DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF",
                "-DROBOTWEAX_SRT_BUILD_FUZZERS=OFF",
                "-DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF",
-               "-DENABLE_AEAD_API_PREVIEW=ON",
                "-DOPENSSL_USE_STATIC_LIBS=TRUE",
                f"-DOPENSSL_INCLUDE_DIR={root / 'include'}",
                f"-DOPENSSL_CRYPTO_LIBRARY={root / 'lib/libcrypto.a'}"]

@@ -207,11 +207,10 @@ for ordering, rejection and security details. This behavior is present in v0.3.0
 
 ## AES-GCM extension option
 
-`SRTO_CRYPTOMODE` is deliberately absent from the default SRT v1.5.7 public
-profile. It is available only when Robotweax is configured with the historical
-build flag
-`-DENABLE_AEAD_API_PREVIEW=ON`, which also exports that compile definition to
-consumers of the CMake target. The pre-connection `int32_t` values are `0`
+`SRTO_CRYPTOMODE` is absent from a default Haivision SRT v1.5.7 build, which
+declares it only with its AEAD preview option. Robotweax declares it in every
+build; the header defines the historical `ENABLE_AEAD_API_PREVIEW` macro, and
+the CMake target and pkg-config metadata also export it. The pre-connection `int32_t` values are `0`
 for AUTO, `1` for AES-CTR, and `2` for AES-GCM. GCM accepts four coherent bundles: Live/Message, File/Stream,
 Control/Message and Sensor/Message. See the [bundle table](aes-gcm-contract.md#valid-transport-bundles)
 for congestion, timing, FEC and enforced-encryption constraints. Incompatible partial mutations fail with
