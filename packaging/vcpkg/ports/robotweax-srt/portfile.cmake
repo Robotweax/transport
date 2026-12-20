@@ -1,10 +1,19 @@
 vcpkg_download_distfile(ARCHIVE
-    URLS "https://github.com/Robotweax/transport/archive/0b8b60e12790be13a0065166e0e1c3eb26e15a38.tar.gz"
-    FILENAME "robotweax-srt-0.5.2.tar.gz"
-    SHA512 e12fe321b95b759900466923473b01bb71fbf2d302675d99c666697b9ff5eeb5990d622ddad13b2754c6351068d9767d992264569f7d32f9aa7e24c74e75917f
+    URLS "https://github.com/Robotweax/transport/archive/6cc3dd43f30c9076369b4d84f6a411a3c05c638d.tar.gz"
+    FILENAME "robotweax-srt-1.0.0.tar.gz"
+    SHA512 116dd2bcb3b1388bf781c34019398074daca5fdfaf1b8db3ec4e97230c3e09622615f00fdd0055428061bb11920f62d668a81ded72fc6646d6bf461bc6c44d16
 )
 vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${ARCHIVE}")
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "dynamic" ROBOTWEAX_SHARED)
+if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_CROSSCOMPILING)
+    # CMake's runtime OpenSSL PQC probe links against the installed libcrypto DLL.
+    if(EXISTS "${CURRENT_INSTALLED_DIR}/debug/bin")
+        vcpkg_add_to_path(PREPEND "${CURRENT_INSTALLED_DIR}/debug/bin")
+    endif()
+    if(EXISTS "${CURRENT_INSTALLED_DIR}/bin")
+        vcpkg_add_to_path(PREPEND "${CURRENT_INSTALLED_DIR}/bin")
+    endif()
+endif()
 vcpkg_cmake_configure(
     SOURCE_PATH "${SOURCE_PATH}"
     OPTIONS

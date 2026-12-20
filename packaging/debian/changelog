@@ -1,3 +1,13 @@
+robotweax-srt (1.0.0-1) resolute; urgency=medium
+
+  * Package Robotweax Transport 1.0.0 from the frozen source commit.
+  * Start shared-library ABI 1 (librobotweax-srt1) with active stability
+    policy, post-quantum PEERAUTH v2-KEM (pinned ON for Debian/Raspbian 13+
+    and Ubuntu 26.04+, OFF for Ubuntu 24.04), unconditional AES-GCM/ACP1/
+    P-256 peer authentication, and pre-1.0 hardening.
+
+ -- Robotweax GmbH <srtpioneer@proton.me>  Sun, 20 Dec 2026 21:25:00 +0100
+
 robotweax-srt (0.5.2-1) resolute; urgency=medium
 
   * Package Robotweax Transport 0.5.2 from the frozen source commit.
