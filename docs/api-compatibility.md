@@ -463,9 +463,9 @@ additive Robotweax extension for deferred listener admission of authenticated
   `srt_listen_callback()`, inspects the verified identity snapshot via
   `take_prepared_v1`, and commits or cancels each member before its deadline
   while receiving ended-member notifications via `take_ended_v1`.
-- In default builds where peer authentication is compiled out, the symbols are
-  still exported for ABI uniformity and fail explicitly with
-  `ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED`.
+- Peer authentication is always compiled into `librobotweax-srt`; the enum
+  value `ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED` remains in `include/srt/srt.h`
+  for ABI compatibility with earlier builds.
 - See [Peer authentication](peer-authentication.md#public-authenticated-connection-groups-group_bound)
   for wire flags, same-principal `JOIN` rules, and commit-ACK semantics.
 

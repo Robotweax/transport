@@ -11,6 +11,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -214,6 +215,15 @@ int get_socket_option(
 {
     if (value == nullptr || value_size == nullptr || *value_size < 0) {
         return invalid_parameter();
+    }
+    if (option == SRTO_STATE) {
+        const SRT_SOCKSTATUS current = SocketRegistry::instance().state(handle);
+        if (current == SRTS_CLOSED || current == SRTS_NONEXIST) {
+            set_last_error(SRT_EINVSOCK);
+            return SRT_ERROR;
+        }
+        return write_value(
+            value, value_size, static_cast<std::int32_t>(current));
     }
 
 #ifdef ROBOTWEAX_SRT_AG1_R6_FIXTURES
@@ -2548,6 +2558,13 @@ static int set_socket_option_value(
             peer_authentication_v2::parse_and_validate_sim_binding_set_2(
                 default_crypto_provider(), blob, parsed_set);
         if (err != Error::none) {
+            return invalid_parameter();
+        }
+        const std::uint64_t now_unix_sec =
+            current_peer_auth_v2_unix_time_seconds();
+        if (peer_authentication_v2::validate_sim_binding_set_2_policy(
+                parsed_set, now_unix_sec)
+            != Error::none) {
             return invalid_parameter();
         }
         auto& v2_opts = socket.peer_auth_v2_options;

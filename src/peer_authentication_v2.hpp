@@ -819,6 +819,8 @@ struct SimBindingKeyEntry2 {
     std::vector<std::byte> static_ek_pq;
 };
 
+inline constexpr std::uint8_t sim_binding_set_state_active = 1U;
+
 struct SimBindingSet2 {
     std::string workspace_id;
     std::string binding_set_id;
@@ -829,6 +831,9 @@ struct SimBindingSet2 {
     std::vector<KeyId> revoked_key_ids;
     std::vector<KeyId> retired_key_ids;
 };
+
+[[nodiscard]] Error validate_sim_binding_set_2_policy(
+    const SimBindingSet2& binding_set, std::uint64_t now_unix_sec) noexcept;
 
 [[nodiscard]] Error serialize_sim_binding_set_2(CryptoProvider& provider,
     const SimBindingSet2& binding_set, std::vector<std::byte>& output,

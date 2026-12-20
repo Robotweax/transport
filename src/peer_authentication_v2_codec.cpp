@@ -1145,6 +1145,19 @@ Error parse_and_validate_sim_binding_set_2(CryptoProvider& provider,
     }
 }
 
+Error validate_sim_binding_set_2_policy(
+    const SimBindingSet2& binding_set, std::uint64_t now_unix_sec) noexcept
+{
+    if (binding_set.state != sim_binding_set_state_active) {
+        return Error::invalid_key_material;
+    }
+    if (binding_set.not_after_unix_sec == 0U || now_unix_sec == 0U
+        || now_unix_sec >= binding_set.not_after_unix_sec) {
+        return Error::invalid_key_material;
+    }
+    return Error::none;
+}
+
 Error validate_sim_binding_set_2_transition(CryptoProvider& provider,
     const SimBindingSet2& previous, const SimBindingSet2& next,
     std::span<const KeyId> workspace_forbidden_classical_equiv_ids,
