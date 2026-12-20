@@ -376,19 +376,9 @@ typedef enum SRT_SOCKOPT {
      * provisional children inside srt_listen_callback. Setting this option
      * replaces any prior SRTO_ROBOTWEAX_PEERAUTH_KEY and vice versa. */
     SRTO_ROBOTWEAX_PEERAUTH_SIGNER = 0x0100002e,
-    /** Test-only PRE write-only int32_t (-1 clears, 0..255 overrides the wire
-     * M1 0x7f16 Flags byte emitted by a peer-auth caller, including values
-     * outside {0x00, 0x01, 0x03}). Compiled ONLY when built with
-     * -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON; returns SRT_EINVOP in all default
-     * and release builds. */
-    SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS = 0x0100002f,
-    /** Test-only PRE write-only 32-byte P-256 private scalar (or 0 bytes to
-     * clear) that overrides the signing key used for caller M3 while keeping
-     * the M1 offered identity (key A) unchanged, so tests can offer key A and
-     * prove with key B. Compiled ONLY when built with
-     * -DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON; returns SRT_EINVOP in all default
-     * and release builds. */
-    SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY = 0x01000030,
+    /* 0x0100002f and 0x01000030 are reserved and must not be reused. They
+     * are not public options: every installed build answers them with
+     * SRT_EINVOP. */
     /** Read-only cumulative ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1 snapshot on
      * individual sockets and connection groups; no clear-on-read. Supply at
      * least sizeof(V1); success writes exactly sizeof(V1) with abi_version=1
@@ -1957,9 +1947,8 @@ SRT_API int srt_getrejectreason(SRTSOCKET socket);
 /**
  * @brief Sets an application-defined rejection reason on a provisional socket.
  * @param value At least `SRT_REJC_PREDEFINED`; application-defined reasons
- * normally use the `SRT_REJC_USERDEFINED` range. In test-only builds compiled
- * with `-DROBOTWEAX_SRT_ENABLE_TEST_HOOKS=ON`, defined library reject codes
- * below `SRT_REJC_PREDEFINED` are also accepted for fault-injection tests.
+ * normally use the `SRT_REJC_USERDEFINED` range. Lower values are rejected
+ * with `SRT_EINVPARAM`.
  */
 SRT_API int srt_setrejectreason(SRTSOCKET socket, int value);
 

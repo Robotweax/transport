@@ -77,7 +77,7 @@ For unqualified mobile cross-build experiments, see
 | `ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH` | `AUTO` | `AUTO` adds a relative library search path for custom prefixes. `ON` includes system prefixes. `OFF` disables the addition. Explicit `CMAKE_INSTALL_RPATH` values and CMake skip flags take precedence. |
 | `ROBOTWEAX_SRT_WINDOWS_TIMER_PERIOD` | `ON` | Windows only: hold a one millisecond timer period while sockets exist |
 | `ROBOTWEAX_SRT_ENABLE_PQC` | `AUTO` | Build [post-quantum PEERAUTH v2-KEM, ACP1 v2, and session key exporter](experimental-peerauth-v2.md) (`AUTO` enables when OpenSSL >= 3.5 with ML-KEM/HKDF-SHA384 is available, `ON` requires it, `OFF` disables it; runtime opt-in via `SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE`, default `OFF`) |
-| `ROBOTWEAX_SRT_ENABLE_TEST_HOOKS` | `OFF` | Compile test-only public API fault-injection hooks into `librobotweax-srt` (`SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS`, `SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY`, and library reject codes `< 1000` in `srt_setrejectreason`). **Must remain `OFF` in all release and packaged builds.** |
+| `ROBOTWEAX_SRT_ENABLE_TEST_HOOKS` | `OFF` | Compile test-only fault-injection hooks into `librobotweax-srt` (`SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS` and `SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY` in the internal `src/compat/test_hook_options.hpp`, plus library reject codes `< 1000` in `srt_setrejectreason`). **Must remain `OFF` in all release and packaged builds.** |
 
 Native benchmarks and protocol tools use source-level C++ implementation
 interfaces. A shared-library build therefore requires those two options to be

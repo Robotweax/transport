@@ -2,6 +2,7 @@
 #include "test.hpp"
 
 #include "compat/platform_networking.hpp"
+#include "compat/test_hook_options.hpp"
 #include "robotweax/srt/crypto.hpp"
 #include "srt/srt.h"
 
