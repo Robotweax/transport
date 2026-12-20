@@ -66,7 +66,8 @@ if ($Platform -ne 'Arm64') { Run "$Root/consumer.exe" @() }
 
 # Exercise the shipped props rather than duplicating its linker settings.
 $Project = "$PSScriptRoot/consumer/consumer.vcxproj"
-$Properties = @("/p:Configuration=$Configuration", "/p:Platform=$Platform", "/p:ROBOTWEAX_SRT=$Sdk")
+$ExpectPqc = if ($CryptoBackend -eq 'openssl') { '1' } else { '0' }
+$Properties = @("/p:Configuration=$Configuration", "/p:Platform=$Platform", "/p:ROBOTWEAX_SRT=$Sdk", "/p:SdkExpectPqc=$ExpectPqc")
 Run msbuild (@($Project,'/nologo','/t:Rebuild') + $Properties)
 $PropsConsumer = "$PSScriptRoot/consumer/out/$Configuration-$Platform/sdk-consumer.exe"
 Assert-Machine $PropsConsumer

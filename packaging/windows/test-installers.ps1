@@ -127,7 +127,8 @@ try {
         foreach ($Backend in $First,$Second) { Test-Upgrade $Backend }
         foreach ($Backend in $First,$Second) {
             # Rebuild through the installed props: no staged SDK or implicit backend selection.
-            & $MSBuild "$PSScriptRoot/consumer/consumer.vcxproj" /nologo /t:Rebuild /p:Configuration=Release /p:Platform=x64 "/p:ROBOTWEAX_SRT=$($Paths[$Backend])"
+            $ExpectPqc = if ($Backend -eq 'openssl') { '1' } else { '0' }
+            & $MSBuild "$PSScriptRoot/consumer/consumer.vcxproj" /nologo /t:Rebuild /p:Configuration=Release /p:Platform=x64 "/p:ROBOTWEAX_SRT=$($Paths[$Backend])" "/p:SdkExpectPqc=$ExpectPqc"
             if ($LASTEXITCODE -ne 0) { throw 'Installed SDK consumer build failed' }
             & "$PSScriptRoot/consumer/out/Release-x64/sdk-consumer.exe"
             if ($LASTEXITCODE -ne 0) { throw 'Installed SDK consumer failed' }

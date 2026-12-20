@@ -32,6 +32,16 @@
     </ClCompile>
   </ItemDefinitionGroup>
   <Import Project="$(ROBOTWEAX_SRT)\srt.props" />
+  <ItemDefinitionGroup Condition="'$(SdkExpectPqc)' == '1'">
+    <ClCompile>
+      <PreprocessorDefinitions>ROBOTWEAX_SRT_EXPECT_PQC=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(SdkExpectPqc)' == '0'">
+    <ClCompile>
+      <PreprocessorDefinitions>ROBOTWEAX_SRT_EXPECT_NO_PQC=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="$(MSBuildThisFileDirectory)..\..\..\tests\package_consumer\c_consumer.c" />
   </ItemGroup>

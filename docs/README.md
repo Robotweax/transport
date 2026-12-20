@@ -1,7 +1,7 @@
 # Robotweax Transport documentation
 
 This directory contains the public documentation for building, integrating,
-operating, and evaluating Robotweax Transport 0.5.2.
+operating, and evaluating Robotweax Transport 1.0.0.
 It is written for application
 developers and transport integrators using the installed public API.
 
@@ -27,12 +27,11 @@ developers and transport integrators using the installed public API.
   group support; project-owner Stage B audit completed for 0.5.0, independent
   external cryptographic audit planned for a later release.
 
-- [Experimental PEERAUTH v2-KEM](experimental-peerauth-v2.md): built when
-  OpenSSL 3.5 or newer is available (`ROBOTWEAX_SRT_ENABLE_PQC=AUTO` by
-  default; `ON` or `OFF` to pin), runtime opt-in hybrid
-  post-quantum peer authentication (`X25519+ML-KEM-768` and `P-384+ML-KEM-1024`)
-  with multi-slice `0x7f1a` framing, `ACP1 v2` runtime controls, and session
-  key exporter.
+- [Post-quantum peer authentication (PEERAUTH v2-KEM)](experimental-peerauth-v2.md):
+  stable opt-in hybrid post-quantum peer authentication (`X25519+ML-KEM-768` and
+  `P-384+ML-KEM-1024`) with multi-slice `0x7f1a` framing, `ACP1 v2` runtime
+  controls, and session key exporter; built when OpenSSL 3.5 or newer is
+  available (`ROBOTWEAX_SRT_ENABLE_PQC=AUTO` by default; `ON` or `OFF` to pin).
 
 - [Experimental hybrid control](experimental-hybrid-control.md): staged,
   default-off capability codecs and session-bound control admission, without
@@ -154,11 +153,13 @@ combining features.
 
 These pages document stable protocol behavior, resource contracts, and
 reproducible measurement methods. Internal implementation details that are not
-named as public contracts may change between pre-1.0 releases. The
-[stability policy](stability-policy.md) drafts what is promised from 1.0.
+named as public contracts may change. The active
+[stability policy](stability-policy.md) defines what is promised across 1.x
+releases.
 
 ## Releases and migration
 
+- [Robotweax Transport 1.0.0 release notes](release-notes-1.0.0.md): ABI line 1, active stability policy, post-quantum PEERAUTH v2-KEM, unconditional AES-GCM/ACP1/P-256 PeerAuth, RTP-over-SRT gateway, and pre-1.0 hardening.
 - [Robotweax Transport 0.5.2 release notes](release-notes-0.5.2.md): external P-256 signer, flood fairness, monotonic waits, transport telemetry, ServiceFilter PCR fixes, and ABI 0.5 drop-in gates.
 - [Robotweax Transport 0.5.1 release notes](release-notes-0.5.1.md): MPEG-TS Service Filter, Stage B Phase 2 hardening, PQC manifest signer, and Mbed TLS deprecation.
 - [Robotweax Transport 0.5.0 release notes](release-notes-0.5.0.md): peer authentication, authenticated groups, ABI line 0.5, and transport fixes.
@@ -207,8 +208,8 @@ named as public contracts may change between pre-1.0 releases. The
 - [Project changelog](../CHANGELOG.md)
 
 Robotweax release numbers, the shared-library ABI, the compatible SRT API
-value, and the wire handshake generation are independent. For 0.5.2, the ABI
-line is 0.5, the default public API and `srt_getversion()` value are 1.5.7,
+value, and the wire handshake generation are independent. For 1.0.0, the ABI
+line is 1, the default public API and `srt_getversion()` value are 1.5.7,
 and supported connection establishment uses HSv5.
 
 ## Project policies

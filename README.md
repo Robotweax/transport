@@ -9,7 +9,7 @@ It is backward compatible with the SRT 1.5.7 wire protocol (HSv5) and public C A
 - **MIT license.** Commercial broadcast appliances, SDKs, and cross-platform applications can embed the library without copyleft obligations.
 - **Clean-room C++20 code.** Robotweax Transport is written from scratch and is not a fork of `libsrt`. It has bounded protocol state, explicit compatibility boundaries, and reproducible automated tests.
 - **Backward compatible with SRT 1.5.7.** It has the public C API (`<srt/srt.h>`), IPv4/IPv6 Caller/Listener/Rendezvous over HSv5, LiveCC/FileCC, and packet-filter FEC. Broadcast and Backup connection groups are built in. Only listener admission is disabled by default.
-- **More encryption and authentication options.** AES-CTR is the default, and AES-GCM authenticated payloads are opt-in. The crypto backend is OpenSSL 3.x or native Windows x64 BCrypt. The library reports path MTU and Don't-Fragment status. It supports pinned-key P-256 peer and group authentication, and release manifests carry offline post-quantum signatures.
+- **More encryption and authentication options.** AES-CTR is the default, and AES-GCM authenticated payloads are opt-in. The crypto backend is OpenSSL 3.x or native Windows x64 BCrypt. The library reports path MTU and Don't-Fragment status. It supports pinned-key P-256 peer and group authentication, hybrid post-quantum peer authentication (`PEERAUTH v2-KEM` with ML-KEM-768/1024 on OpenSSL 3.5+), and offline post-quantum release manifest signatures (`ML-DSA-87` / `SLH-DSA-SHA2-256f`).
 - **Use in other projects.** TSDuck (`v3.45-4798+`) uses Robotweax Transport as its default Windows transport backend. CI build profiles for FFmpeg, GStreamer, VLC, and OBS Studio are documented.
 
 The library is for developers who want to embed SRT-compatible transport,
@@ -18,47 +18,48 @@ depending on implementation-specific C++ internals.
 
 ## Release status
 
-Version 0.5.2 keeps shared-library ABI line `0.5`. It exports exactly 97 C
-symbols, and CI verifies drop-in compatibility against `0.5.0` binaries.
-Version 0.5.2 adds:
+Version **1.0.0** starts shared-library ABI line `1` (`SOVERSION=1`,
+`SameMajorVersion` CMake package compatibility) and activates the
+[stability policy](docs/stability-policy.md). It preserves all 97 exported C
+symbols and frozen public struct layouts, and adds:
 
-- external P-256 ECDSA signer support for HSM, KMS, and enclave keys;
-- PeerAuth flood fairness and listener admission statistics;
-- order-free PeerAuth configuration;
-- monotonic waits that wall-clock jumps do not affect;
-- opt-in relative install RPATH;
-- transport telemetry and IP/UDP max-bandwidth pacing;
-- wire statistics that count the 16-byte AES-GCM tag;
-- directional KMREQ and LiveCC/FileCC flow-control fixes;
-- MPEG-TS ServiceFilter `PCR_PID == PMT_PID` and Multi-PPS CI gates;
-- automated offline post-quantum release signing (`ML-DSA-87` /
-  `SLH-DSA-SHA2-256f`).
+- stable, runtime opt-in hybrid post-quantum peer authentication
+  ([PEERAUTH v2-KEM](docs/experimental-peerauth-v2.md) with
+  `X25519+ML-KEM-768` and `P-384+ML-KEM-1024`, authenticated `ACP1 v2` runtime
+  controls, `KMREQ_V2`/`KMRSP_V2` key rotation, and `SRTO_ROBOTWEAX_EXPORTER`),
+  built automatically with OpenSSL 3.5+;
+- unconditional compilation of AES-GCM, ACP1, and pinned-key P-256 peer
+  authentication across both OpenSSL and Windows BCrypt (all runtime opt-in and
+  off on new sockets);
+- removal of the deprecated Mbed TLS 3.6 backend and test-only header options;
+- the public-API dual-path [RTP-over-SRT gateway](docs/rtp-over-srt.md) example;
+- transport, group, C API, and release-signing hardening fixes.
 
-AES-GCM, ACP1, peer authentication (on OpenSSL and BCrypt), and the MPEG-TS
-Service Filter are compiled in by default. Each is a runtime opt-in and is off
-on new sockets. Connection group admission remains disabled by default on
-listeners. See the [release notes](docs/release-notes-0.5.2.md) for details,
-including the
-[scope of the security review](docs/release-notes-0.5.2.md#security-audit-and-release-scope).
+Connection group admission remains disabled by default on listeners. See the
+[1.0.0 release notes](docs/release-notes-1.0.0.md) for details, including the
+[scope of the security review](docs/release-notes-1.0.0.md#security-audit-and-release-scope).
 
-| Axis | Robotweax Transport 0.5.2 |
+| Axis | Robotweax Transport 1.0.0 |
 | --- | --- |
-| Project release | `0.5.2` |
-| Shared-library ABI | `0.5` |
+| Project release | `1.0.0` |
+| Shared-library ABI | `1` |
 | Default public API target | SRT `1.5.7` |
 | `srt_getversion()` | `1.5.7` |
 | Supported handshake generation | HSv5 |
 | Default encryption | AES-CTR |
-| Optional security extensions | AES-GCM, ACP1, and P-256 peer authentication (compiled in by default; runtime opt-in, off by default on new sockets) |
+| Optional security extensions | AES-GCM, ACP1, P-256 peer authentication (all builds), and post-quantum PEERAUTH v2-KEM (OpenSSL 3.5+); runtime opt-in, off by default on new sockets |
 
 The project version, shared-library ABI, compatible API version, wire
 handshake, and encryption profile are separate version axes.
 `srt_getversion()` reports the compatible SRT API target, not the Robotweax
 release number.
 
-Version 0.5 is a pre-1.0 release. Rebuild applications and dependencies when
-moving from ABI line 0.4 to 0.5. See the [0.5.2 release notes](docs/release-notes-0.5.2.md)
-and [0.1-to-0.2 migration guide](docs/migration-0.2.md).
+Rebuild applications and dependencies when upgrading from pre-1.0 ABI line `0.5`
+to ABI line `1`. From `1.0.0`, every `1.x` release maintains binary drop-in
+compatibility on ABI line `1` under the
+[stability policy](docs/stability-policy.md). See the
+[1.0.0 release notes](docs/release-notes-1.0.0.md) and
+[0.1-to-0.2 migration guide](docs/migration-0.2.md).
 
 See the [ecosystem support matrix](docs/compatibility.md#ecosystem-build-profiles)
 for qualified VLC, GStreamer and OBS build profiles and platform limits.
@@ -144,7 +145,7 @@ FEC remains available.
 After installation, consume the exported package and stable public target:
 
 ```cmake
-find_package(RobotweaxSRT 0.5 CONFIG REQUIRED)
+find_package(RobotweaxSRT 1.0 CONFIG REQUIRED)
 
 add_executable(my_srt_app main.cpp)
 target_link_libraries(my_srt_app PRIVATE RobotweaxSRT::srt)
@@ -216,30 +217,26 @@ The three networked demos use no private implementation headers. They show:
 - packet-filter configuration;
 - `srt_bistats`.
 
-## Encryption profiles
+## Encryption and peer authentication
 
-The default build provides compatible AES-CTR behavior. Configure
-`SRTO_PASSPHRASE`, `SRTO_PBKEYLEN`, and related rotation options before
-connection establishment.
+Every build includes compatible AES-CTR (default when encryption is configured),
+authenticated AES-GCM (`SRTO_CRYPTOMODE`), ACP1, and pinned-key P-256 peer
+authentication. Builds against OpenSSL 3.5 or newer also enable hybrid
+post-quantum [PEERAUTH v2-KEM](docs/experimental-peerauth-v2.md) automatically
+(`ROBOTWEAX_SRT_ENABLE_PQC=AUTO`).
 
-Every build includes AES-GCM; there is no build option for it. New sockets
-use AUTO, so two default peers with encryption configured use CTR. An AUTO
-listener can accept a GCM caller. The header keeps `ENABLE_AEAD_API_PREVIEW`
-defined for source compatibility with Haivision SRT.
+New sockets default to `SRTO_CRYPTOMODE=0` (AUTO) with peer authentication off:
+two default encrypted peers negotiate AES-CTR, and an AUTO listener can accept
+an explicit AES-GCM caller. Configure `SRTO_PASSPHRASE`, `SRTO_PBKEYLEN`,
+`SRTO_CRYPTOMODE`, or peer-authentication options before connecting or listening.
+The installed header, CMake target, and `pkg-config` metadata define
+`ENABLE_AEAD_API_PREVIEW` unconditionally for Haivision SRT source
+compatibility. Do not mix headers or binaries from a 0.5.2 or earlier
+minimal-profile build with this library.
 
-```sh
-cmake -S . -B build \
-  -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
-```
-
-The macro name is retained for source compatibility; AES-GCM is a released,
-version-pinned Robotweax 0.2 extension. The installed CMake target propagates
-`ENABLE_AEAD_API_PREVIEW` to consumers. Do not mix headers or binaries from a
-0.5.2 or earlier minimal-profile build with this library.
-
-See [Encryption and key rotation](docs/encryption.md) for configuration,
+See [Encryption and key rotation](docs/encryption.md),
+[Peer authentication](docs/peer-authentication.md), and
+[PEERAUTH v2-KEM](docs/experimental-peerauth-v2.md) for configuration,
 negotiation, payload budgets, and supported combinations.
 
 ## Documentation

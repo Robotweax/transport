@@ -310,6 +310,9 @@ list(APPEND configure_command
 if(ROBOTWEAX_SRT_PQC)
     list(APPEND configure_command
         -DROBOTWEAX_SRT_EXPECT_PQC=ON)
+else()
+    list(APPEND configure_command
+        -DROBOTWEAX_SRT_EXPECT_NO_PQC=ON)
 endif()
 foreach(flag_variable IN ITEMS
         C_FLAGS
@@ -386,6 +389,9 @@ if((ROBOTWEAX_SRT_SYSTEM_NAME STREQUAL "Linux" OR
     if(ROBOTWEAX_SRT_PQC)
         list(APPEND consumer_cxx_arguments
             -DROBOTWEAX_SRT_EXPECT_PQC=1)
+    else()
+        list(APPEND consumer_cxx_arguments
+            -DROBOTWEAX_SRT_EXPECT_NO_PQC=1)
     endif()
     set(pkgconfig_consumer
         "${ROBOTWEAX_SRT_TEST_ROOT}/robotweax_srt_pkgconfig_consumer")
@@ -449,6 +455,8 @@ if((ROBOTWEAX_SRT_SYSTEM_NAME STREQUAL "Linux" OR
     list(APPEND c_driver_arguments -DROBOTWEAX_SRT_EXPECT_AEAD_API_PREVIEW=1)
     if(ROBOTWEAX_SRT_PQC)
         list(APPEND c_driver_arguments -DROBOTWEAX_SRT_EXPECT_PQC=1)
+    else()
+        list(APPEND c_driver_arguments -DROBOTWEAX_SRT_EXPECT_NO_PQC=1)
     endif()
     set(c_object "${ROBOTWEAX_SRT_TEST_ROOT}/pkgconfig-c-consumer.o")
     set(c_executable "${ROBOTWEAX_SRT_TEST_ROOT}/pkgconfig-c-consumer")

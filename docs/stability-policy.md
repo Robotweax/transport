@@ -1,8 +1,8 @@
 # Stability policy
 
-**Status: draft. This policy takes effect with Robotweax Transport 1.0.0.**
-Until then the pre-1.0 rule in [Limitations](limitations.md#version-and-abi-boundaries)
-applies: do not assume binary compatibility across minor ABI lines.
+**Status: active from Robotweax Transport 1.0.0.**
+Earlier pre-1.0 releases (`0.1` through `0.5`) did not promise binary
+compatibility across minor ABI lines.
 
 This page says what an application can rely on across releases, what it
 cannot, and how each promise is enforced.
@@ -79,7 +79,7 @@ interoperate when both ends are configured the same way:
 | [Sensor FEC profile](packet-filter.md#authenticated-sensor-samples) | HSv5 packet filter extension (type 7) via `SRTT_SENSOR` | `fec-sensor-v1` |
 
 PEERAUTH v2-KEM (including ACP1 v2 and the `SRTO_ROBOTWEAX_EXPORTER` session
-key exporter) graduates into the stable 1.x interface at 1.0.0 for builds with
+key exporter) is part of the stable 1.x interface from 1.0.0 for builds with
 PQC enabled (`ROBOTWEAX_SRT_ENABLE_PQC=ON`, or `AUTO` on OpenSSL 3.5 or
 later). Builds without PQC (`OFF`, OpenSSL 3.0–3.4, or Windows BCrypt) keep
 the identical C ABI and answer `SRTO_ROBOTWEAX_PEERAUTH_V2_*` and

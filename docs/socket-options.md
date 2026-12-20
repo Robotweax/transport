@@ -1033,7 +1033,7 @@ endpoints may override it through `srt_config_add` before connection.
 | `SRTO_GROUPTYPE` | `int32_t` | Observed / see contract | Observation / see contract | read-only | R | Group observation |
 | `SRTO_PACKETFILTER` | `string` | empty | ≤ 512 bytes | PRE, also POST for an active service selection | R/W | PID selection unavailable on groups |
 | `SRTO_RETRANSMITALGO` | `int32_t` | 1 | 0 … 1 | PRE | R/W | See group derivation above |
-| `SRTO_CRYPTOMODE (opt-in)` | `int32_t` | 0 | 0, 1, 2 | PRE | R/W | See group derivation above |
+| `SRTO_CRYPTOMODE` | `int32_t` | 0 | 0, 1, 2 | PRE | R/W | See group derivation above |
 | `SRTO_MAXREXMITBW (opt-in)` | `int64_t` | -1 | -1 … type maximum | POST | R/W | See group derivation above |
 
 On an individual Live socket, setting `SRTO_PAYLOADSIZE=0` selects automatic
@@ -1049,14 +1049,17 @@ KMREFRESHRATE and KMPREANNOUNCE use 0 as the default sentinel (effective
 16,777,216 and 4,096 packets). Initialization and half-refresh constraints
 still apply.
 PASSPHRASE accepts empty or 10–80 bytes, never a truncated secret. The
-TRANSTYPE callback exception is described above. Optional CRYPTOMODE and
-MAXREXMITBW require their respective build flags. They remain excluded from
-the default Haivision API profile.
+TRANSTYPE callback exception is described above. `SRTO_CRYPTOMODE` is compiled
+into every Robotweax build (matching a Haivision AEAD-enabled build). Optional
+`SRTO_MAXREXMITBW` requires `-DENABLE_MAXREXMITBW=ON` and remains excluded from
+the default Haivision 1.5.7 API profile.
 
 ### Robotweax extension inventory
 
-These options occupy a separate namespace and do not alter the upstream
-`SRTO_E_SIZE`. Metadata is local unless the row says bilateral.
+These 56 public options (`0x01000001`–`0x0100003a`, with `0x0100002f` and
+`0x01000030` reserved for internal test hooks and absent from installed headers)
+occupy a separate namespace and do not alter the upstream `SRTO_E_SIZE`.
+Metadata is local unless the row says bilateral.
 
 | Option (suffix after `SRTO_ROBOTWEAX_`) | ID | Type / default | Range / access / stage | Group behavior |
 | --- | --- | --- | --- | --- |
@@ -1068,15 +1071,54 @@ These options occupy a separate namespace and do not alter the upstream
 | PATHID_REQUIRED | 0x01000006 | bool / false | R/W, PRE; bilateral | Caller group and listener; no automatic fallback |
 | PATHID | 0x01000007 | bytes / empty | R/W, PRE; 0 clears, 1–32 bytes | Caller endpoint configuration; group-wide label rejected |
 | STANDBYRTT_REQUIRED | 0x01000008 | bool / false | R/W, PRE; bilateral Backup Live/Message with TSBPD | Group/listener template; endpoint configuration rejected |
+| PEER_HANDSHAKE | 0x01000009 | `ROBOTWEAX_SRT_PEER_HANDSHAKE_V1` | Read-only during listen callback; zeroed outside callback | Socket only (group handles rejected) |
+| IDENTITY_ADVERTISEMENT | 0x0100000a | int32 / OFF (0) | R/W, PRE; `OFF` (0), `NAME` (1), `NAME_AND_RELEASE` (2); bilateral HSv5 | Socket only; listener children inherit |
+| PEER_IDENTITY | 0x0100000b | `ROBOTWEAX_SRT_PEER_IDENTITY_V1` | Read-only in listen callback and connected sockets; diagnostic only | Socket only |
+| ACP1_REQUIRED | 0x0100000c | bool / false | R/W, PRE; experimental standalone ACP1; requires `SESSIONAUTH`, passphrase, enforced encryption, AES-GCM | Policy set before open; endpoint overrides must match |
+| ACP1_ACTIVE | 0x0100000d | bool / false | Read-only; true after strict ACP1 handshake completion | True when at least one connected member and all connected members are active |
 | PATHID_POLICY | 0x0100000e | int32 / OFF | R/W, PRE; OFF, REQUIRED (= PATHID_REQUIRED), IF_OFFERED listener-only | Caller group OFF/REQUIRED; accepted sockets report the negotiated result |
 | STANDBYRTT_POLICY | 0x0100000f | int32 / OFF | R/W, PRE; OFF, REQUIRED (= STANDBYRTT_REQUIRED), IF_OFFERED listener-only | Backup group OFF/REQUIRED; accepted sockets report the negotiated result |
+| MULTICAST | 0x01000010 | bytes / unset | Write-only in listen callback for `ROBOTWEAX_SRT_GTYPE_MULTICAST`; 1–512 B dispatch admission key | Multicast dispatch admission key |
+| MCAST_GROUP | 0x01000011 | `sockaddr_in` / `sockaddr_in6` | R/W, PRE-BIND/PRE-LISTEN on listener; enables multicast dispatch | Multicast listener configuration |
+| MCAST_IFACE | 0x01000012 | `sockaddr` / OS default | R/W, PRE-BIND/PRE-LISTEN on sender or receiver; IPv4 address or IPv6 `sin6_scope_id` | Local multicast interface selection |
+| MCAST_TTL | 0x01000013 | int32 / 1 | R/W, PRE-LISTEN on listener; 0..255 hop limit | Multicast listener configuration |
+| MCAST_REXMIT_THRESHOLD | 0x01000014 | int32 / 0 | R/W, POST on multicast dispatch sender; 0..16 (0 keeps repeats unicast) | Multicast dispatch sender group |
+| MCAST_STATS | 0x01000015 | `ROBOTWEAX_SRT_MCAST_STATS_V1` | Read-only multicast path statistics | Multicast sender/receiver group |
 | FECPOLICY | 0x01000016 | int32 / ALWAYS (0) | R/W, PRE; ARQFIRST (1) only with live TSBPD, no rendezvous, `fec` filter `arq:always` and `rows >= 2`; sender-local, not negotiated | Group sockets and members reject ARQFIRST |
 | TAILPROBE | 0x01000017 | bool / false | R/W, PRE; only together with FECPOLICY = ARQFIRST; sender-local | Group sockets and members reject true |
+| MCAST_INDEPENDENT | 0x01000018 | bool / false | R/W, PRE-BIND; bilateral fixed-source multicast negotiation | Multicast listener or single-endpoint receiver group |
+| MCAST_SOURCE | 0x01000019 | `sockaddr_in` | R/W, PRE-BIND on listener; concrete transmit source (requires `MCAST_INDEPENDENT`) | Multicast listener configuration |
+| MCAST_COORDINATED | 0x0100001a | bool / false | R/W, PRE-BIND on listener; group-owned emission (requires `MCAST_INDEPENDENT` and positive `MAXBW`, <= 64 receivers) | Multicast listener configuration |
+| NPD_POLICY | 0x0100001b | int32 / OFF | R/W, PRE; experimental MPEG-TS null packet deletion (`OFF`, `REQUIRED`, listener-only `IF_OFFERED`) | Groups and Rendezvous unsupported |
+| NPD_STATS | 0x0100001c | `ROBOTWEAX_SRT_NPD_STATS_V1` | Read-only cumulative NPD counters; no clear-on-read | Socket only |
+| PEERAUTH_POLICY | 0x0100001d | int32 / OFF | R/W, PRE; P-256 peer authentication (`OFF` or `REQUIRED`, order-free) | Broadcast/Backup `GROUP_BOUND` and listeners |
+| PEERAUTH_KEY | 0x0100001e | 32-byte P-256 scalar | Write-only, PRE; local private key (alternative to `PEERAUTH_SIGNER`) | Group/listener template and listen callback |
+| PEERAUTH_TRUSTED | 0x0100001f | 1..16 × 64-byte public keys | Write-only, PRE; pinned peer P-256 keys (or 0 bytes to clear) | Group/listener template and listen callback |
+| PEERAUTH_OFFERED | 0x01000020 | 32-byte key ID | Read-only inside listen callback; unauthenticated M1 claim | Provisional socket in listen callback |
+| PEERAUTH_PEER | 0x01000021 | 64-byte public key | Read-only on connected/broken authenticated socket; verified peer key | Accepted sockets and mirror groups |
+| SHARED_HANDSHAKE_KEY | 0x01000022 | int32 / 0 | R/W, PRE; 0 or 1; reuse handshake key in both directions for single-key peers | Groups and Rendezvous unsupported |
+| PEERAUTH_MAX_SETUP_PER_IP | 0x01000023 | int32 / 2 | R/W, PRE; 1..64 max concurrent pending peer-auth setups per source IP (/32 IPv4, /64 IPv6) | Listener option |
 | DONTFRAG | 0x01000024 | int32 / 0 | R/W, PRE-BIND; 0 (OS default) or 1 (force Don't-Fragment: `IP_PMTUDISC_DO` / `IPV6_PMTUDISC_DO` on Linux, `IP_DONTFRAG` / `IPV6_DONTFRAG` on BSD/macOS, `IP_DONTFRAGMENT` / `IPV6_DONTFRAG` on Windows); fails `SRT_EINVOP` if unsupported | Rejected on group handles (`SRT_EINVOP`) |
 | PMTU_STATS | 0x01000025 | `ROBOTWEAX_SRT_PMTU_STATS_V1` | Read-only cumulative snapshot (`abi_version=1`, `dontfrag_active`, `oversize_send_drops`, `last_refused_bytes`, `last_system_error`). Compare the native error with `EMSGSIZE` on POSIX or `WSAEMSGSIZE` on Windows. No clear-on-read | Rejected on group handles (`SRT_EINVOP`) |
+| PEERAUTH_MODE | 0x01000026 | int32 / `HYBRID_PSK` (0) | R/W, PRE; `HYBRID_PSK` (0) or `PASSWORDLESS` (1); validated at setup | Group/listener template and listen callback |
+| PEERAUTH_OFFERED_FLAGS | 0x01000027 | uint32 | Read-only inside listen callback; unauthenticated M1 `0x7f16` Flags claim | Provisional socket in listen callback |
+| PEERAUTH_COMPAT_NO_ACP1 | 0x01000028 | bool / false | R/W, PRE; v0.4.0 migration opt-out of `0x7f05` controls (`HYBRID_PSK`, non-group, single-key provisional listener child only) | Non-group sockets only |
+| GROUP_COMMIT_TIMEOUT | 0x01000029 | int32 / 30000 ms | R/W, PRE; 1000..30000 ms caller pre-ACK commit deadline for `GROUP_BOUND` members | `GROUP_BOUND` Broadcast/Backup caller groups |
+| GROUP_REPLAY_STATUS | 0x0100002a | `ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1` | Read-only sender replay abandonment telemetry; no clear-on-read | Backup groups only (`SRT_EINVOP` elsewhere) |
 | SERVICE_STATS | 0x0100002b | `ROBOTWEAX_SRT_SERVICE_STATS` | Read-only counters for the current connected MPEG-TS service selection | Individual sockets only |
+| LISTENER_ADMISSION_STATS | 0x0100002c | `ROBOTWEAX_SRT_LISTENER_ADMISSION_STATS_V1` | Read-only cumulative pending setups, evictions, drops, and `SRT_REJ_BACKLOG` replies | Listener sockets only (`SRT_EINVOP` on groups) |
+| PEERAUTH_STALE_MS | 0x0100002d | int32 / 0 (auto) | R/W, PRE; 0 (match proof wait) or 1000..60000 ms minimum stale-setup eviction age | Listener option |
+| PEERAUTH_SIGNER | 0x0100002e | `ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1` | Write-only, PRE; external P-256 ECDSA signer callback (alternative to `PEERAUTH_KEY`) | Callers, listeners, groups, and listen callback |
 | TRANSPORT_TELEMETRY | 0x01000031 | `ROBOTWEAX_SRT_TRANSPORT_TELEMETRY_V1` | Read-only cumulative snapshot (`abi_version=1`, `struct_size=72`, wire bytes sent, edge-triggered `MAXREXMITBW` throttled packets/bytes, pacer late-wake resets, group aggregate wire bytes and Mbps); no clear-on-read | Aggregates all current and retired group members |
 | MAXBW_INCLUDE_IPUDP | 0x01000032 | bool / false | R/W, PRE; when true, include 28 B IPv4 / 48 B IPv6+UDP headers in `PacketPacer` and `SRTO_MAXREXMITBW` | Member template; endpoint override accepted via `srt_config_add` |
+| PEERAUTH_V2_SUITE | 0x01000033 | int32 / 0 (off) | R/W, PRE; `0` off, `0x0002` (`X25519+ML-KEM-768`), `0x0003` (`P-384+ML-KEM-1024`); returns `SRT_EINVOP` without `ROBOTWEAX_SRT_PQC` | Caller/Listener sockets (mutually exclusive with Rendezvous, `SESSIONAUTH`, v1 `PEERAUTH`) |
+| PEERAUTH_V2_CREDENTIALS | 0x01000034 | `ROBOTWEAX_SRT_PEERAUTH_V2_CREDENTIALS_V1` | Write-only, PRE; in-memory seeds or decapsulation callback (or 0 bytes to clear); `SRT_EINVOP` without PQC | Caller/Listener sockets |
+| PEERAUTH_V2_TRUSTED | 0x01000035 | `ROBOTWEAX_SRT_PEERAUTH_V2_PIN_V1` or `sim-binding-set-2` | Write-only, PRE; single pin, active/unexpired binding set, or 0 bytes to clear; `SRT_EINVOP` without PQC | Caller/Listener sockets |
+| PEERAUTH_V2_DIRECTION | 0x01000036 | int32 / `FULL_DUPLEX` (`0x30`) | R/W, PRE; non-zero subset of `CALLER_TX` (`0x10`) and `LISTENER_TX` (`0x20`); `SRT_EINVOP` without PQC | Caller/Listener sockets |
+| PEERAUTH_V2_IPV6_PREFIX_BITS | 0x01000037 | int32 / 64 | R/W, PRE; 32..128 listener IPv6 source quota prefix length; `SRT_EINVOP` without PQC | Listener option |
+| PEERAUTH_V2_ALLOW_SELF_KEY | 0x01000038 | bool / false | R/W, PRE; explicit test opt-in allowing `key_id_C == local_key_id`; `SRT_EINVOP` without PQC | Caller/Listener sockets |
+| PEERAUTH_V2_PEER_KEY_ID | 0x01000039 | 32-byte key ID | Read-only, POST; verified 32-byte peer `key_id` on connected PEERAUTH v2 session | Connected PEERAUTH v2 sockets |
+| EXPORTER | 0x0100003a | `ROBOTWEAX_SRT_EXPORTER_V1` | Read-only in/out via `srt_getsockflag`, POST; session key exporter bound to `T_fin`; `SRT_EINVOP` without PQC | Connected PEERAUTH v2 sockets |
 
 On macOS before 15, `IPV6_DONTFRAG` protects native IPv6 traffic only.
 On a socket that can send to IPv4-mapped addresses, `DONTFRAG` readback and

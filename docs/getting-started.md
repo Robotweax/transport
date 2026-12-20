@@ -1,7 +1,7 @@
 # Getting started
 
 This guide takes a new developer from a clean checkout to a tested Robotweax
-Transport 0.5.2 build and outlines the first application integration steps.
+Transport 1.0.0 build and outlines the first application integration steps.
 
 ## 1. Install prerequisites
 
@@ -26,8 +26,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 ```
 
 Keep builds out of the source tree. Use a separate build directory whenever
-you change important dimensions such as static versus shared linkage or the
-AES-GCM extension.
+you change important dimensions such as static versus shared linkage, crypto
+backend, or PQC (`ROBOTWEAX_SRT_ENABLE_PQC`).
 
 For Visual Studio and other multi-config generators, configure without
 `CMAKE_BUILD_TYPE`:
@@ -148,7 +148,7 @@ cmake --install build --prefix "$PWD/stage"
 Then use the exported target:
 
 ```cmake
-find_package(RobotweaxSRT 0.5 CONFIG REQUIRED)
+find_package(RobotweaxSRT 1.0 CONFIG REQUIRED)
 target_link_libraries(my_srt_app PRIVATE RobotweaxSRT::srt)
 ```
 

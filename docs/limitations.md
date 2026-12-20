@@ -1,19 +1,19 @@
 # Known limitations
 
-Robotweax Transport 0.5.2 is a pre-1.0 release, with an explicit
-support boundary. This document summarizes limits that application developers
-and integrators should account for. Unsupported operations are intended to fail
-with defined errors rather than being silently approximated.
+Robotweax Transport 1.0.0 has an explicit support boundary. This document
+summarizes limits that application developers and integrators should account
+for. Unsupported operations are intended to fail with defined errors rather than
+being silently approximated.
 
 ## Version and ABI boundaries
 
-- The project version is 0.5.2 and the shared-library ABI line is 0.5.
-- Binary compatibility with the 0.1, 0.2, 0.3 or 0.4 ABI is not promised. Rebuild
-  applications and dependencies against the 0.5 package.
+- The project version is 1.0.0 and the shared-library ABI line is 1 (`SOVERSION=1`).
+- Binary compatibility with pre-1.0 ABI lines (`0.1` through `0.5`) is not
+  promised. Rebuild applications and dependencies against ABI line 1.
 - The default compatible API target and `srt_getversion()` value are 1.5.7.
   They do not report the Robotweax release number.
-- Before 1.0, do not assume binary compatibility across minor ABI lines. The
-  draft [stability policy](stability-policy.md) describes the rules from 1.0.
+- Across 1.x releases, binary drop-in compatibility on ABI line 1 is governed by
+  the active [stability policy](stability-policy.md).
 - The stable installed integration boundary is the public C API. Native
   source-tree C++ interfaces are not a promised shared-library ABI.
 
@@ -43,7 +43,7 @@ never as evidence for missing transport data.
 
 ## HSv5-only connection establishment
 
-Robotweax Transport 0.5 supports positive connection establishment through HSv5.
+Robotweax Transport 1.0 supports positive connection establishment through HSv5.
 Positive HSv4 establishment is not supported and there is no automatic
 downgrade. An integrated HSv5 peer must identify coherently as SRT 1.3.0 or
 newer.

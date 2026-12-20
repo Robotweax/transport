@@ -1,8 +1,9 @@
 # PEERAUTH v2-KEM (hybrid post-quantum peer authentication)
 
-**Status: runtime opt-in (`SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE` defaults to `OFF`),
-controlled at build time by `ROBOTWEAX_SRT_ENABLE_PQC=AUTO|ON|OFF` (default
-`AUTO`).**
+**Status: stable in 1.0.0, runtime opt-in (`SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE`
+defaults to `OFF`), controlled at build time by `ROBOTWEAX_SRT_ENABLE_PQC=AUTO|ON|OFF`
+(default `AUTO`).** Covered by the [stability policy](stability-policy.md)
+wire-compatibility promise across 1.x releases.
 When building with OpenSSL 3.5 or newer (which provides FIPS 203 ML-KEM-768 and
 ML-KEM-1024 alongside X25519, P-384, SHA-384, HMAC-SHA384, HKDF-SHA384,
 AES-256-KW, and AES-256-GCM), `ROBOTWEAX_SRT_ENABLE_PQC=AUTO` compiles PEERAUTH
@@ -23,10 +24,11 @@ confidentiality, mutual pinned-key authentication, hybrid perfect forward secrec
 
 On platforms with OpenSSL >= 3.5, default configuration enables PQC
 automatically. Pass `-DROBOTWEAX_SRT_ENABLE_PQC=ON` to require it or `=OFF` to
-disable it. Every packaging recipe pins `ON` or `OFF`
+disable it. Every packaging recipe and Windows SDK build pins `ON` or `OFF`
 instead of using `AUTO`. Homebrew, vcpkg, Fedora/Enterprise Linux, Debian/Raspbian
-13+, Ubuntu 26.04+, and FreeBSD 15+ build with `ON`, while older OpenSSL 3.0
-targets (Ubuntu 24.04 and FreeBSD 14) build with `OFF` (see the
+13+, Ubuntu 26.04+, FreeBSD 15+, and the Windows OpenSSL SDK build with `ON`,
+while older OpenSSL 3.0 targets (Ubuntu 24.04 and FreeBSD 14) and the Windows
+BCrypt SDK build with `OFF` (see the
 [package contract](https://github.com/Robotweax/transport/blob/main/packaging/README.md#package-contract)):
 
 ```sh
@@ -194,9 +196,10 @@ file. Once authenticated, the `CONNECTED` status line includes the verified
 
 ## Scope and limitations
 
-- PEERAUTH v2-KEM is experimental and opt-in only. The wire format and socket
-  option semantics are not yet covered by a third-party external cryptographic
-  audit.
+- PEERAUTH v2-KEM is part of the stable 1.0 interface (covered by the
+  [stability policy](stability-policy.md) wire-compatibility promise) and
+  remains runtime opt-in only. An independent third-party external cryptographic
+  audit remains planned for a later release.
 - PEERAUTH v2-KEM supports Caller/Listener only. Rendezvous mode is rejected
   with `SRT_EINVOP`.
 - PEERAUTH v2-KEM requires OpenSSL 3.5 or newer. Windows BCrypt is unsupported.

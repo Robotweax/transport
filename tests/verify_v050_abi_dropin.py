@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""REG-ABI-01: PR-gating ABI 0.5 binary drop-in compatibility verifier.
+"""REG-ABI-01: PR-gating shared-library ABI binary drop-in verifier.
 
-Builds the frozen v0.5.0 shared library from git tag `v0.5.0`, compiles the
-10-stage C11 lifecycle probe (`tests/abi_v050_dropin_probe.c`) strictly against
-the v0.5.0 headers and shared library, and executes that unchanged binary
-against both the v0.5.0 baseline and the PR-built shared library while also
-verifying SONAME 0.5 preservation, source compatibility, and the exact 97
-exported C symbols.
+Verifies the PR-built shared library's exact SONAME, exported C symbol table,
+and 10-stage C11 lifecycle probe (`tests/abi_v050_dropin_probe.c`). When the
+baseline release tag for the active ABI line (such as `v1.0.0` for ABI `1` or
+`v0.5.0` for ABI `0.5`) exists in git history, builds that frozen baseline
+library, compiles the C11 probe strictly against the baseline headers and
+shared library, and runs that unchanged binary against both the baseline and
+PR-built shared libraries.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -125,13 +127,41 @@ def run_probe(binary: Path, lib_dir: Path) -> dict:
     return data
 
 
+def parse_project_version(cmake_text: str) -> tuple[int, int, int]:
+    match = re.search(
+        r"project\(\s*robotweax_srt\s+VERSION\s+(\d+)\.(\d+)\.(\d+)\b",
+        cmake_text,
+    )
+    if match is None:
+        raise RuntimeError("could not parse project(robotweax_srt VERSION ...) from CMakeLists.txt")
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+def expected_soname_for_version(major: int, minor: int) -> str:
+    abi = str(major) if major >= 1 else f"{major}.{minor}"
+    if platform.system() == "Darwin":
+        return f"librobotweax-srt.{abi}.dylib"
+    return f"librobotweax-srt.so.{abi}"
+
+
+def git_ref_exists(repo_root: Path, ref: str) -> bool:
+    result = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", f"{ref}^{{commit}}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0
+
+
 def build_and_install_baseline(
     repo_root: Path,
     baseline_ref: str,
     work_dir: Path,
     jobs: int,
     cmake_bin: str,
-) -> Path:
+) -> tuple[Path, str]:
     # Confirm baseline ref is present in git history.
     run(["git", "-C", str(repo_root), "rev-parse", "--verify", f"{baseline_ref}^{{commit}}"])
 
@@ -155,6 +185,11 @@ def build_and_install_baseline(
             tar.extractall(src_dir, filter="data")
         else:
             tar.extractall(src_dir)
+
+    b_major, b_minor, b_patch = parse_project_version(
+        (src_dir / "CMakeLists.txt").read_text(encoding="utf-8")
+    )
+    baseline_version = f"{b_major}.{b_minor}.{b_patch}"
 
     run(
         [
@@ -185,7 +220,7 @@ def build_and_install_baseline(
         ]
     )
     run([cmake_bin, "--install", str(build_dir), "--prefix", str(install_dir)])
-    return install_dir
+    return install_dir, baseline_version
 
 
 def main() -> int:
@@ -197,7 +232,7 @@ def main() -> int:
         required=True,
         help="Install prefix containing the PR-built shared librobotweax-srt",
     )
-    parser.add_argument("--baseline-ref", default="v0.5.0")
+    parser.add_argument("--baseline-ref", default="v1.0.0")
     parser.add_argument("--work-dir", type=Path, default=None)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--cc", default=None)
@@ -211,6 +246,13 @@ def main() -> int:
     if not probe_source.is_file():
         raise FileNotFoundError(probe_source)
 
+    major, minor, patch = parse_project_version(
+        (repo_root / "CMakeLists.txt").read_text(encoding="utf-8")
+    )
+    project_version = f"{major}.{minor}.{patch}"
+    expected_runtime_hex = f"0x{major:02x}{minor:02x}{patch:02x}"
+    expected_soname = expected_soname_for_version(major, minor)
+
     cc = args.cc or os.environ.get("CC") or ("clang" if platform.system() == "Darwin" else "cc")
     cmake_bin = args.cmake or shutil.which("cmake") or "cmake"
 
@@ -223,29 +265,24 @@ def main() -> int:
         work_dir = Path(temp_ctx.name)
 
     try:
-        baseline_install = build_and_install_baseline(
-            repo_root, args.baseline_ref, work_dir, args.jobs, cmake_bin
-        )
-
-        baseline_lib = find_shared_library(baseline_install)
         pr_lib = find_shared_library(pr_install)
-        baseline_lib_dir = baseline_lib.parent
         pr_lib_dir = pr_lib.parent
 
-        # 1. SONAME 0.5 preservation check.
-        baseline_soname = read_soname(baseline_lib)
+        # 1. Exact SONAME check for the active ABI line.
         pr_soname = read_soname(pr_lib)
-        if "0.5" not in baseline_soname or baseline_soname != pr_soname:
+        if pr_soname != expected_soname:
             raise RuntimeError(
-                f"SONAME mismatch: baseline={baseline_soname!r} pr={pr_soname!r}"
+                f"SONAME mismatch: expected={expected_soname!r} pr={pr_soname!r}"
             )
 
-        # 2. Exact 97 exported C symbols check against both current manifest and v0.5.0 baseline.
+        # 2. Exact 97 exported C symbols check against current, release, and v0.5.0 manifests.
         export_script = repo_root / "tests" / "verify_shared_library_exports.py"
-        for manifest in (
+        manifests = [
             repo_root / "cmake" / "public-symbols.txt",
+            repo_root / "cmake" / "abi" / f"robotweax-srt-{project_version}.txt",
             repo_root / "cmake" / "abi" / "robotweax-srt-0.5.0.txt",
-        ):
+        ]
+        for manifest in manifests:
             run(
                 [
                     sys.executable,
@@ -263,40 +300,66 @@ def main() -> int:
                 ]
             )
 
-        # 3. Compile probe strictly against frozen v0.5.0 headers & shared library.
-        baseline_probe_bin = work_dir / "abi_v050_dropin_probe_baseline"
-        compile_probe(
-            cc,
-            probe_source,
-            find_include_dir(baseline_install),
-            baseline_lib_dir,
-            baseline_probe_bin,
-        )
+        baseline_soname: str | None = None
+        res_baseline_on_baseline: dict | None = None
+        res_baseline_on_pr: dict | None = None
+        loaded_pr: Path | None = None
+        dropin_mode = "binary_dropin"
 
-        # 4. Run unmodified v0.5.0 binary against v0.5.0 baseline library.
-        res_v050_on_v050 = run_probe(baseline_probe_bin, baseline_lib_dir)
-        if res_v050_on_v050.get("compiled_rw_version") != "0.5.0":
-            raise RuntimeError(
-                f"expected baseline compiled_rw_version=0.5.0, got {res_v050_on_v050}"
+        if git_ref_exists(repo_root, args.baseline_ref):
+            baseline_install, baseline_version = build_and_install_baseline(
+                repo_root, args.baseline_ref, work_dir, args.jobs, cmake_bin
             )
-        loaded_baseline = Path(res_v050_on_v050["loaded_shared_lib"]).resolve()
-        if not loaded_baseline.is_relative_to(baseline_install.resolve()):
-            raise RuntimeError(
-                f"baseline run loaded unexpected library: {loaded_baseline}"
+            baseline_lib = find_shared_library(baseline_install)
+            baseline_lib_dir = baseline_lib.parent
+            baseline_soname = read_soname(baseline_lib)
+            if baseline_soname != pr_soname:
+                raise RuntimeError(
+                    f"SONAME mismatch: baseline={baseline_soname!r} pr={pr_soname!r}"
+                )
+
+            # 3. Compile probe strictly against frozen baseline headers & shared library.
+            baseline_probe_bin = work_dir / "abi_dropin_probe_baseline"
+            compile_probe(
+                cc,
+                probe_source,
+                find_include_dir(baseline_install),
+                baseline_lib_dir,
+                baseline_probe_bin,
             )
 
-        # 5. Run the EXACT SAME unmodified v0.5.0 binary against PR-built library.
-        res_v050_on_pr = run_probe(baseline_probe_bin, pr_lib_dir)
-        loaded_pr = Path(res_v050_on_pr["loaded_shared_lib"]).resolve()
-        if not loaded_pr.is_relative_to(pr_install.resolve()):
-            raise RuntimeError(
-                f"drop-in run did NOT load PR library: loaded={loaded_pr}, expected under {pr_install}"
-            )
-        if res_v050_on_pr.get("compiled_rw_version") != "0.5.0":
-            raise RuntimeError("binary unexpectedly changed compiled_rw_version")
+            # 4. Run unmodified baseline binary against baseline library.
+            res_baseline_on_baseline = run_probe(baseline_probe_bin, baseline_lib_dir)
+            if res_baseline_on_baseline.get("compiled_rw_version") != baseline_version:
+                raise RuntimeError(
+                    f"expected baseline compiled_rw_version={baseline_version}, got {res_baseline_on_baseline}"
+                )
+            loaded_baseline = Path(res_baseline_on_baseline["loaded_shared_lib"]).resolve()
+            if not loaded_baseline.is_relative_to(baseline_install.resolve()):
+                raise RuntimeError(
+                    f"baseline run loaded unexpected library: {loaded_baseline}"
+                )
 
-        # 6. Source compatibility: recompile and run probe against PR headers & library.
-        pr_probe_bin = work_dir / "abi_v050_dropin_probe_pr"
+            # 5. Run the EXACT SAME unmodified baseline binary against PR-built library.
+            res_baseline_on_pr = run_probe(baseline_probe_bin, pr_lib_dir)
+            loaded_pr = Path(res_baseline_on_pr["loaded_shared_lib"]).resolve()
+            if not loaded_pr.is_relative_to(pr_install.resolve()):
+                raise RuntimeError(
+                    f"drop-in run did NOT load PR library: loaded={loaded_pr}, expected under {pr_install}"
+                )
+            if res_baseline_on_pr.get("compiled_rw_version") != baseline_version:
+                raise RuntimeError("binary unexpectedly changed compiled_rw_version")
+        elif major >= 1 and (minor, patch) == (0, 0) and args.baseline_ref == f"v{major}.0.0":
+            # Initial .0.0 release of a new major ABI line before its tag exists.
+            dropin_mode = "initial_major_abi_bootstrap"
+        else:
+            raise RuntimeError(
+                f"baseline ref {args.baseline_ref!r} not found in git history "
+                f"(required for {project_version})"
+            )
+
+        # 6. Source compatibility & lifecycle: compile and run probe against PR headers & library.
+        pr_probe_bin = work_dir / "abi_dropin_probe_pr"
         compile_probe(
             cc,
             probe_source,
@@ -310,15 +373,25 @@ def main() -> int:
             raise RuntimeError(
                 f"source-compat run did NOT load PR library: {loaded_src_pr}"
             )
+        if res_pr_on_pr.get("compiled_rw_version") != project_version:
+            raise RuntimeError(
+                f"expected PR compiled_rw_version={project_version}, got {res_pr_on_pr}"
+            )
+        if res_pr_on_pr.get("runtime_rw_version_hex") != expected_runtime_hex:
+            raise RuntimeError(
+                f"expected PR runtime_rw_version_hex={expected_runtime_hex}, got {res_pr_on_pr}"
+            )
 
         summary = {
+            "mode": dropin_mode,
+            "project_version": project_version,
             "baseline_ref": args.baseline_ref,
             "platform": platform.system(),
             "soname_baseline": baseline_soname,
             "soname_pr": pr_soname,
             "symbols_verified": 97,
-            "v050_binary_on_v050": res_v050_on_v050,
-            "v050_binary_on_pr": res_v050_on_pr,
+            "baseline_binary_on_baseline": res_baseline_on_baseline,
+            "baseline_binary_on_pr": res_baseline_on_pr,
             "pr_source_on_pr": res_pr_on_pr,
             "overall_pass": True,
         }
@@ -328,13 +401,16 @@ def main() -> int:
         print(
             json.dumps(
                 {
+                    "mode": dropin_mode,
+                    "project_version": project_version,
                     "baseline_ref": args.baseline_ref,
                     "soname": pr_soname,
                     "symbols_verified": 97,
-                    "v050_on_v050_pass": True,
-                    "v050_on_pr_pass": True,
-                    "v050_on_pr_loaded": str(loaded_pr),
+                    "baseline_on_baseline_pass": res_baseline_on_baseline is not None,
+                    "baseline_on_pr_pass": res_baseline_on_pr is not None,
+                    "baseline_on_pr_loaded": str(loaded_pr) if loaded_pr is not None else None,
                     "pr_source_on_pr_pass": True,
+                    "pr_source_on_pr_loaded": str(loaded_src_pr),
                 },
                 indent=2,
             )

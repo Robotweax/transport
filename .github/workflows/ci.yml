@@ -1278,7 +1278,7 @@ jobs:
           --no-tests=error
           --output-on-failure
           --timeout 120
-      - name: Verify v0.5.0 ABI 0.5 binary drop-in compatibility (REG-ABI-01)
+      - name: Verify ABI 1 binary drop-in compatibility (REG-ABI-01)
         if: runner.os != 'Windows' && (needs.changes.outputs.aead_platform == 'true' || needs.changes.outputs.shared == 'true')
         shell: bash
         run: |
@@ -1287,7 +1287,7 @@ jobs:
           python3 tests/verify_v050_abi_dropin.py \
             --repo-root "$PWD" \
             --pr-install-dir "$RUNNER_TEMP/abi-dropin-pr-stage" \
-            --baseline-ref v0.5.0 \
+            --baseline-ref v1.0.0 \
             --jobs "${{ runner.os == 'macOS' && '3' || '4' }}" \
             --output-json "$RUNNER_TEMP/abi-dropin-summary.json"
       - name: Configure legacy packaging

@@ -241,8 +241,14 @@ described in [key rotation](encryption.md#key-rotation), the sender:
 If confirmation is absent at the refresh boundary, new DATA continues on the
 active key for at most one further refresh period while key exchange
 continues. After that bound, new DATA pauses. Already protected
-retransmissions remain eligible. The sender never uses an unacknowledged key,
-and the 31-bit IV space remains a hard per-key limit.
+retransmissions remain eligible. In ordinary unicast enforced-encryption
+operation, the sender never uses an unacknowledged key, and the 31-bit IV space
+remains a hard per-key limit (multicast group dispatch uses pre-announced group
+key material, and optional encryption with `SRTO_ENFORCEDENCRYPTION=false`
+permits unencrypted fallback when no key is available). Because the refresh
+rate plus allowed overrun keeps one key active for at most two refresh periods
+(capped well within the 31-bit sequence half-space), the receiver's half-space
+wrap rule stays unambiguous across delayed packets.
 
 Both current receive selectors and a fixed, bounded history of prior
 generations remain available for delayed packets. Delayed control duplicates

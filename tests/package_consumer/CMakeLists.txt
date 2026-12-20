@@ -20,6 +20,10 @@ if(ROBOTWEAX_SRT_EXPECT_PQC)
     add_compile_definitions(ROBOTWEAX_SRT_EXPECT_PQC=1)
 endif()
 
+if(ROBOTWEAX_SRT_EXPECT_NO_PQC)
+    add_compile_definitions(ROBOTWEAX_SRT_EXPECT_NO_PQC=1)
+endif()
+
 add_executable(robotweax_srt_c_consumer c_consumer.c)
 set_target_properties(robotweax_srt_c_consumer
     PROPERTIES LINKER_LANGUAGE CXX)

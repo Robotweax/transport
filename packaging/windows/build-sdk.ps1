@@ -31,11 +31,14 @@ $Options = @('-S',$Source,'-B',$Build,'-G','Ninja',
     "-DROBOTWEAX_SRT_CRYPTO_BACKEND=$CryptoBackend")
 if ($CryptoBackend -eq 'openssl') {
     $Options += @(
+    '-DROBOTWEAX_SRT_ENABLE_PQC=ON',
     '-DOPENSSL_USE_STATIC_LIBS=ON',"-DOPENSSL_ROOT_DIR=$OpenSSLRoot",
     "-DOPENSSL_INCLUDE_DIR=$OpenSSLRoot/include",
     "-DOPENSSL_CRYPTO_LIBRARY=$Crypto",
     "-DLIB_EAY_DEBUG:FILEPATH=$Crypto","-DLIB_EAY_RELEASE:FILEPATH=$Crypto")
-} else { $Options += '-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON' }
+} else {
+    $Options += @('-DROBOTWEAX_SRT_ENABLE_PQC=OFF', '-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON')
+}
 Invoke-Checked cmake $Options
 # FindOpenSSL on MSVC derives its imported target from LIB_EAY_DEBUG/RELEASE,
 # not just OPENSSL_CRYPTO_LIBRARY. Fail before compilation if that pin changes.
@@ -68,6 +71,10 @@ if ($Crypto) { Copy-Item "$OpenSSLRoot/LICENSE.txt" "$Stage/OpenSSL-LICENSE.txt"
 $Dependencies = if ($CryptoBackend -eq 'openssl') { 'libcrypto.lib;crypt32.lib;advapi32.lib;user32.lib;bcrypt.lib' } else { 'bcrypt.lib' }
 $FeatureDefinitions = @('ENABLE_AEAD_API_PREVIEW')
 $PqcEnabled = @($Cache | Where-Object { $_ -eq 'ROBOTWEAX_SRT_PQC_RESOLVED:INTERNAL=ON' }).Count -eq 1
+$ExpectedPqc = ($CryptoBackend -eq 'openssl')
+if ($PqcEnabled -ne $ExpectedPqc) {
+  throw "Unexpected PQC resolution for ${CryptoBackend}: got $PqcEnabled, expected $ExpectedPqc"
+}
 if ($PqcEnabled) {
   $FeatureDefinitions += 'ROBOTWEAX_SRT_PQC'
   $FeatureDefinitions += 'ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2'
