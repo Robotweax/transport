@@ -37,6 +37,13 @@ older release records remain unchanged. No vcpkg registry, PPA or COPR is publis
   the default CMake feature set (AES-GCM, ACP1, and P-256 peer authentication
   compiled in, all runtime opt-in and off by default on new sockets); BCrypt
   remains a Windows SDK opt-in. Do not bundle third-party application binaries.
+- State `ROBOTWEAX_SRT_ENABLE_PQC` in every recipe; never leave it to the
+  `AUTO` probe, which follows whatever OpenSSL the build machine has. The
+  Homebrew and vcpkg recipes set `ON`, because those package managers always
+  provide OpenSSL 3.5 or later. The Debian, RPM and FreeBSD recipes set `OFF`,
+  because each also serves releases with an older OpenSSL. Those packages
+  therefore do not contain [PEERAUTH v2-KEM](../docs/experimental-peerauth-v2.md).
+  The 0.5.2 source archive predates the option and ignores it.
 - Preserve project version 0.5.2, ABI line 0.5 and compatible API 1.5.7 as separate
   version axes. Download only the exact source revision with verified hashes.
 - Installing this package does not redirect installed FFmpeg, GStreamer, VLC or

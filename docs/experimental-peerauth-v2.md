@@ -23,7 +23,9 @@ confidentiality, mutual pinned-key authentication, hybrid perfect forward secrec
 
 On platforms with OpenSSL >= 3.5, default configuration enables PQC
 automatically; pass `-DROBOTWEAX_SRT_ENABLE_PQC=ON` to require it or `=OFF` to
-disable it explicitly:
+disable it explicitly. The packaging recipes always pass one of the two: the
+Homebrew and vcpkg recipes build with PQC, the Debian, RPM and FreeBSD recipes
+build without it (see the [package contract](../packaging/README.md#package-contract)):
 
 ```sh
 cmake -S . -B build-v2 \

@@ -17,6 +17,7 @@ vcpkg_cmake_configure(
         -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF
         -DROBOTWEAX_SRT_WARNINGS_AS_ERRORS=OFF
         -DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl
+        -DROBOTWEAX_SRT_ENABLE_PQC=ON
 )
 vcpkg_cmake_install()
 vcpkg_cmake_config_fixup(PACKAGE_NAME RobotweaxSRT CONFIG_PATH lib/cmake/RobotweaxSRT)

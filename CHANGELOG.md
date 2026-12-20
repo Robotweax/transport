@@ -6,6 +6,12 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Packaging: every recipe now states `ROBOTWEAX_SRT_ENABLE_PQC` instead of
+  leaving it to the `AUTO` probe. Homebrew and vcpkg set `ON` (the vcpkg port
+  now requires `openssl` 3.5.0 or later); the Debian, RPM and FreeBSD recipes
+  set `OFF`, so those packages do not contain PEERAUTH v2-KEM. Until now a
+  package built from the same recipe could contain it or not, depending on
+  the OpenSSL of the build machine.
 - Docs: documented the AES-GCM failed-verification limit. A receive key that
   sees 2^24 DATA packets with a failing tag is erased; when it is the current
   key for either selector the connection is broken and cannot be recovered.

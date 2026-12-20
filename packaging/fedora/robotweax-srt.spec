@@ -36,7 +36,8 @@ Consumers explicitly select this provider at build time.
   -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
   -DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF \
   -DROBOTWEAX_SRT_WARNINGS_AS_ERRORS=OFF \
-  -DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl
+  -DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl \
+  -DROBOTWEAX_SRT_ENABLE_PQC=OFF
 %cmake_build
 
 %install
