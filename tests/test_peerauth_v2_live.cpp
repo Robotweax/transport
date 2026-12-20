@@ -1602,12 +1602,12 @@ TEST(peerauth_v2_live_caller_multi_pin_connects_over_a_slow_path)
             const auto now = std::chrono::steady_clock::now();
             std::size_t sent = 0U;
             while (sent < held.size() && held[sent].release <= now) {
-                (void)relay.send_to(held[sent].bytes,
-                    held[sent].to_server ? server : client);
+                (void)relay.send_to(
+                    held[sent].bytes, held[sent].to_server ? server : client);
                 ++sent;
             }
-            held.erase(held.begin(),
-                held.begin() + static_cast<std::ptrdiff_t>(sent));
+            held.erase(
+                held.begin(), held.begin() + static_cast<std::ptrdiff_t>(sent));
         }
     });
 

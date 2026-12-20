@@ -420,7 +420,8 @@ PeerAuthV2ConnectionRuntime::create_caller(std::weak_ptr<SocketRecord> socket,
             peer_idle_timeout_ms > 0 ? peer_idle_timeout_ms : 5000;
         rt->origin_ = Clock::now();
         rt->last_peer_activity_ = rt->origin_;
-        rt->local_socket_id_ = config.local_socket_id;
+        rt->local_socket_id_.store(
+            config.local_socket_id, std::memory_order_relaxed);
         rt->stats_ = RuntimeStatisticsState(
             static_cast<std::uint64_t>(
                 std::max<std::int64_t>(0, srt_time_now())),
@@ -459,7 +460,8 @@ PeerAuthV2ConnectionRuntime::create_listener_child(
         rt->peer_idle_timeout_ms_ =
             peer_idle_timeout_ms > 0 ? peer_idle_timeout_ms : 5000;
         rt->fec_filter_negotiated_ = fec_filter_negotiated;
-        rt->local_socket_id_ = session->local_socket_id();
+        rt->local_socket_id_.store(
+            session->local_socket_id(), std::memory_order_relaxed);
         rt->session_ = std::move(session);
         rt->runtime_ = std::make_unique<
             peer_authentication_v2::PeerAuthenticationV2Runtime>(
@@ -613,7 +615,9 @@ void PeerAuthV2ConnectionRuntime::caller_thread_main() noexcept
             for (;;) {
                 const std::uint32_t id = random_nonzero_u31();
                 const bool taken = std::any_of(attempts.begin(), attempts.end(),
-                    [id](const PinAttempt& a) { return a.socket_id == id; });
+                    [id](const PinAttempt& a) {
+                        return a.socket_id == id;
+                    });
                 if (!taken) {
                     return id;
                 }
@@ -631,8 +635,8 @@ void PeerAuthV2ConnectionRuntime::caller_thread_main() noexcept
         try {
             const auto& pins = caller_config_.trusted_pins;
             for (std::size_t i = 0U; i < pins.size(); ++i) {
-                const bool duplicate = std::any_of(attempts.begin(),
-                    attempts.end(), [&](const PinAttempt& a) {
+                const bool duplicate = std::any_of(
+                    attempts.begin(), attempts.end(), [&](const PinAttempt& a) {
                         return constant_time_equal(
                             pins[a.pin_index].key_id, pins[i].key_id);
                     });
@@ -662,9 +666,8 @@ void PeerAuthV2ConnectionRuntime::caller_thread_main() noexcept
                 ? pin_attempt_stagger
                 : pin_attempt_stagger / 2;
             for (std::size_t i = 0U; i < attempts.size(); ++i) {
-                attempts[i].socket_id = i == 0U
-                    ? caller_config_.local_socket_id
-                    : fresh_socket_id();
+                attempts[i].socket_id = i == 0U ? caller_config_.local_socket_id
+                                                : fresh_socket_id();
                 attempts[i].start =
                     started + stagger * static_cast<std::int64_t>(i);
                 attempts[i].next_induction = attempts[i].start;
@@ -807,8 +810,8 @@ void PeerAuthV2ConnectionRuntime::caller_thread_main() noexcept
                 try {
                     HandshakeV2Config cfg = caller_config_;
                     cfg.local_socket_id = attempt.socket_id;
-                    cfg.trusted_pins.assign(1U,
-                        caller_config_.trusted_pins[attempt.pin_index]);
+                    cfg.trusted_pins.assign(
+                        1U, caller_config_.trusted_pins[attempt.pin_index]);
                     cfg.listener_discovery_socket_id =
                         decoded.handshake.socket_id;
                     cfg.syn_cookie = decoded.handshake.syn_cookie;
@@ -849,7 +852,7 @@ void PeerAuthV2ConnectionRuntime::caller_thread_main() noexcept
         }
         // The connection keeps the socket ID of the attempt that completed.
         caller_config_.local_socket_id = winner->socket_id;
-        local_socket_id_ = winner->socket_id;
+        local_socket_id_.store(winner->socket_id, std::memory_order_release);
         PeerAuthenticationV2Handshake& handshake = *winner->handshake;
 
         auto session = handshake.release_session();
@@ -2114,7 +2117,7 @@ void PeerAuthV2ConnectionRuntime::close() noexcept
             }
         }
         owner = std::move(listener_owner_);
-        id = local_socket_id_;
+        id = local_socket_id_.load(std::memory_order_acquire);
         if (worker_.joinable()
             && worker_.get_id() != std::this_thread::get_id()) {
             worker_to_join = std::move(worker_);
