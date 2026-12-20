@@ -13,6 +13,11 @@ version returned by `srt_getversion()`.
   installed. Their values `0x0100002f` and `0x01000030` stay reserved, and
   every build still answers them with `SRT_EINVOP` unless the test hooks are
   compiled in. Source that names either option no longer compiles.
+- Docs: documented the AES-GCM failed-verification limit. A receive key that
+  sees 2^24 DATA packets with a failing tag is erased; when it is the current
+  key for either selector the connection is broken and cannot be recovered.
+  `SECURITY.md` and `docs/aes-gcm-contract.md` previously described repeated
+  authentication failures as nonterminal. No behavior changes.
 - C API: `srt_rejectreason_msg[]` now has an entry for every library reason
   `srt_getrejectreason()` can return. The Robotweax reasons
   `ROBOTWEAX_SRT_REJ_SIGNER_FAILED` (64) and `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT`
