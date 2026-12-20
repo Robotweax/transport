@@ -2551,11 +2551,8 @@ static int set_socket_option_value(
         if (err != Error::none) {
             return invalid_parameter();
         }
-        const auto now_secs = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch())
-                                  .count();
         const std::uint64_t now_unix_sec =
-            now_secs > 0 ? static_cast<std::uint64_t>(now_secs) : 0U;
+            current_peer_auth_v2_unix_time_seconds();
         if (peer_authentication_v2::validate_sim_binding_set_2_policy(
                 parsed_set, now_unix_sec)
             != Error::none) {

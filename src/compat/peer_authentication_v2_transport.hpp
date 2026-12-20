@@ -279,6 +279,8 @@ private:
     std::thread worker_;
 };
 
+[[nodiscard]] std::uint64_t current_peer_auth_v2_unix_time_seconds() noexcept;
+
 [[nodiscard]] int listen_peer_auth_v2_socket(
     std::shared_ptr<SocketRecord> socket, int backlog) noexcept;
 

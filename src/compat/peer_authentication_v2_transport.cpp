@@ -237,14 +237,6 @@ void write_u32_be(
     return result;
 }
 
-[[nodiscard]] std::uint64_t current_unix_seconds() noexcept
-{
-    const auto now = std::chrono::system_clock::now().time_since_epoch();
-    const auto secs =
-        std::chrono::duration_cast<std::chrono::seconds>(now).count();
-    return secs > 0 ? static_cast<std::uint64_t>(secs) : 0U;
-}
-
 [[nodiscard]] int build_v2_handshake_config_locked(const SocketRecord& socket,
     bool is_caller, IpAddressFamily family,
     peer_authentication_v2::HandshakeV2Config& cfg_out) noexcept
@@ -272,7 +264,7 @@ void write_u32_be(
     }
     if (v2.active_binding_set.has_value()
         && validate_sim_binding_set_2_policy(
-               *v2.active_binding_set, current_unix_seconds())
+               *v2.active_binding_set, current_peer_auth_v2_unix_time_seconds())
             != Error::none) {
         return fail(SRT_ESECFAIL);
     }
@@ -2437,7 +2429,8 @@ void PeerAuthV2ListenerRuntime::handle_datagram(
         pool_config_.listener_template.binding_set_not_after_unix_sec
             .has_value()
         && [&]() noexcept {
-               const std::uint64_t now_unix = current_unix_seconds();
+               const std::uint64_t now_unix =
+                   current_peer_auth_v2_unix_time_seconds();
                return now_unix == 0U
                    || now_unix >= *pool_config_.listener_template
                                        .binding_set_not_after_unix_sec;
@@ -2843,6 +2836,16 @@ int connect_peer_auth_v2_socket(std::shared_ptr<SocketRecord> socket,
     }
 
     return rt->start_caller(blocking);
+}
+
+std::uint64_t current_peer_auth_v2_unix_time_seconds() noexcept
+{
+    // Wall-clock Unix seconds strictly for SimBindingSet2 not_after_unix_sec
+    // expiry comparison; never used for timeouts or condition waits.
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    const auto secs =
+        std::chrono::duration_cast<std::chrono::seconds>(now).count();
+    return secs > 0 ? static_cast<std::uint64_t>(secs) : 0U;
 }
 
 } // namespace robotweax::srt::compat
