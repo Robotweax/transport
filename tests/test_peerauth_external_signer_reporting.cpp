@@ -471,6 +471,23 @@ TEST(peer_auth_in_memory_external_signer_option_validation_and_zero_scalar)
     REQUIRE(rej_to_str != srt_rejectreason_str(SRT_REJ_UNKNOWN));
     REQUIRE(rej_fail_str != rej_to_str);
 
+    // srt_getrejectreason() can return these two codes, and applications
+    // written for the deprecated table index it with that value. Every
+    // library reason it can return must therefore be a valid index.
+    REQUIRE_EQ(
+        std::string_view {
+            srt_rejectreason_msg[ROBOTWEAX_SRT_REJ_SIGNER_FAILED]},
+        rej_fail_str);
+    REQUIRE_EQ(
+        std::string_view {
+            srt_rejectreason_msg[ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT]},
+        rej_to_str);
+    for (int reason = 0; reason <= ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT; ++reason) {
+        REQUIRE(srt_rejectreason_msg[reason] != nullptr);
+        REQUIRE_EQ(std::string_view {srt_rejectreason_msg[reason]},
+            std::string_view {srt_rejectreason_str(reason)});
+    }
+
     // Validate option rejection cases and confirm release() is never invoked
     // when srt_setsockflag() returns SRT_ERROR.
     SoftwareExternalSigner signer(caller_kp);

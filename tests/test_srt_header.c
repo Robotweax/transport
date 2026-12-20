@@ -339,6 +339,17 @@ int main(void)
             "External peer-authentication signer timeout")
         != 0)
         return 18;
+    /* The deprecated table is indexable with every library reason. */
+    if (strcmp(srt_rejectreason_msg[ROBOTWEAX_SRT_REJ_SIGNER_FAILED],
+            "External peer-authentication signer failure")
+            != 0
+        || strcmp(srt_rejectreason_msg[ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT],
+               "External peer-authentication signer timeout")
+            != 0
+        || strcmp(srt_rejectreason_msg[SRT_REJ_E_SIZE],
+               srt_rejectreason_msg[SRT_REJ_UNKNOWN])
+            != 0)
+        return 33;
     {
         ROBOTWEAX_SRT_PEERAUTH_SIGNER_V1 signer = {0};
         signer.abi_version = ROBOTWEAX_SRT_PEERAUTH_SIGNER_VERSION;

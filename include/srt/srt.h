@@ -1174,7 +1174,10 @@ typedef enum SRT_REJECT_REASON {
 #define SRT_REJC_USERDEFINED 2000
 
 /* Robotweax extension reject reasons outside standard SRT_REJ_E_SIZE.
- * On the wire these map to the predefined range 1000 + reason (1064, 1065). */
+ * On the wire these map to the predefined range 1000 + reason (1064, 1065).
+ * srt_getrejectreason() returns them as 64 and 65, so code that only expects
+ * values below SRT_REJ_E_SIZE or from SRT_REJC_PREDEFINED must handle them.
+ * srt_rejectreason_str() and srt_rejectreason_msg[] both cover them. */
 #define ROBOTWEAX_SRT_REJ_SIGNER_FAILED 64
 #define ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT 65
 
@@ -1960,7 +1963,13 @@ SRT_API int srt_getrejectreason(SRTSOCKET socket);
  */
 SRT_API int srt_setrejectreason(SRTSOCKET socket, int value);
 
-/** @brief Library-owned predefined rejection-reason strings. */
+/** @brief Library-owned predefined rejection-reason strings.
+ *
+ * Deprecated in SRT; prefer srt_rejectreason_str(). The table has an entry
+ * for every library reason srt_getrejectreason() can return, that is for
+ * indexes 0 to ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT (65). Indexes from
+ * SRT_REJ_E_SIZE to 63 hold the text of SRT_REJ_UNKNOWN. Reasons of
+ * SRT_REJC_PREDEFINED and above are not indexes. */
 SRT_API extern const char* const srt_rejectreason_msg[];
 
 /** @brief Returns library-owned text for a rejection-reason identifier. */

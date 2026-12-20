@@ -331,12 +331,13 @@ When a key reaches the limit it is erased and remembered as exhausted for the
 rest of the session, so key material that names it again is refused. What
 follows depends on which key it was:
 
-- **The current receive key:** the connection ends. Every later DATA packet
-  and key-material message is refused, one SHUTDOWN is sent to the peer, all
-  key material is erased, and the socket becomes broken. Nothing recovers it,
-  including a later key rotation; the application must connect again.
+- **The current receive key (for either selector):** the connection ends.
+  Every later DATA packet and key-material message is refused, one SHUTDOWN is
+  sent to the peer, all key material is erased, and the socket becomes broken.
+  Nothing recovers it, including a later key rotation; the application must
+  connect again.
 - **A retained earlier key:** only that key is dropped. The session continues
-  on the current key.
+  on its current receive keys.
 
 The session remembers at most 1,024 exhausted keys. If one more key reaches
 the limit after that, the connection ends as in the first case.

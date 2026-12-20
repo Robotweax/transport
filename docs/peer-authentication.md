@@ -1231,7 +1231,10 @@ Contract guarantees:
   signer fails or times out, the listener emits wire rejection `1064` or `1065`
   (logged as `SIGNER_FAILED` / `SIGNER_TIMEOUT`), which the caller sees as
   `SRT_ECONNREJ` with `ROBOTWEAX_SRT_REJ_SIGNER_FAILED` (`64`) or
-  `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT` (`65`).
+  `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT` (`65`). Both values lie
+  between `SRT_REJ_E_SIZE` and `SRT_REJC_PREDEFINED`, a range Haivision SRT
+  never returns. `srt_rejectreason_str()` and the deprecated
+  `srt_rejectreason_msg[]` table both have text for them.
 - **Group errors:** If all endpoints of a blocking `srt_connect_group()`
   fail with the same signer error and reason, the group reports that error
   and `srt_getrejectreason(group)` reports the common reason. Mixed failures

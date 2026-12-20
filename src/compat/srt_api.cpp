@@ -131,7 +131,65 @@ const char* const srt_rejectreason_msg[] = {
     "Group settings collision",
     "Connection timeout",
     "Conflicting cryptographic modes",
+// srt_getrejectreason() also returns the two Robotweax reasons below,
+// which lie above SRT_REJ_E_SIZE. Applications written for this
+// deprecated table index it with the returned value, so the table covers
+// every library reason that call can return. Indexes 18 to 63 are unused.
+#define ROBOTWEAX_SRT_REJ_UNUSED "Unknown or erroneous"
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+    ROBOTWEAX_SRT_REJ_UNUSED,
+#undef ROBOTWEAX_SRT_REJ_UNUSED
+    "External peer-authentication signer failure",
+    "External peer-authentication signer timeout",
 };
+static_assert(SRT_REJ_E_SIZE == 18);
+static_assert(ROBOTWEAX_SRT_REJ_SIGNER_FAILED == 64);
+static_assert(sizeof(srt_rejectreason_msg) / sizeof(srt_rejectreason_msg[0])
+    == ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT + 1);
 
 int srt_startup(void)
 {
@@ -1090,13 +1148,7 @@ const char* srt_rejectreason_str(int id)
     if (id >= SRT_REJC_PREDEFINED) {
         return "Application-defined rejection reason";
     }
-    if (id == ROBOTWEAX_SRT_REJ_SIGNER_FAILED) {
-        return "External peer-authentication signer failure";
-    }
-    if (id == ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT) {
-        return "External peer-authentication signer timeout";
-    }
-    if (id < 0 || id >= SRT_REJ_E_SIZE) {
+    if (id < 0 || id > ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT) {
         return srt_rejectreason_msg[SRT_REJ_UNKNOWN];
     }
     return srt_rejectreason_msg[id];
