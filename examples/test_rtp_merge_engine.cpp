@@ -722,6 +722,262 @@ void test_rtp_ts_window_overflow_releases_only_the_excess()
     CHECK(s.emitted_total + s.current_queue_pkts == 2000U);
 }
 
+void test_same_ssrc_sequence_restart_reject_vs_confirm()
+{
+    for (const PlayoutMode mode :
+        {PlayoutMode::immediate, PlayoutMode::rtp_ts}) {
+        for (const bool confirm : {false, true}) {
+            int reanchors = 0;
+            EngineConfig cfg;
+            cfg.playout_mode = mode;
+            cfg.playout_delay_ms = 20;
+            cfg.hold_ms = 20;
+            cfg.max_seq_jump = 1000;
+            cfg.reanchor_confirm_pkts = 4;
+            cfg.drift_tracking = false;
+            cfg.reanchor_policy =
+                confirm ? ReanchorPolicy::confirm : ReanchorPolicy::reject;
+            EngineCallbacks cb;
+            cb.on_reanchor = [&](const ReanchorEvent& ev) {
+                ++reanchors;
+                CHECK(ev.old_ssrc == 0x5555U && ev.new_ssrc == 0x5555U
+                    && ev.new_seq0 == 30000U);
+            };
+            RtpMergeEngine eng(cfg, cb);
+            int64_t t = 1000 * kMs;
+            uint32_t ts = 9000U;
+            auto feed = [&](int leg, uint16_t seq, uint32_t rtp_ts) {
+                eng.on_packet(leg, t, make_rtp_ts(0x5555U, seq, rtp_ts));
+                eng.on_tick(t);
+                t += kMs;
+            };
+            for (uint16_t seq = 10U; seq < 30U; ++seq, ts += 90U) {
+                feed(0, seq, ts);
+            }
+            // A single stray sequence jump is noise under either policy.
+            feed(0, 35000U, ts + 90U);
+            CHECK(reanchors == 0 && eng.stats().ambiguous_jump_rejected == 1U);
+
+            // Sustained restart on the same SSRC with a brand-new sequence base
+            // and a brand-new timestamp base across both legs (with skew).
+            uint32_t new_ts = ts + 600U * 90000U;
+            for (uint16_t i = 0U; i < 40U; ++i, new_ts += 90U) {
+                const uint16_t seq = static_cast<uint16_t>(30000U + i);
+                if (i != 2U) {
+                    feed(0, seq, new_ts);
+                }
+                if (i >= 1U) {
+                    const uint16_t b_seq =
+                        static_cast<uint16_t>(30000U + i - 1U);
+                    eng.on_packet(
+                        1, t, make_rtp_ts(0x5555U, b_seq, new_ts - 90U));
+                    eng.on_tick(t);
+                }
+            }
+            // Feed the final leg-1 packet for i=39 as well.
+            eng.on_packet(1, t, make_rtp_ts(0x5555U, 30039U, new_ts - 90U));
+            eng.on_tick(t + 1000 * kMs);
+            const auto s = eng.stats();
+            if (confirm) {
+                CHECK(reanchors == 1 && s.reanchor_count == 1U);
+                CHECK(s.active_ssrc == 0x5555U && s.active_generation == 1U);
+                CHECK(s.emitted_total == 60U);
+                CHECK(s.missing_skipped_total == 0U);
+                CHECK(s.stale_gen_rejected == 0U);
+            } else {
+                CHECK(reanchors == 0 && s.reanchor_count == 0U);
+                CHECK(s.emitted_total == 20U);
+                CHECK(s.ambiguous_jump_rejected > 1U);
+            }
+        }
+    }
+}
+
+void test_failover_reanchor_ssrc_and_sequence_restart()
+{
+    for (const bool confirm : {false, true}) {
+        // 1. SSRC change in failover mode (primary leg healthy).
+        {
+            int reanchors = 0;
+            EngineConfig cfg;
+            cfg.strategy = Strategy::failover;
+            cfg.primary_leg = 0;
+            cfg.failover_silence_ms = 100;
+            cfg.reanchor_confirm_pkts = 3;
+            cfg.reanchor_policy =
+                confirm ? ReanchorPolicy::confirm : ReanchorPolicy::reject;
+            EngineCallbacks cb;
+            cb.on_reanchor = [&](const ReanchorEvent& ev) {
+                ++reanchors;
+                CHECK(ev.old_ssrc == 0x1001U && ev.new_ssrc == 0x2002U
+                    && ev.new_seq0 == 500U);
+            };
+            RtpMergeEngine eng(cfg, cb);
+            int64_t t = 10 * kMs;
+            for (uint16_t seq = 1U; seq <= 5U; ++seq, t += kMs) {
+                eng.on_packet(0, t, make_rtp_ts(0x1001U, seq));
+            }
+            for (uint16_t i = 0U; i < 6U; ++i, t += kMs) {
+                const uint16_t seq = static_cast<uint16_t>(500U + i);
+                eng.on_packet(1, t, make_rtp_ts(0x2002U, seq));
+                eng.on_packet(0, t + kMs / 2, make_rtp_ts(0x2002U, seq));
+            }
+            const auto s = eng.stats();
+            if (confirm) {
+                CHECK(reanchors == 1 && s.reanchor_count == 1U);
+                CHECK(s.active_ssrc == 0x2002U && s.active_generation == 1U);
+                CHECK(s.active_leg == 0 && s.failover_switches == 0U);
+                CHECK(s.emitted_total == 11U && s.missing_skipped_total == 0U);
+                // Retired old SSRC stays rejected.
+                eng.on_packet(0, t + kMs, make_rtp_ts(0x1001U, 6U));
+                CHECK(eng.stats().stale_gen_rejected == 1U);
+            } else {
+                CHECK(reanchors == 0 && s.reanchor_count == 0U);
+                CHECK(s.emitted_total == 5U && s.stale_gen_rejected == 12U);
+            }
+        }
+
+        // 2. Same-SSRC sequence restart in failover mode after primary silence.
+        {
+            int reanchors = 0;
+            EngineConfig cfg;
+            cfg.strategy = Strategy::failover;
+            cfg.primary_leg = 0;
+            cfg.failover_silence_ms = 100;
+            cfg.max_seq_jump = 1000;
+            cfg.reanchor_confirm_pkts = 3;
+            cfg.reanchor_policy =
+                confirm ? ReanchorPolicy::confirm : ReanchorPolicy::reject;
+            EngineCallbacks cb;
+            cb.on_reanchor = [&](const ReanchorEvent& ev) {
+                ++reanchors;
+                CHECK(ev.old_ssrc == 0x3003U && ev.new_ssrc == 0x3003U
+                    && ev.new_seq0 == 25000U);
+            };
+            RtpMergeEngine eng(cfg, cb);
+            int64_t t = 10 * kMs;
+            for (uint16_t seq = 1U; seq <= 5U; ++seq, t += kMs) {
+                eng.on_packet(0, t, make_rtp_ts(0x3003U, seq));
+            }
+            // Single stray jump packet stays noise.
+            eng.on_packet(0, t, make_rtp_ts(0x3003U, 45000U));
+            CHECK(reanchors == 0 && eng.stats().ambiguous_jump_rejected == 1U);
+
+            // Primary goes silent beyond failover_silence_ms; backup brings a
+            // restarted same-SSRC sequence base.
+            t += 200 * kMs;
+            for (uint16_t i = 0U; i < 6U; ++i, t += kMs) {
+                eng.on_packet(1, t,
+                    make_rtp_ts(0x3003U, static_cast<uint16_t>(25000U + i)));
+            }
+            const auto s = eng.stats();
+            if (confirm) {
+                CHECK(reanchors == 1 && s.reanchor_count == 1U);
+                CHECK(s.active_ssrc == 0x3003U && s.active_generation == 1U);
+                CHECK(s.active_leg == 1 && s.failover_switches == 1U);
+                CHECK(s.emitted_total == 11U && s.missing_skipped_total == 0U);
+            } else {
+                CHECK(reanchors == 0 && s.reanchor_count == 0U);
+                CHECK(s.emitted_total == 5U && s.ambiguous_jump_rejected == 7U);
+            }
+        }
+    }
+}
+
+void test_sequence_restart_ignores_late_packets_of_the_old_base()
+{
+    // Leg 1 trails leg 0 by more than reanchor_confirm_pkts. Its remaining
+    // old-base packets arrive after the restart was confirmed and must not
+    // start another generation on the retired sequence base.
+    int reanchors = 0;
+    EngineConfig cfg;
+    cfg.playout_mode = PlayoutMode::immediate;
+    cfg.hold_ms = 20;
+    cfg.max_seq_jump = 1000;
+    cfg.reanchor_confirm_pkts = 4;
+    cfg.drift_tracking = false;
+    cfg.reanchor_policy = ReanchorPolicy::confirm;
+    EngineCallbacks cb;
+    cb.on_reanchor = [&](const ReanchorEvent& ev) {
+        ++reanchors;
+        CHECK(ev.new_seq0 == (reanchors == 1 ? 30000U : 60U));
+    };
+    RtpMergeEngine eng(cfg, cb);
+    int64_t t = 1000 * kMs;
+    auto feed = [&](int leg, uint16_t seq) {
+        eng.on_packet(leg, t, make_rtp_ts(0x7777U, seq));
+        eng.on_tick(t);
+        t += kMs;
+    };
+    for (uint16_t seq = 10U; seq < 50U; ++seq) {
+        feed(0, seq);
+        if (seq < 30U) {
+            feed(1, seq);
+        }
+    }
+    for (uint16_t i = 0U; i < 8U; ++i) {
+        feed(0, static_cast<uint16_t>(30000U + i));
+    }
+    CHECK(reanchors == 1);
+    for (uint16_t seq = 30U; seq < 50U; ++seq) {
+        feed(1, seq);
+    }
+    for (uint16_t i = 8U; i < 20U; ++i) {
+        feed(0, static_cast<uint16_t>(30000U + i));
+    }
+    eng.on_tick(t + 1000 * kMs);
+    const auto s = eng.stats();
+    CHECK(reanchors == 1 && s.reanchor_count == 1U);
+    CHECK(s.active_generation == 1U);
+    CHECK(s.emitted_total == 60U);
+
+    // The retired base is only held back for a while: a later restart that
+    // lands on it is confirmed again.
+    t += 60'000 * kMs;
+    for (uint16_t i = 0U; i < 8U; ++i) {
+        feed(0, static_cast<uint16_t>(60U + i));
+    }
+    CHECK(reanchors == 2 && eng.stats().reanchor_count == 2U);
+}
+
+void test_ssrc_adoption_keeps_the_confirmed_run_after_a_distant_stray()
+{
+    int reanchors = 0;
+    EngineConfig cfg;
+    cfg.playout_mode = PlayoutMode::immediate;
+    cfg.hold_ms = 20;
+    cfg.reanchor_confirm_pkts = 8;
+    cfg.drift_tracking = false;
+    cfg.reanchor_policy = ReanchorPolicy::confirm;
+    EngineCallbacks cb;
+    cb.on_reanchor = [&](const ReanchorEvent& ev) {
+        ++reanchors;
+        CHECK(ev.new_ssrc == 0x2002U && ev.new_seq0 == 1098U);
+    };
+    RtpMergeEngine eng(cfg, cb);
+    int64_t t = 1000 * kMs;
+    auto feed = [&](uint32_t ssrc, uint16_t seq) {
+        eng.on_packet(0, t, make_rtp_ts(ssrc, seq));
+        eng.on_tick(t);
+        t += kMs;
+    };
+    for (uint16_t seq = 1U; seq <= 5U; ++seq) {
+        feed(0x1001U, seq);
+    }
+    // One stray packet of the new SSRC far before the run that confirms it.
+    feed(0x2002U, 1000U);
+    // A reordered packet just before the run is kept.
+    feed(0x2002U, 1098U);
+    for (uint16_t i = 0U; i < 8U; ++i) {
+        feed(0x2002U, static_cast<uint16_t>(1100U + i));
+    }
+    eng.on_tick(t + 1000 * kMs);
+    const auto s = eng.stats();
+    CHECK(reanchors == 1 && s.reanchor_count == 1U);
+    CHECK(s.active_ssrc == 0x2002U);
+    CHECK(s.emitted_total == 5U + 9U);
+}
+
 } // namespace
 
 int main()
@@ -742,6 +998,10 @@ int main()
     test_reanchor_confirm_survives_loss_with_skewed_legs();
     test_rtp_ts_discontinuity_rebase_follows_reanchor_policy();
     test_rtp_ts_window_overflow_releases_only_the_excess();
-    std::cout << "ALL 16 rtp_merge_engine unit tests PASSED\n";
+    test_same_ssrc_sequence_restart_reject_vs_confirm();
+    test_failover_reanchor_ssrc_and_sequence_restart();
+    test_sequence_restart_ignores_late_packets_of_the_old_base();
+    test_ssrc_adoption_keeps_the_confirmed_run_after_a_distant_stray();
+    std::cout << "ALL 20 rtp_merge_engine unit tests PASSED\n";
     return 0;
 }

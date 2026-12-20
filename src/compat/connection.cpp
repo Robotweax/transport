@@ -1029,14 +1029,15 @@ void publish_group_member_state(SocketRecord& socket) noexcept
     if (!receive.valid()) {
         return fail(SRT_ESOCKFAIL, receive.open_system_error());
     }
-    // The receiver's own interface choice wins over the Listener's hint.
+    // Multicast interface selection is host-local: use the receiver's own
+    // SRTO_ROBOTWEAX_MCAST_IFACE if set for the group's address family, or
+    // leave the interface unspecified so the OS picks the local route. Never
+    // adopt the sender's wire interface_hint, whose IPv4 address or IPv6 scope
+    // index belongs to the sender host.
     IpEndpoint interface = IpEndpoint {.family = family};
     if (options.multicast_interface_set
         && options.multicast_interface.family == family) {
         interface = options.multicast_interface;
-    } else if (dispatch.has_interface_hint
-        && !protocol.has_peer_multicast_source()) {
-        interface = dispatch.interface_hint;
     }
     std::optional<MulticastIngressConfiguration> multicast_source;
     if (protocol.has_peer_multicast_source()) {
@@ -1047,8 +1048,8 @@ void publish_group_member_state(SocketRecord& socket) noexcept
             || source.group_id != dispatch.group_id)
             return fail(SRT_ECONNSETUP);
         multicast_source = MulticastIngressConfiguration {.source = source};
-        // Scope IDs name receiver-local interfaces. Never use the sender's
-        // interface hint as a local index for the independently sourced profile.
+        // Link-local independent IPv6 sources require a receiver-local scope
+        // index.
         if (source.endpoint.is_ipv6() && source.endpoint.address[0] == 0xfeU
             && (source.endpoint.address[1] & 0xc0U) == 0x80U) {
             if (interface.scope_id == 0U)

@@ -8261,6 +8261,117 @@ TEST(hybrid_soak_network_upper_profile_gcm)
 }
 #endif
 
+TEST(multicast_dispatch_receiver_ignores_sender_interface_hint)
+{
+    SKIP_UNLESS(
+        loopback_multicast_available(), "no loopback multicast on this host");
+    Peers peers;
+    const SRTSOCKET listener = peers.keep(srt_create_socket());
+    REQUIRE(listener != SRT_INVALID_SOCK);
+    const sockaddr_in group_address =
+        ipv4_sockaddr({239, 255, 133, 19}, multicast_port + 7U);
+    const sockaddr_in loopback = ipv4_sockaddr({127, 0, 0, 1}, 0);
+    const std::int32_t hops = 0;
+    REQUIRE_EQ(srt_setsockflag(listener, SRTO_ROBOTWEAX_MCAST_GROUP,
+                   &group_address, sizeof(group_address)),
+        0);
+    REQUIRE_EQ(srt_setsockflag(listener, SRTO_ROBOTWEAX_MCAST_IFACE, &loopback,
+                   sizeof(loopback)),
+        0);
+    REQUIRE_EQ(srt_setsockflag(
+                   listener, SRTO_ROBOTWEAX_MCAST_TTL, &hops, sizeof(hops)),
+        0);
+    REQUIRE_EQ(srt_listen_callback(listener, admit_dispatch_plain, nullptr), 0);
+    sockaddr_in bound = loopback;
+    REQUIRE_EQ(srt_bind(listener, reinterpret_cast<const sockaddr*>(&bound),
+                   sizeof(bound)),
+        0);
+    REQUIRE_EQ(srt_listen(listener, 4), 0);
+    int bound_size = sizeof(bound);
+    REQUIRE_EQ(srt_getsockname(
+                   listener, reinterpret_cast<sockaddr*>(&bound), &bound_size),
+        0);
+
+    // Override the listener's cached multicast interface after srt_listen so
+    // the wire 0x7f14 extension announces a non-local IPv4 interface_hint
+    // (TEST-NET-2, 198.51.100.42), as a multihomed sender on another host
+    // would.
+    const IpEndpoint non_local_hint {
+        .address = {198, 51, 100, 42},
+        .family = IpAddressFamily::ipv4,
+    };
+    const auto listener_record = SocketRegistry::instance().find(listener);
+    REQUIRE(listener_record != nullptr);
+    {
+        std::lock_guard lock(listener_record->mutex);
+        listener_record->public_options.multicast_interface = non_local_hint;
+        listener_record->public_options.multicast_interface_set = true;
+    }
+
+    const std::int32_t connect_timeout = 3'000;
+    // Receiver with explicit local SRTO_ROBOTWEAX_MCAST_IFACE must join on its
+    // own interface regardless of the sender's non-local hint.
+    {
+        const SRTSOCKET receiver =
+            peers.keep(srt_create_group(ROBOTWEAX_SRT_GTYPE_MULTICAST));
+        REQUIRE(receiver != SRT_INVALID_SOCK);
+        REQUIRE_EQ(srt_setsockflag(receiver, SRTO_CONNTIMEO, &connect_timeout,
+                       sizeof(connect_timeout)),
+            0);
+        REQUIRE_EQ(srt_setsockflag(receiver, SRTO_ROBOTWEAX_MCAST_IFACE,
+                       &loopback, sizeof(loopback)),
+            0);
+        SRT_SOCKGROUPCONFIG endpoint = srt_prepare_endpoint(
+            nullptr, reinterpret_cast<const sockaddr*>(&bound), sizeof(bound));
+        REQUIRE(srt_connect_group(receiver, &endpoint, 1) != SRT_ERROR);
+        const SRTSOCKET sender =
+            peers.keep(srt_accept(listener, nullptr, nullptr));
+        REQUIRE(sender != SRT_INVALID_SOCK);
+        const auto record = GroupRegistry::instance().find(receiver);
+        REQUIRE(record != nullptr);
+        std::lock_guard lock(record->mutex);
+        REQUIRE(record->dispatch != nullptr);
+        REQUIRE(record->dispatch->joined);
+        REQUIRE_EQ(
+            record->dispatch->multicast_interface, IpEndpoint::loopback());
+    }
+
+    // Check whether the host can join the group on INADDR_ANY (OS default).
+    UdpSocket default_probe(IpAddressFamily::ipv4);
+    const IpEndpoint probe_group {
+        .address = {239, 255, 133, 19},
+        .port = static_cast<std::uint16_t>(multicast_port + 7U),
+        .family = IpAddressFamily::ipv4,
+    };
+    const bool default_join_available = default_probe.valid()
+        && default_probe.set_reuse_address(true) == Error::none
+        && default_probe.bind(IpEndpoint::any(probe_group.port)) == Error::none
+        && default_probe.join_multicast(
+               probe_group, IpEndpoint {.family = IpAddressFamily::ipv4})
+            == Error::none;
+    if (default_join_available) {
+        // Receiver omitting SRTO_ROBOTWEAX_MCAST_IFACE must fall back to the
+        // OS default rather than failing trying to join on the sender's
+        // non-local interface hint 198.51.100.42.
+        const SRTSOCKET receiver =
+            peers.keep(srt_create_group(ROBOTWEAX_SRT_GTYPE_MULTICAST));
+        REQUIRE(receiver != SRT_INVALID_SOCK);
+        REQUIRE_EQ(srt_setsockflag(receiver, SRTO_CONNTIMEO, &connect_timeout,
+                       sizeof(connect_timeout)),
+            0);
+        SRT_SOCKGROUPCONFIG endpoint = srt_prepare_endpoint(
+            nullptr, reinterpret_cast<const sockaddr*>(&bound), sizeof(bound));
+        REQUIRE(srt_connect_group(receiver, &endpoint, 1) != SRT_ERROR);
+        const auto record = GroupRegistry::instance().find(receiver);
+        REQUIRE(record != nullptr);
+        std::lock_guard lock(record->mutex);
+        REQUIRE(record->dispatch != nullptr);
+        REQUIRE(record->dispatch->joined);
+        REQUIRE_EQ(record->dispatch->multicast_interface,
+            (IpEndpoint {.family = IpAddressFamily::ipv4}));
+    }
+}
+
 TEST(multicast_dispatch_repair_limit_charges_only_accepted_udp_sends)
 {
     robotweax::srt::compat::DispatchTransmitState state;

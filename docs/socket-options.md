@@ -818,8 +818,9 @@ dispatch sender transmits to and enables dispatch admission on that listener.
 The address must be multicast with a nonzero port and the same family as the
 listener binding. `SRTO_ROBOTWEAX_MCAST_IFACE` (`0x01000012`, `sockaddr`, PRE,
 both sides) selects the local multicast interface, by address for IPv4 and by
-`sin6_scope_id` for IPv6. The listener announces it as a hint and a receiver's
-own value takes precedence. `SRTO_ROBOTWEAX_MCAST_TTL` (`0x01000013`, int32
+`sin6_scope_id` for IPv6. The option is host-local on each side: a receiver
+uses its own `SRTO_ROBOTWEAX_MCAST_IFACE` or the operating system default and
+ignores any sender interface hint carried on the wire. `SRTO_ROBOTWEAX_MCAST_TTL` (`0x01000013`, int32
 0..255, default 1, PRE, listener) is the multicast hop limit. In the
 independent-source profile (`SRTO_ROBOTWEAX_MCAST_INDEPENDENT`) these three
 options are frozen at bind like the profile's other pre-bind options. A later
