@@ -6,6 +6,11 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Docs: added a draft [stability policy](docs/stability-policy.md) for 1.0.
+  It defines the stable surface (installed C headers, exported C symbols,
+  values and layouts), what patch, minor and major releases may change, how
+  experimental features are treated, and which value ranges are reserved. It
+  is not in force before 1.0.0.
 - Docs: documented the AES-GCM failed-verification limit. A receive key that
   sees 2^24 DATA packets with a failing tag is erased; when it is the current
   key for either selector the connection is broken and cannot be recovered.

@@ -12,7 +12,8 @@ with defined errors rather than being silently approximated.
   applications and dependencies against the 0.5 package.
 - The default compatible API target and `srt_getversion()` value are 1.5.7;
   they do not report the Robotweax release number.
-- Before 1.0, do not assume binary compatibility across minor ABI lines.
+- Before 1.0, do not assume binary compatibility across minor ABI lines. The
+  draft [stability policy](stability-policy.md) describes the rules from 1.0.
 - The stable installed integration boundary is the public C API. Native
   source-tree C++ interfaces are not a promised shared-library ABI.
 

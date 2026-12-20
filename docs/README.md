@@ -154,7 +154,8 @@ combining features.
 
 These pages document stable protocol behavior, resource contracts, and
 reproducible measurement methods. Internal implementation details that are not
-named as public contracts may change between pre-1.0 releases.
+named as public contracts may change between pre-1.0 releases. The
+[stability policy](stability-policy.md) drafts what is promised from 1.0.
 
 ## Releases and migration
 
