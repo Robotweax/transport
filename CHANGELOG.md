@@ -6,6 +6,13 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- C API: `srt_rejectreason_msg[]` now has an entry for every library reason
+  `srt_getrejectreason()` can return. The Robotweax reasons
+  `ROBOTWEAX_SRT_REJ_SIGNER_FAILED` (64) and `ROBOTWEAX_SRT_REJ_SIGNER_TIMEOUT`
+  (65) lie above `SRT_REJ_E_SIZE` (18), so an application that indexed the
+  18-entry table with the returned value read past its end. The table now has
+  66 entries; indexes 18 to 63 hold the `SRT_REJ_UNKNOWN` text. No value,
+  `SRT_REJ_E_SIZE`, or `srt_rejectreason_str()` result changes.
 - AES-CTR: a replayed `KMREQ` followed by DATA no longer stops key rotation
   for the rest of the session. Key material from another session with the same
   passphrase, or this session's own from beyond the bounded history, displaced
