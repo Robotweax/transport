@@ -117,7 +117,7 @@ jobs:
             portable/*.zip
             portable/SHA256SUMS-portable
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
 
   publish:
     name: Add the portable zips to the release

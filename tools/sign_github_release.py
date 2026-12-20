@@ -380,12 +380,23 @@ def collect_ci_run_digests(
         run_attempt = run.get("run_attempt")
         if not isinstance(run_attempt, int) or isinstance(run_attempt, bool) or run_attempt < 1:
             raise RuntimeError(f"CI run {run_id} has invalid run_attempt: {run_attempt!r}")
-        expected_name = f"{spec['attempt_artifact_prefix']}{run_attempt}"
-        if expected_name not in active_artifacts:
+        # A re-run of only the upload job reuses the bundle an earlier attempt
+        # built, so take the newest bundle up to the current attempt.
+        prefix = str(spec["attempt_artifact_prefix"])
+        expected_name = f"{prefix}{run_attempt}"
+        built_attempts = sorted(
+            int(name[len(prefix):])
+            for name in active_artifacts
+            if name.startswith(prefix)
+            and name[len(prefix):].isascii()
+            and name[len(prefix):].isdigit()
+            and 1 <= int(name[len(prefix):]) <= run_attempt
+        )
+        if not built_attempts:
             raise RuntimeError(
                 f"CI run {run_id} ({workflow_path}) missing non-expired artifact {expected_name!r}"
             )
-        selected_names.append(expected_name)
+        selected_names.append(f"{prefix}{built_attempts[-1]}")
     else:
         req_artifacts = spec.get("required_artifacts", ())
         opt_artifacts = spec.get("optional_artifacts", ())

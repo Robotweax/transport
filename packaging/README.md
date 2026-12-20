@@ -207,7 +207,9 @@ assets and all generated manifests and signatures.
 # 1. Maintainer: download a Draft release, verify every asset against the
 #    protected CI build runs (--ci-run-id, repeatable) or expected checksum
 #    manifests (--expected-checksums), verify tag provenance, sign offline,
-#    verify against keys/*.pub.pem, and upload PQC files
+#    verify against keys/*.pub.pem, and upload PQC files. The CI artifacts
+#    behind --ci-run-id are kept for 90 days; after that, use
+#    --expected-checksums.
 python3 tools/sign_github_release.py sign \
   --tag v0.5.2 \
   --keys-dir /offline/release-keys \

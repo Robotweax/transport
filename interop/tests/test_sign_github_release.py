@@ -112,6 +112,11 @@ class ChecksumAndGuardrailTests(unittest.TestCase):
             ci_yml.split("\njobs:\n", 1)[0],
         )
 
+        self.assertIn(
+            "github.event_name == 'pull_request' && 'pr' || github.sha }}",
+            ci_yml.split("\njobs:\n", 1)[0],
+        )
+
         packaging_yml = (ROOT / ".github/workflows/packaging.yml").read_text(encoding="utf-8")
         self.assertIn('"$GITHUB_REF" != refs/heads/main', packaging_yml)
         release_assets_job = packaging_yml.split("  release_assets:\n", 1)[1]
@@ -265,6 +270,50 @@ class ChecksumAndGuardrailTests(unittest.TestCase):
             (draft / "rogue-extra.tar.gz").write_bytes(b"rogue")
             with self.assertRaisesRegex(RuntimeError, "missing from trusted CI digests"):
                 rel_signer.verify_expected_asset_digests(draft, digests)
+
+        # A re-run of only the upload job leaves the bundle under the attempt
+        # that built it; the newest bundle up to the current attempt is used.
+        retried = (
+            dict(runs[202][0], run_attempt=3),
+            runs[202][1],
+            [
+                {"name": "qualified-release-bundle-1", "expired": False},
+                {"name": "qualified-release-bundle-2", "expired": False},
+                {"name": "qualified-release-bundle-4", "expired": False},
+                {"name": "qualified-release-bundle-x", "expired": False},
+            ],
+        )
+        retried_digests: dict[str, str] = {}
+        with patch.object(
+            rel_signer, "_fetch_workflow_run_metadata", return_value=retried
+        ), patch.object(
+            rel_signer, "_download_run_artifact", side_effect=fake_dl_artifact
+        ):
+            rel_signer.collect_ci_run_digests(
+                "gh", "Robotweax/transport", 202, tag="v0.5.2",
+                expected_commit=commit_sha, digests=retried_digests,
+            )
+        self.assertEqual(
+            retried_digests["librobotweax-srt0.5_0.5.2-1.debian13_amd64.deb"],
+            _sha256_bytes(deb_pkg),
+        )
+
+        # The signer needs these artifacts for as long as a release may wait.
+        windows_sdk_yml = (ROOT / ".github/workflows/windows-sdk.yml").read_text(encoding="utf-8")
+        backfill_yml = (
+            ROOT / ".github/workflows/windows-portable-backfill.yml"
+        ).read_text(encoding="utf-8")
+        for workflow_text, artifact in (
+            (windows_sdk_yml, "windows-sdk-signed-installers"),
+            (windows_sdk_yml, "windows-sdk-rebuilt-portable"),
+            (backfill_yml, "windows-sdk-portable-backfill"),
+        ):
+            upload = next(
+                step
+                for step in workflow_text.split("actions/upload-artifact@")[1:]
+                if f"name: {artifact}\n" in step.split("      - ", 1)[0]
+            ).split("      - ", 1)[0]
+            self.assertIn("retention-days: 90", upload, artifact)
 
         # Negative provenance checks on CI run metadata.
         bad_cases = [

@@ -7,8 +7,10 @@ version returned by `srt_getversion()`.
 ## Unreleased
 
 - CI: `.github/workflows/ci.yml` now sets
-  `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` so pushes to
-  `main` and release tags no longer cancel earlier post-merge CI runs.
+  `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` and gives
+  every event other than a pull request a concurrency group per commit, so
+  pushes to `main` and release tags no longer cancel earlier post-merge CI
+  runs, whether those are running or still waiting.
 - Packaging & release security:
   - `.github/workflows/packaging.yml` (`source_manifest` and `release_assets`)
     and `.github/workflows/windows-portable-backfill.yml` (`publish`) now

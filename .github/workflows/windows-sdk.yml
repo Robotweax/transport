@@ -447,7 +447,7 @@ jobs:
           path: rebuilt-portable/*.zip
           overwrite: false
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
   sign:
     # The unsigned-only rebuild is skipped on signed runs. Check the actual
     # protected dependencies so that a skipped ancestor cannot suppress signing.
@@ -567,7 +567,7 @@ jobs:
             installers/*.exe
             installers/SHA256SUMS
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
   release-draft:
     if: >-
       !cancelled() &&
