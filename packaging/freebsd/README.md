@@ -1,13 +1,15 @@
 # FreeBSD port prototype
 
-`net/robotweax-srt` is a FreeBSD port of Robotweax Transport 0.5.2. It fetches
-GitHub's archive of the `v0.5.2` tag (`Robotweax-transport-v0.5.2_GH0.tar.gz`),
-pinned by `distinfo`. That archive's tree is identical to the pinned source
-revision `0b8b60e12790be13a0065166e0e1c3eb26e15a38` recorded in
-`../source-0.5.2.json`. CI checks this on every run.
+`net/robotweax-srt` is a FreeBSD port of Robotweax Transport 1.0.0. Before
+`v1.0.0` is tagged, it fetches the frozen source revision
+`6cc3dd43f30c9076369b4d84f6a411a3c05c638d` recorded in `../source-1.0.0.json`
+(`Robotweax-transport-1.0.0-6cc3dd43f30c9076369b4d84f6a411a3c05c638d_GH0.tar.gz`),
+pinned by `distinfo`; CI checks tree and executable-mode parity against the
+pinned archive on every run. Once `v1.0.0` is tagged, ports-tree submissions
+can switch `GH_TAGNAME` to `DISTVERSIONPREFIX=v` with `make makesum`.
 
 The port installs the namespaced layout below `/usr/local`: headers in
-`include/robotweax-srt`, `librobotweax-srt.so.0.5`, the `RobotweaxSRT` CMake
+`include/robotweax-srt`, `librobotweax-srt.so.1`, the `RobotweaxSRT` CMake
 package and `libdata/pkgconfig/robotweax-srt.pc`. A `post-patch` step moves the
 pkg-config file from `lib/pkgconfig` to `libdata/pkgconfig` as hier(7) requires.
 The relative path keeps the `${pcfiledir}`-based prefix correct. It uses base
@@ -35,7 +37,7 @@ runner and runs `qualify-freebsd.sh`. The script:
    consumers in `../tests`, installs Haivision's `srt` package, reruns the
    consumers, removes Robotweax and reruns the Haivision consumer.
 
-CI retains the package as `robotweax-srt-0.5.2-freebsd<major>-amd64.pkg`. It
+CI retains the package as `robotweax-srt-1.0.0-freebsd<major>-amd64.pkg`. It
 installs with `pkg add`.
 
 ## Before publication

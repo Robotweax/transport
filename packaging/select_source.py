@@ -39,8 +39,10 @@ def select_source_metadata(
         raise ValueError(f"{manifest} URL does not pin the declared source commit")
     if not re.fullmatch(r"[a-f0-9]{64}", data["sha256"]):
         raise ValueError(f"{manifest} has an invalid SHA-256 digest")
-    abi = data.get("abi") or ".".join(version.split(".")[:2])
-    if not re.fullmatch(r"[0-9]+\.[0-9]+", abi):
+    major = int(version.split(".", 1)[0])
+    default_abi = str(major) if major >= 1 else ".".join(version.split(".")[:2])
+    abi = data.get("abi") or default_abi
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", abi):
         raise ValueError(f"{manifest} has an invalid ABI version")
     return {
         "version": version,

@@ -1,9 +1,9 @@
 # Package manager recipes
 
-## Version 0.5.2 source recipes
+## Version 1.0.0 source recipes
 
-The recipes build Robotweax Transport 0.5.2 from frozen product commit
-`0b8b60e12790be13a0065166e0e1c3eb26e15a38`. The [source manifest](source-0.5.2.json)
+The recipes build Robotweax Transport 1.0.0 from frozen product commit
+`6cc3dd43f30c9076369b4d84f6a411a3c05c638d`. The [source manifest](source-1.0.0.json)
 records the archive checksums and the intended release tag.
 
 Tagged packaging runs use the active recipes on the default branch. The active
@@ -45,10 +45,11 @@ older release records remain unchanged. No vcpkg registry, PPA or COPR is publis
   26.04+ and `OFF` on older OpenSSL 3.0 releases such as Ubuntu 24.04. The
   FreeBSD port pins `ON` on FreeBSD 15+ and `OFF` on FreeBSD 14. Only those
   OpenSSL 3.0 releases omit
-  [PEERAUTH v2-KEM](../docs/experimental-peerauth-v2.md). The 0.5.2 source
-  archive predates the option and ignores it.
-- Preserve project version 0.5.2, ABI line 0.5 and compatible API 1.5.7 as separate
-  version axes. Download only the exact source revision with verified hashes.
+  [PEERAUTH v2-KEM](../docs/experimental-peerauth-v2.md). Qualification
+  scripts and package consumers assert the built package's PQC state directly.
+- Preserve project version 1.0.0, ABI line 1 (`SOVERSION=1`) and compatible API
+  1.5.7 as separate version axes. Download only the exact source revision with
+  verified hashes.
 - Installing this package does not redirect installed FFmpeg, GStreamer, VLC or
   OBS applications. Rebuild consumers with the selected provider.
   Filesystem coexistence does not guarantee two SRT providers in one process.
@@ -59,7 +60,7 @@ older release records remain unchanged. No vcpkg registry, PPA or COPR is publis
 ## Linux package prototypes
 
 The [Debian and RPM recipes](linux/README.md) build DEB and RPM packages
-from the pinned 0.5.2 source archive. Separate runtime and development
+from the pinned 1.0.0 source archive. Separate runtime and development
 packages retain Robotweax-specific filenames and metadata. The Packaging
 workflow builds and installs them on Ubuntu 26.04 and 24.04, Debian 13,
 Fedora 44, AlmaLinux 9 and AlmaLinux 10, each on amd64 and arm64, plus Ubuntu
@@ -211,14 +212,14 @@ assets and all generated manifests and signatures.
 #    behind --ci-run-id are kept for 90 days; after that, use
 #    --expected-checksums.
 python3 tools/sign_github_release.py sign \
-  --tag v0.5.2 \
+  --tag v1.0.0 \
   --keys-dir /offline/release-keys \
   --ci-run-id <windows-sdk-run-id> \
   --ci-run-id <packaging-run-id> \
   --upload
 
 # 2. Verify a published release directly via gh (or a local downloaded directory)
-python3 tools/sign_github_release.py verify --tag v0.5.2 --require-signed
+python3 tools/sign_github_release.py verify --tag v1.0.0 --require-signed
 
 python3 tools/sign_release_manifest.py verify \
   --release-dir /path/to/downloaded-release-assets \
