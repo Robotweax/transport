@@ -211,17 +211,16 @@ The default build provides compatible AES-CTR behavior. Configure
 `SRTO_PASSPHRASE`, `SRTO_PBKEYLEN`, and related rotation options before
 connection establishment.
 
-Development builds include AES-GCM by default. New sockets use AUTO, so
-two default peers with encryption configured use CTR. An AUTO listener can
-accept a GCM caller. To pin GCM support explicitly, use the historical flag
-`ENABLE_AEAD_API_PREVIEW`.
+Every build includes AES-GCM; there is no build option for it. New sockets
+use AUTO, so two default peers with encryption configured use CTR. An AUTO
+listener can accept a GCM caller. The header keeps `ENABLE_AEAD_API_PREVIEW`
+defined for source compatibility with Haivision SRT.
 
 ```sh
-cmake -S . -B build-gcm \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DENABLE_AEAD_API_PREVIEW=ON
-cmake --build build-gcm --parallel
-ctest --test-dir build-gcm --output-on-failure
+cmake -S . -B build \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
 ```
 
 The flag name is retained for source and build compatibility; AES-GCM is a

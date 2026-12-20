@@ -36,8 +36,8 @@ requires that guarantee.
   command acknowledgement before closing when execution matters.
 
 The profile has no built-in FEC filter, and `SRTO_PACKETFILTER` cannot be
-enabled while it is selected. It supports AES-CTR and, in a build with
-`ENABLE_AEAD_API_PREVIEW=ON`, explicitly selected AES-GCM. GCM uses the existing
+enabled while it is selected. It supports AES-CTR and explicitly selected
+AES-GCM. GCM uses the existing
 [authenticated DATA contract](aes-gcm-contract.md); the `control-v1` wire identity
 and delivery rules are unchanged.
 

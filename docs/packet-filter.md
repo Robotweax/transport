@@ -436,7 +436,7 @@ Broadcast Link's separate netem qualification must also pass before integration.
 
 ## Authenticated Sensor samples
 
-`ENABLE_AEAD_API_PREVIEW=ON` permits explicit `SRTO_CRYPTOMODE=2` with
+Explicit `SRTO_CRYPTOMODE=2` is permitted with
 `SRTT_SENSOR` or the exact `fec-sensor-v1,cols:4,rows:1,arq:never` filter.
 Selecting the transport and GCM in either order preserves the Sensor bundle:
 Message API, no TSBPD, no late-packet dropping, no periodic NAK, and no new ARQ

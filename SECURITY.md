@@ -68,9 +68,9 @@ not a modern password-storage recommendation.
 ### AES-GCM extension
 
 Since 0.2.0, Robotweax Transport also provides a version-pinned authenticated AES-GCM
-extension. Starting in 0.5.0, builds default to `ENABLE_AEAD_API_PREVIEW=ON`
-(pass `-DENABLE_AEAD_API_PREVIEW=OFF` for the minimal SRT 1.5.7 profile). In
-GCM-enabled builds, new sockets
+extension. It is compiled into every build; the former
+`ENABLE_AEAD_API_PREVIEW` build option was removed after 0.5.2, and passing
+`-DENABLE_AEAD_API_PREVIEW=OFF` is now a configure error. New sockets
 use AUTO. With encryption configured, two AUTO peers use CTR, but an AUTO
 listener can accept an explicit GCM caller. Set `SRTO_CRYPTOMODE=1` to require
 CTR. Both the library and consumer must use the matching public header

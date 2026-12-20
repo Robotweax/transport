@@ -630,8 +630,8 @@ Every member owns independent:
 - receiver socket identity; and
 - immutable ciphertext.
 
-The AES-GCM extension is available to Robotweax groups only when the library
-and consumer are built with `ENABLE_AEAD_API_PREVIEW=ON`. It is default-off.
+The AES-GCM extension is available to Robotweax groups in every build. It is
+off until selected with `SRTO_CRYPTOMODE`.
 Cross-implementation encrypted-group behavior outside the matrix in
 [Compatibility status](compatibility.md) is not claimed.
 

@@ -52,9 +52,7 @@ source and library versions, not installed public headers alone.
 ```sh
 cmake -S . -B build-hybrid-media -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=OFF -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
-  -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON \
-  -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON \
-  -DENABLE_AEAD_API_PREVIEW=ON
+  -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_HYBRID_CONTROL=ON
 cmake --build build-hybrid-media --parallel --target robotweax_srt_multicast
 ```
 
@@ -237,8 +235,8 @@ qualify physical-network timing or scale.
 
 For AES-256-CTR, populate the same passphrase environment variable in the
 sender and each receiver and add `--passphrase-env SRT_MEDIA_SECRET` to each
-command. Pass the variable's name rather than the secret. For AES-GCM, build
-with `-DENABLE_AEAD_API_PREVIEW=ON` and also pass `--crypto gcm` on both ends.
+command. Pass the variable's name rather than the secret. For AES-GCM, also
+pass `--crypto gcm` on both ends.
 Cipher selections must match.
 
 The example callback admits every multicast proposal into one fixed stream
@@ -279,7 +277,7 @@ audio and video with errors treated as failures:
 
 ```sh
 cmake -S . -B build-multicast-tests -DCMAKE_BUILD_TYPE=Release \
-  -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON -DENABLE_AEAD_API_PREVIEW=ON \
+  -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON \
   -DROBOTWEAX_SRT_BUILD_BENCHMARKS=OFF -DROBOTWEAX_SRT_BUILD_TOOLS=OFF \
   -DROBOTWEAX_SRT_SAMPLE_FFMPEG=/absolute/path/to/ffmpeg
 cmake --build build-multicast-tests --parallel --target robotweax_srt_multicast

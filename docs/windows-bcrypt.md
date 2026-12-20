@@ -46,7 +46,7 @@ The existing internal `CryptoProvider` contract is used unchanged:
   experimental AEAD public API option.
 - Per-cipher CNG key handles, destroyed before their algorithm handles. No shared
   mutable key or packet state. Session ownership rules remain unchanged.
-- Under `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`, NIST P-256 ECDH
+- For peer authentication, NIST P-256 ECDH
   (`BCRYPT_ECDH_P256_ALGORITHM` with `BCRYPT_KDF_RAW_SECRET` little-endian to
   big-endian conversion) and ECDSA (`BCRYPT_ECDSA_P256_ALGORITHM` fixed-width
   64-byte `r || s`), paired with constant-time scalar/point validation and
@@ -70,7 +70,7 @@ The dedicated CI also covers x64 Shared/Release and Shared/Debug builds of both
 Robotweax backends, installed C/C++ consumers and separately linked public-API
 peers. Each peer loads its own adjacent Robotweax DLL. Existing harnesses test
 bidirectional CTR with rotation, GCM (including rendezvous), and the encrypted
-FileCC base profile. For experimental `PEERAUTH` (`ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`),
+FileCC base profile. For `PEERAUTH`,
 the `windows_bcrypt` job also runs the `peer_auth_*` (including M2 Gate 1
 crypto/replay, M2 `GROUP_BOUND` handshake/deferred admission, and M4
 cookie-valid flood hardening), `parallel_listener_setup_*`, and `acp1_*` CTest

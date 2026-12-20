@@ -11,7 +11,6 @@ The tool is built only in a static build with the private live gate on, on macOS
 ```sh
 cmake -S . -B build -G Ninja -DBUILD_SHARED_LIBS=OFF \
   -DROBOTWEAX_SRT_BUILD_TESTS=ON \
-  -DROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON \
   -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_P1=ON \
   -DROBOTWEAX_SRT_ENABLE_PRIVATE_AG1_LIVE=ON
 cmake --build build --target robotweax_srt_ag1_caller_fixture

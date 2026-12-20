@@ -16,8 +16,8 @@ key-material suites, nonce and AAD derivation, tag placement, payload budgets,
 rotation, retransmission, FEC, Connection Group behavior, and fail-closed error
 semantics.
 
-Default 0.5.0 builds include AES-GCM. The minimal SRT 1.5.7 profile
-(`-DENABLE_AEAD_API_PREVIEW=OFF`) and the earlier pinned 0.4.0 packages omit it.
+Every build includes AES-GCM. Releases up to 0.5.2 could omit it with
+`-DENABLE_AEAD_API_PREVIEW=OFF`, and the earlier pinned 0.4.0 packages omit it.
 New GCM-capable sockets use AUTO.
 Robotweax
 SRT 0.2.0 originally released this contract alongside the then-current SRT
@@ -57,23 +57,24 @@ as Robotweax GitHub Actions artifacts.
 
 ## Enabling the extension
 
-To pin the candidate build default explicitly, run the following commands.
+The extension needs no build option:
 
 ```sh
-cmake -S . -B build-gcm \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DENABLE_AEAD_API_PREVIEW=ON
-cmake --build build-gcm --parallel
+cmake -S . -B build \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
 ```
 
-The build option retains its historical preview name. Set
-`-DENABLE_AEAD_API_PREVIEW=OFF` for the minimal public header profile.
+The `ENABLE_AEAD_API_PREVIEW` build option was removed after 0.5.2. Passing
+`-DENABLE_AEAD_API_PREVIEW=ON` is accepted and has no effect; passing `OFF` is
+a configure error.
 
-An extension-enabled package exposes `SRTO_CRYPTOMODE`, `SRT_REJ_CRYPTO`, and
-the corresponding enum layout. Installed CMake targets propagate the required
-consumer definition; the Linux pkg-config metadata publishes it in `Cflags`.
-Do not compile with minimal-profile headers and link against an
-extension-enabled binary interface, or vice versa.
+Every package exposes `SRTO_CRYPTOMODE`, `SRT_REJ_CRYPTO`, and the
+corresponding enum layout. The public header defines the historical
+`ENABLE_AEAD_API_PREVIEW` macro itself, and installed CMake targets and the
+pkg-config `Cflags` also publish it. Do not compile with the headers of a 0.5.2
+or earlier minimal-profile build and link against this binary interface, or
+vice versa.
 
 ## Public option contract
 

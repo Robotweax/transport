@@ -199,10 +199,10 @@ application requires authenticated payloads, evaluate the AES-GCM extension.
 
 ### Opt-in AES-GCM
 
-Robotweax Transport 0.2.0 releases a version-pinned AES-GCM extension selected with
-the historical `ENABLE_AEAD_API_PREVIEW=ON` build flag. In that build,
-`SRTO_CRYPTOMODE` is available as a pre-connection option. Use a matching
-GCM-enabled package throughout the dependency graph.
+Since 0.2.0, Robotweax Transport provides a version-pinned AES-GCM extension.
+It is compiled into every build, and `SRTO_CRYPTOMODE` is available as a
+pre-connection option. Releases up to 0.5.2 could be built without it; do not
+mix such a package with this one in a dependency graph.
 
 The installed CMake target propagates the compile definition. Do not manually
 define it for a consumer linked to a default AES-CTR library, and do not mix

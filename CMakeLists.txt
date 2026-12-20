@@ -66,6 +66,34 @@ option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_UDP_SEGMENTATION
     "Linux only: send equal-length DATA runs with UDP_SEGMENT (experimental)" OFF)
 set(ROBOTWEAX_SRT_CRYPTO_BACKEND "openssl" CACHE STRING "Crypto backend: openssl or bcrypt (Windows, supported opt-in on x64)")
 set_property(CACHE ROBOTWEAX_SRT_CRYPTO_BACKEND PROPERTY STRINGS openssl bcrypt)
+# The build toggles handled below used to be option() entries, so a build tree
+# configured before their removal still caches each one at its old default.
+# Such an entry is not a request: left alone, a cached
+# ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=OFF would turn
+# ROBOTWEAX_SRT_ENABLE_PQC=AUTO into OFF without the user asking for it. Drop
+# an entry that still holds the old default and was not passed with -D (CMake
+# marks those with a fixed help string); an explicit or non-default value is
+# kept and handled below.
+function(robotweax_srt_drop_stale_removed_option name old_default)
+    get_property(_cached CACHE ${name} PROPERTY TYPE SET)
+    if(NOT _cached)
+        return()
+    endif()
+    get_property(_help CACHE ${name} PROPERTY HELPSTRING)
+    if(_help STREQUAL "No help, variable specified on the command line.")
+        return()
+    endif()
+    if((old_default AND ${name}) OR (NOT old_default AND NOT ${name}))
+        unset(${name} CACHE)
+        message(STATUS
+            "Robotweax Transport: ignoring ${name} cached by an earlier "
+            "configuration of this build tree (the option was removed)")
+    endif()
+endfunction()
+robotweax_srt_drop_stale_removed_option(ENABLE_AEAD_API_PREVIEW ON)
+robotweax_srt_drop_stale_removed_option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1 ON)
+robotweax_srt_drop_stale_removed_option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH ON)
+robotweax_srt_drop_stale_removed_option(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2 OFF)
 if(DEFINED ENABLE_AEAD_API_PREVIEW AND NOT ENABLE_AEAD_API_PREVIEW)
     message(FATAL_ERROR
         "ENABLE_AEAD_API_PREVIEW=OFF is no longer supported: AES-GCM "

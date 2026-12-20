@@ -103,14 +103,13 @@ AES-CTR provides confidentiality but does not authenticate DATA payloads.
 
 ### AES-GCM extension profile
 
-AES-GCM is released in 0.2.0 as an explicit Robotweax extension. It remains
-absent from the default header profile and must be selected when building both
-the library and its consumers:
+AES-GCM is released in 0.2.0 as an explicit Robotweax extension. It is
+compiled into every build and declared in the public header; no build option
+is needed:
 
 ```sh
-cmake -S . -B build-gcm \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DENABLE_AEAD_API_PREVIEW=ON
+cmake -S . -B build \
+  -DCMAKE_BUILD_TYPE=Release
 ```
 
 The flag name is historical; it is the supported build switch for the 0.2.0

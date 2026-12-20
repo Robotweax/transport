@@ -186,15 +186,13 @@ compatibility boundary over real loopback UDP sockets (`SRTO_KMREFRESHRATE = 8`,
   (`0x7ffffff0 -> 0x00000010`) with strict fail-closed negotiation, and checks the
   legacy Haivision-compatible baseline (`SRTO_ROBOTWEAX_SESSIONAUTH = 0`) for
   short-horizon rejection and post-eviction recovery.
-- `robotweax_srt_acp1_kmreq_long_horizon_tests` (enabled with
-  `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_ACP1=ON`) qualifies long-horizon `0x7f05`
+- `robotweax_srt_acp1_kmreq_long_horizon_tests` qualifies long-horizon `0x7f05`
   replay rejection across Caller/Listener (`v3`, plus stale inner `0x7f03`
   re-wrapped in a fresh outer `0x7f05`), Rendezvous (`v4`), Broadcast/Backup
   Groups (`v5`, including per-member isolation and cross-member replay rejection),
   and Group Rendezvous (`v6`).
 - `peer_auth_kmreq_long_horizon_replay_preserves_key_and_data`
-  (`tests/test_peer_authentication_exchange.cpp`, enabled with
-  `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH=ON`) qualifies long-horizon
+  (`tests/test_peer_authentication_exchange.cpp`) qualifies long-horizon
   `0x7f03`/`0x7f04` replay rejection in `SRTO_ROBOTWEAX_PEERAUTH` (`AES-GCM`).
 
 macOS CI limits compilation to three concurrent jobs. Its full static suites
@@ -511,8 +509,7 @@ extension in its own build tree:
 
 ```sh
 cmake -S . -B build-gcm \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DENABLE_AEAD_API_PREVIEW=ON
+  -DCMAKE_BUILD_TYPE=Release
 cmake --build build-gcm --parallel
 ctest --test-dir build-gcm --output-on-failure
 ```
