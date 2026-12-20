@@ -6,6 +6,13 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Docs: added a draft [stability policy](docs/stability-policy.md) for 1.0.
+  It defines the stable surface (installed C headers, exported C symbols,
+  values and layouts), what patch, minor and major releases may change, how
+  experimental features are treated, and which value ranges are reserved. It
+  also promises that Robotweax's own non-experimental wire extensions
+  (including P-256 and post-quantum v2-KEM peer authentication) interoperate
+  between any two 1.x releases. It is not in force before 1.0.0.
 - Packaging: every recipe now states `ROBOTWEAX_SRT_ENABLE_PQC` explicitly
   instead of leaving it to the `AUTO` probe. Homebrew, vcpkg (requiring
   `openssl` 3.5.0 or later), and the Fedora/Enterprise Linux RPM recipe
