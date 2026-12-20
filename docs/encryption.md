@@ -585,6 +585,32 @@ protection must opt into one of the authenticated profiles:
 | `SRTO_ROBOTWEAX_PEERAUTH` | Caller/Listener (and Backup groups when enabled) | `AES-GCM` | Unbounded monotonic `uint64` `0x7f03`/`0x7f04` MAC counters bound to mutual peer identity |
 | `SRTO_ROBOTWEAX_ACP1_REQUIRED = true` ([experimental-acp1.md](experimental-acp1.md)) | Caller/Listener (`v3`), Rendezvous (`v4`), Broadcast/Backup Groups (`v5`), Group Rendezvous (`v6`) | `AES-GCM` mandatory | Unbounded monotonic `0x7f03`/`0x7f04` counters inside `0x7f05` directional control envelopes, with per-member group isolation |
 
+Key material the receiver does not remember is accepted as a new key. That
+covers this session's own announcements once they have aged out of the bounded
+history, and also any `KMREQ` recorded from another session that used the same
+passphrase, which needs no ageing at all. Such a replay displaces the real
+receive key for one selector, or for both, until the sender's next
+announcement. In that interval AES-GCM drops the affected DATA and AES-CTR
+delivers it as wrong plaintext. The sender's next announcement names its
+current key again together with the successor, and the receiver restores the
+displaced key from its history and installs the successor.
+
+The receiver refuses to restore a retired key over a generation it has
+already received DATA under, so that a replayed announcement cannot roll a
+live key back. With AES-GCM, "received" means a tag verified. With AES-CTR it
+would mean any DATA carrying the selector, including DATA encrypted under the
+displaced real key, so for AES-CTR the refusal applies only to a generation
+that was announced in a chain from the session's own keys: the first key
+material, or an announcement that also carried a chained key the receiver
+already held (as current or restored from its bounded history). Replayed
+material is never chained in that sense, even when several consecutive
+announcements from another session or from beyond the history are replayed in
+order. Earlier releases applied the refusal to every AES-CTR generation; one
+replayed `KMREQ` followed by ordinary DATA then made the receiver reject every
+later announcement, and the session did not recover. A peer that announces a
+new key without repeating its current one gets the same recovery, with rollback
+refusal for AES-CTR limited to its first generation.
+
 A delayed DATA packet names only its selector, which both the retired and the
 current generation share. Generations occupy disjoint, ordered sequence ranges
 and the companion selector's generation lies between two generations of one

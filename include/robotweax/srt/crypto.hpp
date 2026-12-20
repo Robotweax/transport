@@ -886,6 +886,12 @@ private:
         std::size_t key_length = 0;
         CryptoMode mode = CryptoMode::automatic;
         bool received_payload = false;
+        // Receive slots only: installed as the first key material of the
+        // session or by an announcement that also carried a chained key this
+        // side already held (current or restored from bounded history). Key
+        // material replayed from another session or from beyond the bounded
+        // history never acquires this flag, even across consecutive replays.
+        bool chained_announcement = false;
         std::uint64_t failed_gcm_opens = 0;
         std::unique_ptr<PayloadCipher> ctr_cipher;
         std::unique_ptr<AuthenticatedPayloadCipher> authenticated_cipher;
@@ -994,8 +1000,8 @@ private:
         CryptoMode mode) noexcept;
     [[nodiscard]] Error install_receive_key(EncryptionKey key_selection,
         std::span<const std::byte> key,
-        std::span<const std::byte, srt_salt_size> salt,
-        CryptoMode mode) noexcept;
+        std::span<const std::byte, srt_salt_size> salt, CryptoMode mode,
+        bool chained_announcement) noexcept;
     [[nodiscard]] Error clone_key(
         const KeySlot& source, KeySlot& destination) noexcept;
     [[nodiscard]] Error clone_transmit_keys_to_receive() noexcept;
