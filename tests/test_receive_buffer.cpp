@@ -1796,4 +1796,33 @@ TEST(receive_buffer_peer_drop_over_rejected_and_good_messages_preserves_state)
         REQUIRE_EQ(buffer.first_stored_sequence(), initial.advanced(21));
         REQUIRE_EQ(buffer.next_ack_sequence(), initial.advanced(21));
     }
+
+    // Case 5: peer DROPREQ ending inside a buffered rejected message. Its
+    // tail beyond the range must not stay at the head as an orphan that
+    // blocks the following good message.
+    {
+        const SequenceNumber initial {500};
+        ReceiveBuffer buffer {initial, 16};
+        REQUIRE(buffer.insert(data_packet(
+            initial.advanced(1), 40, MessageBoundary::first, payload)));
+        buffer.discard_message_payload(initial.advanced(1));
+        REQUIRE(buffer.insert(data_packet(
+            initial.advanced(2), 40, MessageBoundary::last, payload)));
+        REQUIRE(buffer.insert(data_packet(
+            initial.advanced(3), 41, MessageBoundary::solo, payload)));
+
+        std::size_t dropped = 0;
+        REQUIRE_EQ(buffer.drop_peer_requested_range(
+                       {initial, initial.advanced(1)}, 0, &dropped),
+            Error::none);
+        REQUIRE_EQ(dropped, 3U);
+        REQUIRE_EQ(buffer.first_stored_sequence(), initial.advanced(3));
+        REQUIRE_EQ(buffer.occupied(), 1U);
+        const auto delivered = buffer.pop_message(output);
+        REQUIRE(delivered);
+        REQUIRE_EQ(delivered.message_number, 41U);
+        REQUIRE_EQ(buffer.occupied(), 0U);
+        REQUIRE_EQ(buffer.first_stored_sequence(), initial.advanced(4));
+        REQUIRE_EQ(buffer.next_ack_sequence(), initial.advanced(4));
+    }
 }

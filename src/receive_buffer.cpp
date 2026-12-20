@@ -1396,6 +1396,7 @@ Error ReceiveBuffer::drop_range_impl(SequenceRange& range,
     const std::size_t final_offset = std::min<std::size_t>(
         static_cast<std::size_t>(end_offset), capacity() - 1U);
     std::optional<std::size_t> preserve_through_offset;
+    std::optional<std::uint32_t> rejected_tail_message;
     // Number 0 is the wire value for "no message"; a range starting at the
     // buffer head has nothing stored behind it.
     bool drop_earlier_fragments =
@@ -1459,8 +1460,44 @@ Error ReceiveBuffer::drop_range_impl(SequenceRange& range,
                 }
                 continue;
             }
+            if (slot.occupied) {
+                // Dropping a rejected fragment releases its rejection record.
+                // Remember the message so its later fragments go with it.
+                const bool continues =
+                    slot.header.boundary == MessageBoundary::first
+                    || slot.header.boundary == MessageBoundary::subsequent;
+                if (continues
+                    && (slot.rejected_payload
+                        || message_rejected(slot.header.message_number))) {
+                    rejected_tail_message = slot.header.message_number;
+                } else {
+                    rejected_tail_message.reset();
+                }
+            }
         }
         drop_slot(offset);
+    }
+    if (rejected_tail_message.has_value()) {
+        // The range ended inside a rejected message. Its buffered tail would
+        // otherwise stay at the head as an undeliverable orphan.
+        for (std::size_t offset = final_offset + 1U; offset < capacity();
+            ++offset) {
+            const auto& slot = slots_[wrap(head_, offset)];
+            if (!slot.occupied
+                || slot.header.sequence
+                    != first_stored_sequence_.advanced(
+                        static_cast<std::uint32_t>(offset))
+                || slot.header.message_number != *rejected_tail_message
+                || (slot.header.boundary != MessageBoundary::subsequent
+                    && slot.header.boundary != MessageBoundary::last)) {
+                break;
+            }
+            const bool last = slot.header.boundary == MessageBoundary::last;
+            drop_slot(offset);
+            if (last) {
+                break;
+            }
+        }
     }
     if (drop_earlier_fragments) {
         std::size_t prefix = first_offset;
