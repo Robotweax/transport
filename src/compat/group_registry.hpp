@@ -278,8 +278,12 @@ struct GroupRecord {
     std::uint64_t last_discarded_range_end = 0;
     std::uint32_t last_discard_reason =
         ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_NONE;
-    bool storage_failure_log_active = false;
-    std::uint64_t last_storage_failure_log_microseconds = 0;
+    // Rate limit for the discard warning. A full ring or failing storage
+    // discards on every send, so a warning per event would reach the log
+    // handler once per packet. The status counters still count every event.
+    std::uint32_t discard_log_reason =
+        ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_NONE;
+    std::uint64_t last_discard_log_microseconds = 0;
     bool group_bound_peer_auth = false;
     // Aggregate only unanimous signer failures of a blocking group connect.
     std::uint64_t signer_connect_attempt = 0;
@@ -317,6 +321,12 @@ struct GroupRecord {
     }
     // Both Backup profiles record each discarded range once. Discarding
     // replay copies never advances the receiver-confirmed position.
+    void reset_discard_log_rate_limit() noexcept
+    {
+        discard_log_reason = ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_NONE;
+        last_discard_log_microseconds = 0;
+    }
+
     [[nodiscard]] std::optional<ReplayAbandonmentEvent>
     note_backup_replay_abandonment(std::uint64_t abandoned_end_position,
         std::uint32_t reason, std::uint64_t now_microseconds = 0U) noexcept
@@ -344,21 +354,24 @@ struct GroupRecord {
         last_discarded_range_end = abandoned_end_position;
         last_discard_reason = reason;
         bool emit_log = true;
-        if (reason
-            == ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_STORAGE_FAILURE) {
-            constexpr std::uint64_t storage_warning_interval_us = 1'000'000ULL;
-            if (storage_failure_log_active
-                && now_microseconds >= last_storage_failure_log_microseconds
-                && (now_microseconds - last_storage_failure_log_microseconds)
-                    < storage_warning_interval_us) {
+        if (reason == ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_STORAGE_FAILURE
+            || reason
+                == ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION) {
+            // One warning per second while the same reason keeps repeating.
+            // A different reason, or recovery past the abandoned frontier,
+            // starts a new episode and warns at once.
+            constexpr std::uint64_t discard_warning_interval_us = 1'000'000ULL;
+            if (discard_log_reason == reason
+                && now_microseconds >= last_discard_log_microseconds
+                && (now_microseconds - last_discard_log_microseconds)
+                    < discard_warning_interval_us) {
                 emit_log = false;
             } else {
-                storage_failure_log_active = true;
-                last_storage_failure_log_microseconds = now_microseconds;
+                discard_log_reason = reason;
+                last_discard_log_microseconds = now_microseconds;
             }
         } else {
-            storage_failure_log_active = false;
-            last_storage_failure_log_microseconds = 0;
+            reset_discard_log_rate_limit();
         }
         return ReplayAbandonmentEvent {
             .group = handle,

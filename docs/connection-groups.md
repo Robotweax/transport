@@ -470,13 +470,23 @@ original sequence, message, boundary, order, TTL, and absolute application
 source time, then encodes the timestamp and creates member-local ciphertext.
 Validated cumulative peer ACKs advance replay retirement. While a parallel
 probe is running, retirement follows the slower of the active member and the
-probe, but only while the probe answers. A probe that has left its response
-deadline unanswered since it began stops bounding retirement, so a path that
-is connected but delivers nothing cannot fill the history with packets the
-active member already confirmed. A local sender
+probe, but only while the probe answers. On an ordinary Backup group, a probe
+that has left its response deadline unanswered since it began stops bounding
+retirement, so a path that is connected but delivers nothing cannot fill the
+history with packets the active member already confirmed. A local sender
 too-late drop leaves any unconfirmed group replay available. Replay history
 abandoned without confirmation is counted as group sender loss in
 `pktSndLoss` and `pktSndLossTotal`.
+
+A GROUP_BOUND Backup group is stricter. Its history retires a position only
+when the active member has clean authenticated delivery evidence for it and
+the probe has either confirmed it the same way or dropped its own copy. A
+probe that answers nothing therefore keeps bounding retirement until it
+drops its copies or stops being the probe. If the history fills first, the
+oldest copies are discarded as `RING_EVICTION`: they are reported through
+`SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS`, clear `zero_loss_failover_covered`, and
+are not counted as sender loss, even though the active member delivered them.
+See [peer authentication](peer-authentication.md) for the retirement rule.
 
 Read `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS` on an ordinary or GROUP_BOUND
 Backup group to get a `ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1` snapshot.

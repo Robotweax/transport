@@ -840,8 +840,7 @@ void acknowledge_group_bound_backup_replay(
             if (group->replay_confirmed_position
                 >= group->replay_abandoned_position) {
                 group->replay_abandoned_before.reset();
-                group->storage_failure_log_active = false;
-                group->last_storage_failure_log_microseconds = 0;
+                group->reset_discard_log_rate_limit();
             }
             group->replay_history.acknowledge_before(confirmed);
             const auto replay_first = group->replay_history.first_sequence();
@@ -986,8 +985,7 @@ void acknowledge_backup_replay(std::span<const GroupIoMember> members,
             + static_cast<std::uint64_t>(common_progress);
         group->replay_acknowledged_sequence = acknowledged.value();
         group->replay_abandoned_before.reset();
-        group->storage_failure_log_active = false;
-        group->last_storage_failure_log_microseconds = 0;
+        group->reset_discard_log_rate_limit();
         group->replay_first_sequence = replay_first
             ? std::optional<std::uint32_t> {replay_first->value()}
             : std::nullopt;

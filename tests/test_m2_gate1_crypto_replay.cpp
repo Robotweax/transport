@@ -3480,9 +3480,11 @@ TEST(m2_gate1_m2_l10_replay_status_option_and_abandonment_log_events)
         }
         REQUIRE(cap.query_ok.load(std::memory_order_acquire));
         {
+            // Five evictions in a row are one episode: the warning is
+            // limited to one per second, the counters below count all five.
             std::lock_guard lock(cap.mutex);
-            REQUIRE_EQ(cap.messages.size(), 5U);
-            REQUIRE_EQ(cap.queried_statuses.size(), 5U);
+            REQUIRE_EQ(cap.messages.size(), 1U);
+            REQUIRE_EQ(cap.queried_statuses.size(), 1U);
             for (const auto& m : cap.messages) {
                 REQUIRE(m.find("reason=ring_eviction") != std::string::npos);
             }
@@ -5708,6 +5710,89 @@ TEST(
             }
         }
     }
+}
+
+TEST(m2_gate1_ring_eviction_warning_is_rate_limited_and_counters_stay_exact)
+{
+    // A full replay ring discards one packet on every send. Each discard is
+    // counted, but the warning reaches the log handler once per second, not
+    // once per packet.
+    struct Capture {
+        std::mutex mutex;
+        std::vector<std::string> warnings;
+        static void log(void* opaque, int level, const char*, int, const char*,
+            const char* message)
+        {
+            if (level != LOG_WARNING || message == nullptr) {
+                return;
+            }
+            const std::string text(message);
+            if (text.find("replay copies discarded") == std::string::npos) {
+                return;
+            }
+            auto* self = static_cast<Capture*>(opaque);
+            std::lock_guard lock(self->mutex);
+            self->warnings.push_back(text);
+        }
+    };
+    Capture cap;
+    srt_setloghandler(&cap, Capture::log);
+    struct ResetLog {
+        ~ResetLog()
+        {
+            srt_setloghandler(nullptr, nullptr);
+        }
+    } reset_log;
+    const auto warnings = [&cap] {
+        std::lock_guard lock(cap.mutex);
+        return cap.warnings.size();
+    };
+    const auto status = [](const GroupBoundBackupFixture& f) {
+        ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1 st {};
+        int sz = static_cast<int>(sizeof(st));
+        REQUIRE_EQ(srt_getsockflag(
+                       f.group, SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS, &st, &sz),
+            0);
+        return st;
+    };
+
+    GroupBoundBackupFixture f {100U, 60, 4U, false};
+    auto& active = f.attach_member(100U, 10, true, 60);
+    // Nothing is acknowledged, so the four-packet ring is full after four
+    // sends and every further send evicts the oldest copy.
+    for (int i = 0; i < 4; ++i) {
+        f.send_one();
+    }
+    REQUIRE_EQ(status(f).replay_copies_discarded_packets, 0U);
+    REQUIRE_EQ(warnings(), 0U);
+    for (int i = 0; i < 20; ++i) {
+        f.send_one();
+    }
+    auto st = status(f);
+    REQUIRE_EQ(st.replay_copies_discarded_packets, 20U);
+    REQUIRE_EQ(st.replay_copies_discarded_ranges, 20U);
+    REQUIRE_EQ(st.last_discard_reason,
+        static_cast<std::uint32_t>(
+            ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION));
+    REQUIRE_EQ(st.zero_loss_failover_covered, 0U);
+    REQUIRE_EQ(warnings(), 1U);
+
+    // Clean delivery past the abandoned frontier ends the episode, so the
+    // next eviction warns at once instead of waiting out the interval.
+    f.ack(active, 124U);
+    recheck_backup(f.record);
+    REQUIRE_EQ(status(f).zero_loss_failover_covered, 1U);
+    for (int i = 0; i < 4; ++i) {
+        f.send_one();
+    }
+    REQUIRE_EQ(warnings(), 1U);
+    for (int i = 0; i < 10; ++i) {
+        f.send_one();
+    }
+    st = status(f);
+    REQUIRE_EQ(st.replay_copies_discarded_packets, 30U);
+    REQUIRE_EQ(st.replay_copies_discarded_ranges, 30U);
+    REQUIRE_EQ(warnings(), 2U);
 }
 
 TEST(
