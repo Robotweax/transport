@@ -302,7 +302,9 @@ playout clock, and logs an `ssrc_reanchor` event (with equal `old_ssrc` and
 `new_ssrc` for a same-SSRC sequence or timestamp re-base). The run may be
 assembled from both legs, so a loss on one leg during confirmation does not
 delay it. A single packet with a wild sequence jump or timestamp is rejected
-under either policy.
+under either policy. After a same-SSRC sequence restart, packets that still
+arrive on the old sequence base (for example from the slower leg) are rejected
+for a short time instead of starting another generation.
 
 ### Exit status
 

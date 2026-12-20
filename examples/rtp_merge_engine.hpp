@@ -890,6 +890,26 @@ private:
         }
     }
 
+    // First key of the cluster that holds the confirmed run: the run start, or
+    // an earlier held packet that is close enough to be reordered rather than
+    // unrelated noise.
+    [[nodiscard]] int64_t cluster_first_key(
+        const CandMap& cand, int64_t run_start) const
+    {
+        const int64_t max_gap =
+            static_cast<int64_t>(std::max<size_t>(64U, confirm_pkts() * 4U));
+        int64_t first_key = run_start;
+        auto it = cand.lower_bound(run_start);
+        while (it != cand.begin()) {
+            --it;
+            if (first_key - it->first > max_gap) {
+                break;
+            }
+            first_key = it->first;
+        }
+        return first_key;
+    }
+
     // Start a new generation at first_key and replay the held packets from
     // there in arrival order, so the playout clock anchors on the earliest
     // arrival exactly as it would for a fresh stream.
@@ -1019,11 +1039,22 @@ private:
                 adopt_failover_candidates(
                     std::move(confirmed), *start, new_ssrc, rx_ns);
             } else {
-                const int64_t first_key = confirmed.begin()->first;
+                const int64_t first_key = cluster_first_key(confirmed, *start);
                 adopt_candidates(
                     std::move(confirmed), first_key, new_ssrc, rx_ns);
             }
         }
+    }
+
+    // How long the sequence base left by a same-SSRC restart stays rejected.
+    // It covers the skew between the legs and ends, so that a later restart
+    // may land on the same numbers.
+    [[nodiscard]] int64_t seq_retire_ns() const noexcept
+    {
+        const int span_ms = std::max(
+            {cfg_.hold_ms, cfg_.playout_delay_ms, cfg_.failover_silence_ms});
+        return std::max<int64_t>(1000, static_cast<int64_t>(span_ms) * 4)
+            * 1'000'000LL;
     }
 
     // Hold a same-SSRC packet whose sequence jumped beyond max_seq_jump.
@@ -1033,6 +1064,14 @@ private:
     void hold_seq_candidate(int leg, int64_t rx_ns, const RtpHeader& h,
         std::vector<uint8_t> data, bool failover)
     {
+        // Late packets of the sequence base that was just left, typically
+        // from the slower leg, are not a new restart.
+        if (rx_ns < seq_retired_until_ns_
+            && std::abs(static_cast<int64_t>(
+                   static_cast<int16_t>(h.seq - seq_retired_ref_)))
+                <= cfg_.max_seq_jump) {
+            return;
+        }
         if (!seq_cand_active_) {
             seq_cand_active_ = true;
             seq_cand_base_seq_ = h.seq;
@@ -1068,6 +1107,9 @@ private:
             CandMap confirmed = std::move(seq_cand_pkts_);
             seq_cand_pkts_.clear();
             seq_cand_active_ = false;
+            seq_retired_ref_ = static_cast<uint16_t>(
+                static_cast<uint64_t>(max_seen_seq_) & 0xFFFFULL);
+            seq_retired_until_ns_ = rx_ns + seq_retire_ns();
             if (failover) {
                 adopt_failover_candidates(
                     std::move(confirmed), *start, active_ssrc_, rx_ns);
@@ -1669,6 +1711,8 @@ private:
     bool seq_cand_active_ = false;
     uint16_t seq_cand_base_seq_ = 0;
     CandMap seq_cand_pkts_;
+    uint16_t seq_retired_ref_ = 0;
+    int64_t seq_retired_until_ns_ = 0;
     CandMap ts_cand_;
 
     std::map<int64_t, BufferedPkt> buf_;
