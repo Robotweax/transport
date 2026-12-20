@@ -1164,12 +1164,15 @@ private:
                 cb_.on_reanchor(ev);
             }
 
-            // A timestamp re-base keeps the SSRC, which must stay usable.
+            // A same-SSRC sequence or timestamp re-base keeps the SSRC usable.
+            // An SSRC change retires the old SSRC and clears any sequence
+            // retirement window carried from it.
             if (ssrc != active_ssrc_) {
                 retired_ssrcs_[active_ssrc_] = generation_;
                 if (retired_ssrcs_.size() > 256U) {
                     retired_ssrcs_.erase(retired_ssrcs_.begin());
                 }
+                seq_retired_until_ns_ = 0;
             }
             ++generation_;
             buf_.clear();
