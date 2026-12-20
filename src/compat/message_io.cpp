@@ -892,6 +892,7 @@ void acknowledge_backup_replay(std::span<const GroupIoMember> members,
     std::uint64_t active_generation = 0;
     SRTSOCKET probe_id = SRT_INVALID_SOCK;
     std::uint64_t probe_generation = 0;
+    std::uint64_t probe_since = 0;
     SequenceNumber acknowledged{};
     {
         std::lock_guard lock(group->mutex);
@@ -899,6 +900,7 @@ void acknowledge_backup_replay(std::span<const GroupIoMember> members,
         active_generation = group->active_send_generation;
         probe_id = group->probe_send_member;
         probe_generation = group->probe_send_generation;
+        probe_since = group->probe_send_since_microseconds;
         acknowledged = group->backup_replay_boundary();
     }
 
@@ -921,9 +923,21 @@ void acknowledge_backup_replay(std::span<const GroupIoMember> members,
                 && member.generation == probe_generation;
         });
     if (probe != members.end()) {
-        const auto probe_ack = probe->runtime->response_health().peer_ack;
-        common_progress =
-            std::min(common_progress, probe_ack.progress_from(acknowledged));
+        // A probe bounds retirement only while it answers. One that has left
+        // its response deadline unanswered since the probe began (a path that
+        // is still connected but delivers nothing) would otherwise pin the
+        // boundary until the bounded history evicts packets the active member
+        // already confirmed. The probe keeps its own send buffer, so it does
+        // not need the group history to finish what it was given.
+        const RuntimeResponseHealth probe_health =
+            probe->runtime->response_health();
+        if (backup_member_responsive(probe_health, probe_since,
+                backup_stability_timeout_for(
+                    probe->minimum_stability_timeout_milliseconds,
+                    probe_health))) {
+            common_progress = std::min(common_progress,
+                probe_health.peer_ack.progress_from(acknowledged));
+        }
     }
     {
         std::lock_guard lock(group->mutex);
@@ -3304,6 +3318,48 @@ int send_group_message_implementation(
             // so this payload is treated like a send to an empty group
             // instead of reporting a lost connection.
             continue;
+        }
+        if (group_type == SRT_GTYPE_BACKUP && hard_failure) {
+            // Every member that was tried failed for good, including a standby
+            // whose gap the bounded replay history no longer covers. This send
+            // still fails, but the members are retired the same way a failed
+            // member is when another one succeeds. Left attached, they would
+            // fail every later send identically while still reported as
+            // connected, and the application would never learn to replace them.
+            GroupIoSnapshotBuffer<SRTSOCKET> members_to_close;
+            members_to_close.reserve_deferred(failed_members.size());
+            for (const auto& failure : failed_members) {
+                GroupRegistry::note_io_result(*group, generation,
+                    failure.member.id, failure.member.generation,
+                    SRT_GST_BROKEN, result_error(failure.result, true));
+                {
+                    std::lock_guard lock(group->mutex);
+                    if (group->active_send_member == failure.member.id
+                        && group->active_send_generation
+                            == failure.member.generation) {
+                        ++group->send_authority_revision;
+                        group->active_send_observed_since_microseconds = 0;
+                        group->active_send_member = SRT_INVALID_SOCK;
+                        group->active_send_generation = 0;
+                        group->active_send_since_microseconds = 0;
+                    }
+                    if (group->probe_send_member == failure.member.id
+                        && group->probe_send_generation
+                            == failure.member.generation) {
+                        clear_backup_probe(*group);
+                    }
+                }
+                members_to_close.push_back(failure.member.id);
+            }
+            const SRT_ERRNO error = result_error(first_failure, true);
+            const int system_error = first_failure.system_error;
+            io_lock.unlock();
+            for (const SRTSOCKET failed_id : members_to_close) {
+                SocketRegistry::instance().close_failed(failed_id);
+            }
+            fill_group_data(
+                group, control, requested_data, requested_capacity, true);
+            return fail(error, system_error);
         }
         if (hard_failure || !would_block || !blocking) {
             return fail(result_error(first_failure, true),
