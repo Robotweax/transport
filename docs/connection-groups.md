@@ -479,10 +479,13 @@ abandoned without confirmation is counted as group sender loss in
 `pktSndLoss` and `pktSndLossTotal`.
 
 A GROUP_BOUND Backup group is stricter. Its history retires a position only
-when the active member has clean authenticated delivery evidence for it and
-the probe has either confirmed it the same way or dropped its own copy. A
-probe that answers nothing therefore keeps bounding retirement until it
-drops its copies or stops being the probe. If the history fills first, the
+once both the active member and any running probe are committed with an
+authenticated peer ACK (without ACK-interval overflow or a later join
+position), at least one of them has clean authenticated delivery evidence for
+that position, and both have either confirmed it cleanly or dropped their own
+copy. A probe that has never produced an authenticated ACK therefore keeps
+bounding retirement, even after dropping its own copies, until it answers with
+an authenticated ACK or stops being the probe. If the history fills first, the
 oldest copies are discarded as `RING_EVICTION`: they are reported through
 `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS`, clear `zero_loss_failover_covered`, and
 are not counted as sender loss, even though the active member delivered them.

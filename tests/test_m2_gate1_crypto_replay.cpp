@@ -5793,6 +5793,61 @@ TEST(m2_gate1_ring_eviction_warning_is_rate_limited_and_counters_stay_exact)
     REQUIRE_EQ(st.replay_copies_discarded_packets, 30U);
     REQUIRE_EQ(st.replay_copies_discarded_ranges, 30U);
     REQUIRE_EQ(warnings(), 2U);
+
+    // Deterministic timestamp boundary and reason-switch transitions:
+    // the same reason stays suppressed under 1 s, emits again at 1 s, and
+    // switching reasons or observing a non-rate-limited reason emits at once.
+    {
+        GroupBoundBackupFixture t {100U, 60, 4U, false};
+        std::lock_guard lock(t.record->mutex);
+        const auto ev1 = t.record->note_backup_replay_abandonment(1U,
+            ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION,
+            1'000'000U);
+        REQUIRE(ev1.has_value());
+        REQUIRE(ev1->emit_log);
+
+        const auto ev2 = t.record->note_backup_replay_abandonment(2U,
+            ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION,
+            1'999'999U);
+        REQUIRE(ev2.has_value());
+        REQUIRE(!ev2->emit_log);
+
+        const auto ev3 = t.record->note_backup_replay_abandonment(3U,
+            ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION,
+            2'000'000U);
+        REQUIRE(ev3.has_value());
+        REQUIRE(ev3->emit_log);
+
+        const auto ev4 = t.record->note_backup_replay_abandonment(4U,
+            ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_STORAGE_FAILURE,
+            2'000'100U);
+        REQUIRE(ev4.has_value());
+        REQUIRE(ev4->emit_log);
+
+        const auto ev5 = t.record->note_backup_replay_abandonment(5U,
+            ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_STORAGE_FAILURE,
+            2'000'200U);
+        REQUIRE(ev5.has_value());
+        REQUIRE(!ev5->emit_log);
+
+        const auto ev6 = t.record->note_backup_replay_abandonment(6U,
+            ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION,
+            2'000'300U);
+        REQUIRE(ev6.has_value());
+        REQUIRE(ev6->emit_log);
+
+        const auto ev7 = t.record->note_backup_replay_abandonment(7U,
+            ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_SOLE_SURVIVOR_AHEAD,
+            2'000'400U);
+        REQUIRE(ev7.has_value());
+        REQUIRE(ev7->emit_log);
+
+        const auto ev8 = t.record->note_backup_replay_abandonment(8U,
+            ROBOTWEAX_SRT_GROUP_REPLAY_DISCARD_REASON_RING_EVICTION,
+            2'000'450U);
+        REQUIRE(ev8.has_value());
+        REQUIRE(ev8->emit_log);
+    }
 }
 
 TEST(
