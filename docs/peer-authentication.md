@@ -1386,9 +1386,8 @@ PEERAUTH alone.
     the abandoned frontier. Only the receiver group reader determines loss.
 - **Deferred listener admission and authenticated commit-ACK:** Listeners may
   defer committing an authenticated `GROUP_BOUND` member through the versioned
-  public C API (`robotweax_srt_group_admission_*_v1` in `include/srt/srt.h`,
-  returning `ROBOTWEAX_SRT_GROUP_ADMISSION_UNSUPPORTED` when peer authentication
-  is compiled out). A held `Prepared` member emits authenticated `KEEPALIVE`
+  public C API (`robotweax_srt_group_admission_*_v1` in `include/srt/srt.h`).
+  A held `Prepared` member emits authenticated `KEEPALIVE`
   controls and sends no ACK or NAK. It drops DATA before decryption. Commit
   triggers a numbered Full ACK under `key(8)`. The listener retries every
   100 ms with a fresh number and outer counter until peer expiry or an

@@ -215,6 +215,15 @@ int get_socket_option(
     if (value == nullptr || value_size == nullptr || *value_size < 0) {
         return invalid_parameter();
     }
+    if (option == SRTO_STATE) {
+        const SRT_SOCKSTATUS current = SocketRegistry::instance().state(handle);
+        if (current == SRTS_CLOSED || current == SRTS_NONEXIST) {
+            set_last_error(SRT_EINVSOCK);
+            return SRT_ERROR;
+        }
+        return write_value(
+            value, value_size, static_cast<std::int32_t>(current));
+    }
 
 #ifdef ROBOTWEAX_SRT_AG1_R6_FIXTURES
     if (option == private_ag1_pre_commit_dropped) {
