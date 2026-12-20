@@ -107,6 +107,16 @@ to one per 100 ms per connection. These bounds are not a recovery guarantee. AES
 still has no payload integrity guarantee; use the opt-in AES-GCM extension
 when authenticated DATA is required.
 
+AES-GCM has one case where rejected packets do end a session. Each receive
+key allows 2^24 (16,777,216) DATA packets whose authentication tag fails to
+verify. When the current receive key reaches that limit, the connection is
+broken, its key material is erased, and it cannot be recovered; the
+application must connect again. The limit bounds forgery attempts against one
+key. It also means that an on-path sender, or one able to spoof the peer
+endpoint, can end an AES-GCM connection by delivering that many bad packets
+within one key's lifetime. See
+[Failed-verification limit](docs/aes-gcm-contract.md#failed-verification-limit).
+
 ### Optional session binding
 
 During caller setup, responses and rejections after induction must match the

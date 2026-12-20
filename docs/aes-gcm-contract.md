@@ -317,9 +317,44 @@ distinct:
   or authentication tags.
 
 An isolated DATA authentication failure is nonterminal so that an authentic
-retransmission may recover. Repeated failures remain bounded by normal receive
-processing and peer-idle timeout behavior; this does not weaken the
-per-packet no-plaintext guarantee.
+retransmission may recover. This does not weaken the per-packet no-plaintext
+guarantee.
+
+### Failed-verification limit
+
+Repeated failures are not unbounded. Each receive key counts the DATA packets
+whose tag failed to verify against it. A new key starts at zero; a retained
+key that is restored keeps its count. The limit is 2^24 (16,777,216) failed
+verifications per key.
+
+When a key reaches the limit it is erased and remembered as exhausted for the
+rest of the session, so key material that names it again is refused. What
+follows depends on which key it was:
+
+- **The current receive key:** the connection ends. Every later DATA packet
+  and key-material message is refused, one SHUTDOWN is sent to the peer, all
+  key material is erased, and the socket becomes broken. Nothing recovers it,
+  including a later key rotation; the application must connect again.
+- **A retained earlier key:** only that key is dropped. The session continues
+  on the current key.
+
+The session remembers at most 1,024 exhausted keys. If one more key reaches
+the limit after that, the connection ends as in the first case.
+
+A single socket reports this as an ordinary broken connection, with no
+distinct error code. A group member reports
+`ROBOTWEAX_SRT_GROUP_MEMBER_END_CRYPTO_LIMIT` as its end reason instead of
+`ROBOTWEAX_SRT_GROUP_MEMBER_END_ORDINARY`. Each failed packet is counted in
+`pktRcvUndecrypt` and `pktRcvUndecryptTotal`, so a rising count is visible
+long before the limit is reached.
+
+The limit bounds how many forgery attempts one key can face. Its cost is
+availability: a sender that can deliver 2^24 packets with bad tags during one
+key's lifetime, from the peer's source address, ends the connection. That is
+about 28 minutes at 10,000 packets per second and under 3 minutes at 100,000.
+Each key rotation starts a new count, so a shorter `SRTO_KMREFRESHRATE`
+raises the rate such a sender needs. Applications that must survive this
+should treat a broken AES-GCM connection as reconnectable.
 
 ## Normative requirements
 

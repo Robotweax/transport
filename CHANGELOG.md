@@ -6,6 +6,11 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Docs: documented the AES-GCM failed-verification limit. A receive key that
+  sees 2^24 DATA packets with a failing tag is erased; when it is the current
+  key the connection is broken and cannot be recovered. `SECURITY.md` and
+  `docs/aes-gcm-contract.md` previously described repeated authentication
+  failures as nonterminal. No behavior changes.
 - AES-CTR: a replayed `KMREQ` followed by DATA no longer stops key rotation
   for the rest of the session. Key material from another session with the same
   passphrase, or this session's own from beyond the bounded history, displaced
