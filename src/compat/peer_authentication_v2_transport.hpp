@@ -262,6 +262,7 @@ private:
     PublicSocketOptions listener_public_options_ {};
     bool fec_filter_negotiated_ = false;
     std::array<std::byte, 16> cookie_secret_ {};
+    bool cookie_secret_ready_ = false;
     Clock::time_point start_time_ {};
 
     peer_authentication_v2::SetupContextPoolV2 pool_;

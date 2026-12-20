@@ -2,6 +2,7 @@
 #include "test.hpp"
 
 #include "peer_authentication_v2_handshake.hpp"
+#include "robotweax/srt/handshake.hpp"
 #include "robotweax/srt/udp.hpp"
 #include "srt/srt.h"
 
@@ -1250,4 +1251,112 @@ TEST(peerauth_v2_live_accepted_getsockname_and_effective_cryptomode)
         guard.close_now(accepted);
         guard.close_now(caller);
     }
+}
+
+TEST(peerauth_v2_live_listener_opens_a_setup_only_for_a_cookie_it_issued)
+{
+    // A well-formed M1 from a pinned key must still prove return routability.
+    // The listener answers it only when it is addressed to the discovery
+    // socket ID and carries the cookie issued to that source.
+    SrtSessionGuard guard;
+    CryptoProvider& provider = default_crypto_provider();
+    constexpr SuiteId suite = SuiteId::x25519_mlkem768_sha384;
+    const auto listener_id = make_seed_identity(provider, suite);
+    const auto caller_id = make_seed_identity(provider, suite);
+
+    SRTSOCKET listener = guard.make_socket();
+    configure_seed_endpoint(listener, listener_id, *caller_id.creds);
+    const sockaddr_in listen_addr = bind_ipv4_loopback(listener);
+    REQUIRE_EQ(srt_listen(listener, 4), 0);
+    const auto server = IpEndpoint::loopback(ntohs(listen_addr.sin_port));
+
+    UdpSocket raw;
+    REQUIRE_EQ(raw.bind(IpEndpoint::loopback()), Error::none);
+    std::array<std::byte, 65536> reply {};
+    const auto reply_size_within = [&raw, &reply](int milliseconds) {
+        if (!raw.wait_readable(milliseconds).ready) {
+            return std::size_t {0};
+        }
+        const auto received = raw.receive_from(reply);
+        return received ? received.bytes_transferred : std::size_t {0};
+    };
+    const auto write_u32 = [](std::span<std::byte> bytes, std::size_t offset,
+                               std::uint32_t value) {
+        for (std::size_t index = 0; index < 4U; ++index) {
+            bytes[offset + index] =
+                static_cast<std::byte>((value >> (24U - 8U * index)) & 0xffU);
+        }
+    };
+
+    // Ordinary induction, to learn the discovery socket ID and a real cookie.
+    constexpr std::uint32_t caller_socket = 0x10203041U;
+    constexpr std::size_t header_size = 16U;
+    Handshake induction {};
+    induction.version = handshake_version_4;
+    induction.extension_field = 2U;
+    induction.initial_sequence = SequenceNumber {1U};
+    induction.maximum_transmission_unit = 1400U;
+    induction.request = HandshakeRequest::induction;
+    induction.socket_id = caller_socket;
+    std::array<std::byte, header_size + handshake_size> induction_packet {};
+    induction_packet[0] = std::byte {0x80};
+    REQUIRE_EQ(encode_handshake(induction,
+                   std::span<std::byte>(induction_packet).subspan(header_size)),
+        Error::none);
+    REQUIRE(raw.send_to(induction_packet, server));
+    const std::size_t induction_reply = reply_size_within(2000);
+    REQUIRE(induction_reply >= induction_packet.size());
+    const auto decoded = decode_handshake(
+        std::span<const std::byte>(reply.data(), induction_reply)
+            .subspan(header_size));
+    REQUIRE(decoded);
+    const std::uint32_t discovery_socket = decoded.handshake.socket_id;
+    const std::uint32_t cookie = decoded.handshake.syn_cookie;
+    REQUIRE(discovery_socket != 0U);
+    REQUIRE(cookie != 0U);
+
+    TrustedPinV2 listener_pin {};
+    REQUIRE_EQ(
+        TrustedPinV2::create(provider, suite,
+            listener_id.creds->static_public_key_t(),
+            listener_id.creds->static_encapsulation_key_pq(), listener_pin),
+        Error::none);
+    const auto make_m1 = [&](std::uint32_t with_cookie) {
+        HandshakeV2Config config {};
+        config.is_caller = true;
+        config.suite_id = suite;
+        config.local_credentials = caller_id.creds;
+        config.trusted_pins = {listener_pin};
+        config.local_socket_id = caller_socket;
+        config.listener_discovery_socket_id = discovery_socket;
+        config.initial_seq_31 = 1U;
+        config.syn_cookie = with_cookie;
+        PeerAuthenticationV2Handshake handshake(provider);
+        REQUIRE_EQ(handshake.configure(config), Error::none);
+        auto started = handshake.start_caller(SteadyClock::now());
+        REQUIRE_EQ(started.error, Error::none);
+        REQUIRE(!started.outgoing.empty());
+        return started.outgoing.front();
+    };
+
+    // Right cookie, but addressed past the discovery socket ID: this used to
+    // skip the cookie check and open a setup slot.
+    auto off_target = make_m1(cookie);
+    write_u32(off_target, 12U, discovery_socket ^ 0x20000000U);
+    REQUIRE(raw.send_to(off_target, server));
+    REQUIRE_EQ(reply_size_within(300), 0U);
+
+    // No cookie at all behind another socket ID.
+    auto no_cookie = make_m1(0x5a5a5a5aU);
+    write_u32(no_cookie, 12U, discovery_socket ^ 0x20000000U);
+    REQUIRE(raw.send_to(no_cookie, server));
+    REQUIRE_EQ(reply_size_within(300), 0U);
+
+    // Wrong cookie on the discovery socket ID.
+    REQUIRE(raw.send_to(make_m1(cookie ^ 0x00010000U), server));
+    REQUIRE_EQ(reply_size_within(300), 0U);
+
+    // The cookie this listener issued, on the discovery socket ID, is answered.
+    REQUIRE(raw.send_to(make_m1(cookie), server));
+    REQUIRE(reply_size_within(2000) > 0U);
 }

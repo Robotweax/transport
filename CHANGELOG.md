@@ -6,6 +6,12 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- PEERAUTH v2-KEM (`ROBOTWEAX_SRT_ENABLE_PQC`): the listener now requires
+  its SYN cookie before it opens a setup slot. An `M1` addressed to any socket
+  ID other than the discovery ID skipped the cookie check, so a source that
+  could not receive replies could fill or churn the 64-slot setup pool. The
+  listener also refuses to start when it cannot draw a random cookie secret,
+  and a digest failure no longer yields a fixed cookie value.
 - Backup groups: a failback probe that stays connected but answers nothing no
   longer holds back replay retirement after it misses its response deadline.
   Above about 1,600 packets per second it could fill the 8,192-packet replay

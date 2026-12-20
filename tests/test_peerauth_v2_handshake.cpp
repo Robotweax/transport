@@ -1345,3 +1345,50 @@ TEST(peerauth_v2_setup_context_pool_quotas_eviction_and_loopback)
     REQUIRE(pool_session != nullptr);
     REQUIRE_EQ(full_pool.active_count(), max_concurrent_setups - 1U);
 }
+
+TEST(peerauth_v2_setup_context_pool_opens_no_slot_when_new_setup_is_refused)
+{
+    // The transport passes NewSetup::refused for any datagram whose SYN
+    // cookie it has not just verified. Such a datagram must not open a setup
+    // slot, however well formed its M1 is, but must still reach the setup it
+    // already belongs to.
+    CryptoProvider& provider = default_crypto_provider();
+    const TimePoint t0 = SteadyClock::now();
+    const auto pair = make_peer_pair(provider, SuiteId::x25519_mlkem768_sha384);
+    const std::uint32_t flags = mode_flag_peerauth_required
+        | mode_flag_acp1_required | mode_flag_psk_empty
+        | mode_flag_caller_tx_data | mode_flag_listener_tx_data;
+
+    SetupPoolConfigV2 pool_cfg {};
+    pool_cfg.listener_template = make_listener_cfg(
+        pair, SuiteId::x25519_mlkem768_sha384, flags, {}, 0x50005001U);
+    SetupContextPoolV2 pool(provider);
+    REQUIRE_EQ(pool.configure(pool_cfg), Error::none);
+
+    PeerAuthenticationV2Handshake caller(provider);
+    REQUIRE_EQ(
+        caller.configure(make_caller_cfg(pair, SuiteId::x25519_mlkem768_sha384,
+            flags, {}, 0x10000001U, 0x50005001U, 0xaa000001U)),
+        Error::none);
+    const auto m1 = caller.start_caller(t0);
+    REQUIRE_EQ(m1.error, Error::none);
+    REQUIRE(m1.outgoing.size() >= 2U);
+
+    const PeerEndpointKey endpoint {
+        NormalizedPeerAddress::from_ipv4({192, 0, 2, 20}), 5000U};
+    const auto refused = pool.dispatch(
+        endpoint, m1.outgoing[0], t0, SetupContextPoolV2::NewSetup::refused);
+    REQUIRE(refused.dropped_zero_work);
+    REQUIRE(refused.outgoing.empty());
+    REQUIRE_EQ(pool.active_count(), 0U);
+
+    const auto admitted = pool.dispatch(
+        endpoint, m1.outgoing[0], t0, SetupContextPoolV2::NewSetup::allowed);
+    REQUIRE(!admitted.dropped_zero_work);
+    REQUIRE_EQ(pool.active_count(), 1U);
+
+    const auto continued = pool.dispatch(
+        endpoint, m1.outgoing[1], t0, SetupContextPoolV2::NewSetup::refused);
+    REQUIRE(!continued.dropped_zero_work);
+    REQUIRE_EQ(pool.active_count(), 1U);
+}
