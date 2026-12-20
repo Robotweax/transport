@@ -1360,3 +1360,153 @@ TEST(peerauth_v2_live_listener_opens_a_setup_only_for_a_cookie_it_issued)
     REQUIRE(raw.send_to(make_m1(cookie), server));
     REQUIRE(reply_size_within(2000) > 0U);
 }
+
+TEST(peerauth_v2_live_caller_multi_pin_rollover_and_expired_binding_set)
+{
+    SrtSessionGuard guard;
+    CryptoProvider& provider = default_crypto_provider();
+    const SuiteId suite = SuiteId::x25519_mlkem768_sha384;
+    const auto caller_id = make_seed_identity(provider, suite);
+    const auto listener_old_id = make_seed_identity(provider, suite);
+    const auto listener_new_id = make_seed_identity(provider, suite);
+
+    auto make_entry = [](const PeerCredentialsV2& creds) {
+        SimBindingKeyEntry2 entry {};
+        entry.key_id = creds.key_id();
+        entry.suite_id = creds.suite_id();
+        entry.static_pk_t.assign(creds.static_public_key_t().begin(),
+            creds.static_public_key_t().end());
+        entry.static_ek_pq.assign(creds.static_encapsulation_key_pq().begin(),
+            creds.static_encapsulation_key_pq().end());
+        return entry;
+    };
+
+    const auto now_unix = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count());
+
+    const SRTSOCKET listener = guard.make_socket();
+    const SRTSOCKET caller = guard.make_socket();
+    configure_seed_endpoint(listener, listener_new_id, *caller_id.creds);
+
+    // Configure caller with credentials + multi-key sim-binding-set-2 holding
+    // {caller_id (own key), listener_old_id, listener_new_id}. Caller must skip
+    // its own key and roll over from listener_old_id to listener_new_id.
+    const std::int32_t suite_val = static_cast<std::int32_t>(suite);
+    REQUIRE_EQ(srt_setsockflag(caller, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE,
+                   &suite_val, static_cast<int>(sizeof(suite_val))),
+        0);
+    ROBOTWEAX_SRT_PEERAUTH_V2_CREDENTIALS_V1 creds {};
+    creds.abi_version = ROBOTWEAX_SRT_PEERAUTH_V2_CRED_VERSION;
+    creds.struct_size = static_cast<std::uint32_t>(sizeof(creds));
+    creds.suite_id = static_cast<std::uint16_t>(suite);
+    creds.kind = ROBOTWEAX_SRT_PEERAUTH_V2_CRED_KIND_SEEDS;
+    creds.classical_private_key =
+        reinterpret_cast<const std::uint8_t*>(caller_id.classical_sk.data());
+    creds.classical_private_key_len = caller_id.classical_sk.size();
+    creds.mlkem_seed =
+        reinterpret_cast<const std::uint8_t*>(caller_id.mlkem_seed.data());
+    creds.mlkem_seed_len = caller_id.mlkem_seed.size();
+    REQUIRE_EQ(srt_setsockflag(caller, SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS,
+                   &creds, static_cast<int>(sizeof(creds))),
+        0);
+
+    SimBindingSet2 bset {};
+    bset.workspace_id = "ws-live-rollover";
+    bset.binding_set_id = "bs-live-rollover";
+    bset.binding_generation = 1ULL;
+    bset.state = sim_binding_set_state_active;
+    bset.not_after_unix_sec = now_unix + 3600ULL;
+    bset.keys = {make_entry(*caller_id.creds),
+        make_entry(*listener_old_id.creds), make_entry(*listener_new_id.creds)};
+    std::vector<std::byte> bset_blob;
+    REQUIRE_EQ(
+        serialize_sim_binding_set_2(provider, bset, bset_blob), Error::none);
+    REQUIRE_EQ(srt_setsockflag(caller, SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED,
+                   bset_blob.data(), static_cast<int>(bset_blob.size())),
+        0);
+
+    const sockaddr_in listen_addr = bind_ipv4_loopback(listener);
+    REQUIRE_EQ(srt_listen(listener, 4), 0);
+
+    std::atomic<SRTSOCKET> accepted {SRT_INVALID_SOCK};
+    std::thread accept_thread([&] {
+        accepted.store(srt_accept(listener, nullptr, nullptr));
+    });
+    const int rc =
+        srt_connect(caller, reinterpret_cast<const sockaddr*>(&listen_addr),
+            static_cast<int>(sizeof(listen_addr)));
+    if (rc != 0) {
+        SRTSOCKET l = listener;
+        guard.close_now(l);
+    }
+    accept_thread.join();
+    REQUIRE_EQ(rc, 0);
+    const SRTSOCKET child = accepted.load();
+    REQUIRE(child != SRT_INVALID_SOCK);
+    guard.track(child);
+
+    std::array<std::uint8_t, 32> peer_kid {};
+    int peer_kid_len = static_cast<int>(peer_kid.size());
+    REQUIRE_EQ(srt_getsockflag(caller, SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID,
+                   peer_kid.data(), &peer_kid_len),
+        0);
+    REQUIRE_EQ(peer_kid_len, 32);
+    REQUIRE(std::memcmp(
+                peer_kid.data(), listener_new_id.creds->key_id().data(), 32U)
+        == 0);
+
+    constexpr char msg[] = "rollover-ok";
+    REQUIRE_EQ(srt_send(caller, msg, static_cast<int>(sizeof(msg))),
+        static_cast<int>(sizeof(msg)));
+    std::array<char, 1500> rx {};
+    REQUIRE_EQ(srt_recv(child, rx.data(), static_cast<int>(rx.size())),
+        static_cast<int>(sizeof(msg)));
+    REQUIRE_EQ(std::memcmp(rx.data(), msg, sizeof(msg)), 0);
+
+    // A binding set that expires between srt_setsockflag() and srt_connect()
+    // must fail closed at connect time with SRT_ESECFAIL.
+    const SRTSOCKET expiring_caller = guard.make_socket();
+    REQUIRE_EQ(
+        srt_setsockflag(expiring_caller, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE,
+            &suite_val, static_cast<int>(sizeof(suite_val))),
+        0);
+    REQUIRE_EQ(
+        srt_setsockflag(expiring_caller, SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS,
+            &creds, static_cast<int>(sizeof(creds))),
+        0);
+    const auto expiry_unix =
+        static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count())
+        + 2ULL;
+    SimBindingSet2 short_lived {};
+    short_lived.workspace_id = "ws-live-expiry";
+    short_lived.binding_set_id = "bs-live-expiry";
+    short_lived.binding_generation = 1ULL;
+    short_lived.state = sim_binding_set_state_active;
+    short_lived.not_after_unix_sec = expiry_unix;
+    short_lived.keys = {make_entry(*listener_new_id.creds)};
+    std::vector<std::byte> short_blob;
+    REQUIRE_EQ(serialize_sim_binding_set_2(provider, short_lived, short_blob),
+        Error::none);
+    REQUIRE_EQ(
+        srt_setsockflag(expiring_caller, SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED,
+            short_blob.data(), static_cast<int>(short_blob.size())),
+        0);
+
+    while (static_cast<std::uint64_t>(
+               std::chrono::duration_cast<std::chrono::seconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+                   .count())
+        < expiry_unix) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    REQUIRE_EQ(srt_connect(expiring_caller,
+                   reinterpret_cast<const sockaddr*>(&listen_addr),
+                   static_cast<int>(sizeof(listen_addr))),
+        SRT_ERROR);
+    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_ESECFAIL);
+}

@@ -237,6 +237,14 @@ void write_u32_be(
     return result;
 }
 
+[[nodiscard]] std::uint64_t current_unix_seconds() noexcept
+{
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    const auto secs =
+        std::chrono::duration_cast<std::chrono::seconds>(now).count();
+    return secs > 0 ? static_cast<std::uint64_t>(secs) : 0U;
+}
+
 [[nodiscard]] int build_v2_handshake_config_locked(const SocketRecord& socket,
     bool is_caller, IpAddressFamily family,
     peer_authentication_v2::HandshakeV2Config& cfg_out) noexcept
@@ -262,14 +270,25 @@ void write_u32_be(
         || v2.trusted_pins.empty()) {
         return fail(SRT_ESECFAIL);
     }
+    if (v2.active_binding_set.has_value()
+        && validate_sim_binding_set_2_policy(
+               *v2.active_binding_set, current_unix_seconds())
+            != Error::none) {
+        return fail(SRT_ESECFAIL);
+    }
     bool has_matching_pin = false;
     std::vector<TrustedPinV2> filtered_pins;
     try {
         for (const auto& pin : v2.trusted_pins) {
-            if (pin.suite_id == suite) {
-                filtered_pins.push_back(pin);
-                has_matching_pin = true;
+            if (pin.suite_id != suite) {
+                continue;
             }
+            if (is_caller && !v2.allow_self_key
+                && constant_time_equal(v2.credentials->key_id(), pin.key_id)) {
+                continue;
+            }
+            filtered_pins.push_back(pin);
+            has_matching_pin = true;
         }
     } catch (...) {
         return fail(SRT_ENOBUF);
@@ -357,6 +376,10 @@ void write_u32_be(
     cfg_out.connect_timeout = std::chrono::milliseconds(
         std::max<std::int32_t>(500, pub.connection_timeout_milliseconds));
     cfg_out.smoothed_rtt = std::chrono::milliseconds(50);
+    if (v2.active_binding_set.has_value()) {
+        cfg_out.binding_set_not_after_unix_sec =
+            v2.active_binding_set->not_after_unix_sec;
+    }
     cfg_out.outbound_nonce_registry = &ActiveOutboundNonceRegistry::global();
 
     if (is_caller && pub.stream_id.size > 0U) {
@@ -2410,12 +2433,24 @@ void PeerAuthV2ListenerRuntime::handle_datagram(
         return;
     }
 
+    const bool binding_set_expired =
+        pool_config_.listener_template.binding_set_not_after_unix_sec
+            .has_value()
+        && [&]() noexcept {
+               const std::uint64_t now_unix = current_unix_seconds();
+               return now_unix == 0U
+                   || now_unix >= *pool_config_.listener_template
+                                       .binding_set_not_after_unix_sec;
+           }();
+
     // 2. Standard HSv5 Induction request?
     const std::uint32_t word0 = read_u32_be(datagram, 0U);
     const bool is_hs = (word0 & 0x80000000U) != 0U
         && ((word0 >> 16U) & 0x7fffU) == ctrl_type_handshake;
     if (is_hs && dest_id == 0U && datagram.size() >= induction_packet_size) {
-        handle_induction(datagram, peer, now);
+        if (!binding_set_expired) {
+            handle_induction(datagram, peer, now);
+        }
         return;
     }
 
@@ -2425,7 +2460,7 @@ void PeerAuthV2ListenerRuntime::handle_datagram(
     //    else can only continue a setup that already exists.
     using NewSetup = peer_authentication_v2::SetupContextPoolV2::NewSetup;
     NewSetup new_setup = NewSetup::refused;
-    if (is_hs
+    if (!binding_set_expired && is_hs
         && dest_id
             == pool_config_.listener_template.listener_discovery_socket_id
         && datagram.size() >= induction_packet_size) {

@@ -11,6 +11,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -2548,6 +2549,16 @@ static int set_socket_option_value(
             peer_authentication_v2::parse_and_validate_sim_binding_set_2(
                 default_crypto_provider(), blob, parsed_set);
         if (err != Error::none) {
+            return invalid_parameter();
+        }
+        const auto now_secs = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+                                  .count();
+        const std::uint64_t now_unix_sec =
+            now_secs > 0 ? static_cast<std::uint64_t>(now_secs) : 0U;
+        if (peer_authentication_v2::validate_sim_binding_set_2_policy(
+                parsed_set, now_unix_sec)
+            != Error::none) {
             return invalid_parameter();
         }
         auto& v2_opts = socket.peer_auth_v2_options;
