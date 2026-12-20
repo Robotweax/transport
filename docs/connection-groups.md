@@ -755,7 +755,9 @@ Receiver (Caller):
 
 - `srt_create_group(ROBOTWEAX_SRT_GTYPE_MULTICAST)` and `srt_connect_group`
   with exactly one endpoint and weight 0. A second endpoint is `SRT_EINVOP`.
-  `SRTO_ROBOTWEAX_MCAST_IFACE` on the group overrides the Listener's hint;
+  `SRTO_ROBOTWEAX_MCAST_IFACE` on the group selects the receiver's local
+  multicast interface (defaulting to the operating system's local route when
+  unset; any sender interface hint in `0x7f14` is ignored);
 - the Listener's conclusion handshake carries a 60-byte `multicast_dispatch`
   extension (type `0x7f14`, magic-guarded) with the group address, the
   destination socket ID to filter on, the live sequence to start at and the

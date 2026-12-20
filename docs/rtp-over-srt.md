@@ -291,16 +291,18 @@ effective playout delay. `playout_window_evictions` in the stats and
 ### Stream restarts and timestamp discontinuities
 
 The receiver fails closed by default (`--reanchor reject`). It rejects packets
-from a new SSRC, and packets whose RTP timestamp is more than
-`--max-ts-jump-ms` (default `10,000`) away from the playout clock, until the
-gateway is restarted. With `--reanchor confirm`, `--reanchor-confirm-pkts`
-(default `8`) consecutive sequence numbers on the new SSRC, or on a new
-timestamp base of the same SSRC, start a new generation. The receiver flushes
-buffered packets, re-anchors the playout clock, and logs an `ssrc_reanchor`
-event (with equal `old_ssrc` and `new_ssrc` for a timestamp re-base). The run may be
+from a new SSRC, packets whose sequence number jumps beyond `max_seq_jump`, and
+packets whose RTP timestamp is more than `--max-ts-jump-ms` (default `10,000`)
+away from the playout clock, until the gateway is restarted. With
+`--reanchor confirm`, `--reanchor-confirm-pkts` (default `8`) consecutive
+sequence numbers on a new SSRC, on a new sequence base of the same SSRC, or on
+a new timestamp base of the same SSRC start a new generation in both `merge`
+and `failover` modes. The receiver flushes buffered packets, re-anchors the
+playout clock, and logs an `ssrc_reanchor` event (with equal `old_ssrc` and
+`new_ssrc` for a same-SSRC sequence or timestamp re-base). The run may be
 assembled from both legs, so a loss on one leg during confirmation does not
-delay it. A single packet with a wild timestamp is rejected under either
-policy.
+delay it. A single packet with a wild sequence jump or timestamp is rejected
+under either policy.
 
 ### Exit status
 

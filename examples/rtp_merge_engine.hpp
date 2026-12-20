@@ -574,7 +574,7 @@ public:
         }
 
         if (cfg_.strategy == Strategy::failover) {
-            handle_failover(leg, rx_ns, h, data);
+            handle_failover(leg, rx_ns, h, std::move(data));
             return;
         }
 
@@ -867,13 +867,36 @@ private:
         }
     }
 
+    // Keep the confirmed run and any nearby reordered packets while discarding
+    // earlier or distant unrelated noise packets.
+    void prune_candidate_cluster(CandMap& cand, int64_t first_key) const
+    {
+        cand.erase(cand.begin(), cand.lower_bound(first_key));
+        if (cand.empty()) {
+            return;
+        }
+        const int64_t max_gap =
+            static_cast<int64_t>(std::max<size_t>(64U, confirm_pkts() * 4U));
+        auto it = cand.begin();
+        int64_t prev_key = it->first;
+        ++it;
+        while (it != cand.end()) {
+            if (it->first - prev_key > max_gap) {
+                cand.erase(it, cand.end());
+                break;
+            }
+            prev_key = it->first;
+            ++it;
+        }
+    }
+
     // Start a new generation at first_key and replay the held packets from
     // there in arrival order, so the playout clock anchors on the earliest
     // arrival exactly as it would for a fresh stream.
     void adopt_candidates(
         CandMap cand, int64_t first_key, uint32_t ssrc, int64_t now_ns)
     {
-        cand.erase(cand.begin(), cand.lower_bound(first_key));
+        prune_candidate_cluster(cand, first_key);
         if (cand.empty()) {
             return;
         }
@@ -893,6 +916,165 @@ private:
             const RtpHeader ch =
                 parse_rtp_header(cp.data.data(), cp.data.size(), false);
             insert_merge_packet(cp.leg, cp.rx_ns, ch, std::move(cp.data));
+        }
+    }
+
+    // Start a new generation in failover mode and emit the confirmed run in
+    // sequence order. Preserve active_leg_ unless it did not participate and
+    // has been silent long enough to fail over (or fail back).
+    void adopt_failover_candidates(
+        CandMap cand, int64_t first_key, uint32_t ssrc, int64_t now_ns)
+    {
+        prune_candidate_cluster(cand, first_key);
+        if (cand.empty()) {
+            return;
+        }
+        const uint16_t seq0 = cand.begin()->second.seq;
+        bool active_leg_present = false;
+        const int fallback_leg = cand.begin()->second.leg;
+        for (const auto& kv : cand) {
+            if (kv.second.leg == active_leg_) {
+                active_leg_present = true;
+                break;
+            }
+        }
+        if (!active_leg_present && fallback_leg != active_leg_
+            && active_leg_ >= 0) {
+            const auto uactive = static_cast<size_t>(active_leg_);
+            const bool active_silent = last_leg_rx_ns_[uactive] == 0
+                || (now_ns - last_leg_rx_ns_[uactive])
+                    >= static_cast<int64_t>(cfg_.failover_silence_ms)
+                        * 1'000'000LL;
+            if (active_silent) {
+                if (cfg_.primary_leg >= 0 && fallback_leg == cfg_.primary_leg) {
+                    ++failback_switches_;
+                } else {
+                    ++failover_switches_;
+                }
+                active_leg_ = fallback_leg;
+                primary_healthy_since_ns_ = 0;
+            }
+        }
+        anchor_generation(ssrc, seq0, now_ns, true);
+        for (const auto& kv : cand) {
+            const auto& cp = kv.second;
+            const int64_t ext = extend_seq(cp.seq);
+            if (ext > max_seen_seq_) {
+                max_seen_seq_ = ext;
+            }
+            if (ext <= highest_emitted_seq_) {
+                continue;
+            }
+            if (ext > highest_emitted_seq_ + 1) {
+                record_missing(
+                    highest_emitted_seq_ + 1, ext - 1, "failover_gap");
+            }
+            highest_emitted_seq_ = ext;
+            next_emit_seq_ = ext + 1;
+            emit_raw(cp.data.data(), cp.data.size(), cp.leg, cp.rx_ns, cp.rx_ns,
+                false, ext);
+        }
+    }
+
+    // Hold a candidate packet from a new SSRC under ReanchorPolicy::confirm.
+    void hold_ssrc_candidate(int leg, int64_t rx_ns, const RtpHeader& h,
+        std::vector<uint8_t> data, bool failover)
+    {
+        if (!cand_active_ || cand_ssrc_ != h.ssrc) {
+            cand_active_ = true;
+            cand_ssrc_ = h.ssrc;
+            cand_base_seq_ = h.seq;
+            cand_pkts_.clear();
+        }
+        auto offset =
+            static_cast<int64_t>(static_cast<int16_t>(h.seq - cand_base_seq_));
+        if (std::abs(offset) > cfg_.max_seq_jump) {
+            // Unrelated numbering: start over from this packet.
+            cand_base_seq_ = h.seq;
+            cand_pkts_.clear();
+            offset = 0;
+        }
+        const auto cit = cand_pkts_.find(offset);
+        if (cit != cand_pkts_.end()) {
+            if (cit->second.data != data) {
+                record_conflict(static_cast<uint16_t>(generation_ + 1U), h.seq,
+                    cit->second.leg, leg, cit->second.data, data, false);
+            }
+            if (failover && leg == active_leg_
+                && cit->second.leg != active_leg_) {
+                cit->second.leg = active_leg_;
+            }
+            ++duplicates_suppressed_;
+            return;
+        }
+        cand_pkts_.emplace(
+            offset, CandPkt {leg, rx_ns, h.seq, h.timestamp, std::move(data)});
+        trim_candidates(cand_pkts_);
+        const auto start = confirmed_run_start(cand_pkts_, false);
+        if (start.has_value()) {
+            CandMap confirmed = std::move(cand_pkts_);
+            cand_pkts_.clear();
+            const uint32_t new_ssrc = cand_ssrc_;
+            if (failover) {
+                adopt_failover_candidates(
+                    std::move(confirmed), *start, new_ssrc, rx_ns);
+            } else {
+                const int64_t first_key = confirmed.begin()->first;
+                adopt_candidates(
+                    std::move(confirmed), first_key, new_ssrc, rx_ns);
+            }
+        }
+    }
+
+    // Hold a same-SSRC packet whose sequence jumped beyond max_seq_jump.
+    // A single stray jump packet stays rejected; under ReanchorPolicy::confirm
+    // a sustained consecutive run on a new sequence base starts a new
+    // generation.
+    void hold_seq_candidate(int leg, int64_t rx_ns, const RtpHeader& h,
+        std::vector<uint8_t> data, bool failover)
+    {
+        if (!seq_cand_active_) {
+            seq_cand_active_ = true;
+            seq_cand_base_seq_ = h.seq;
+            seq_cand_pkts_.clear();
+        }
+        auto offset = static_cast<int64_t>(
+            static_cast<int16_t>(h.seq - seq_cand_base_seq_));
+        if (std::abs(offset) > cfg_.max_seq_jump) {
+            seq_cand_base_seq_ = h.seq;
+            seq_cand_pkts_.clear();
+            offset = 0;
+        }
+        const auto cit = seq_cand_pkts_.find(offset);
+        if (cit != seq_cand_pkts_.end()) {
+            if (cit->second.data != data) {
+                record_conflict(static_cast<uint16_t>(generation_ + 1U), h.seq,
+                    cit->second.leg, leg, cit->second.data, data, false);
+            }
+            if (failover && leg == active_leg_
+                && cit->second.leg != active_leg_) {
+                cit->second.leg = active_leg_;
+            }
+            ++duplicates_suppressed_;
+            return;
+        }
+        seq_cand_pkts_.emplace(
+            offset, CandPkt {leg, rx_ns, h.seq, h.timestamp, std::move(data)});
+        trim_candidates(seq_cand_pkts_);
+        const bool check_ts =
+            !failover && cfg_.playout_mode == PlayoutMode::rtp_ts;
+        const auto start = confirmed_run_start(seq_cand_pkts_, check_ts);
+        if (start.has_value()) {
+            CandMap confirmed = std::move(seq_cand_pkts_);
+            seq_cand_pkts_.clear();
+            seq_cand_active_ = false;
+            if (failover) {
+                adopt_failover_candidates(
+                    std::move(confirmed), *start, active_ssrc_, rx_ns);
+            } else {
+                adopt_candidates(
+                    std::move(confirmed), *start, active_ssrc_, rx_ns);
+            }
         }
     }
 
@@ -973,6 +1155,8 @@ private:
         seen_max_leg_[1] = -1;
         cand_active_ = false;
         cand_pkts_.clear();
+        seq_cand_active_ = false;
+        seq_cand_pkts_.clear();
         ts_cand_.clear();
     }
 
@@ -984,8 +1168,8 @@ private:
         return max_seen_seq_ + static_cast<int64_t>(delta);
     }
 
-    void handle_failover(int leg, int64_t rx_ns, const RtpHeader& h,
-        const std::vector<uint8_t>& data)
+    void handle_failover(
+        int leg, int64_t rx_ns, const RtpHeader& h, std::vector<uint8_t> data)
     {
         if (!anchored_) {
             if (cfg_.primary_leg >= 0 && leg != cfg_.primary_leg) {
@@ -1001,12 +1185,20 @@ private:
             anchor_generation(h.ssrc, h.seq, rx_ns, false);
         }
         if (h.ssrc != active_ssrc_) {
-            ++stale_gen_rejected_;
+            if (cfg_.reanchor_policy == ReanchorPolicy::reject
+                || retired_ssrcs_.count(h.ssrc) != 0U) {
+                ++stale_gen_rejected_;
+                return;
+            }
+            hold_ssrc_candidate(leg, rx_ns, h, std::move(data), true);
             return;
         }
         const int64_t ext = extend_seq(h.seq);
         if (std::abs(ext - max_seen_seq_) > cfg_.max_seq_jump) {
             ++ambiguous_jump_rejected_;
+            if (cfg_.reanchor_policy == ReanchorPolicy::confirm) {
+                hold_seq_candidate(leg, rx_ns, h, std::move(data), true);
+            }
             return;
         }
         if (ext > max_seen_seq_) {
@@ -1082,40 +1274,7 @@ private:
                 ++stale_gen_rejected_;
                 return;
             }
-            if (!cand_active_ || cand_ssrc_ != h.ssrc) {
-                cand_active_ = true;
-                cand_ssrc_ = h.ssrc;
-                cand_base_seq_ = h.seq;
-                cand_pkts_.clear();
-            }
-            auto offset = static_cast<int64_t>(
-                static_cast<int16_t>(h.seq - cand_base_seq_));
-            if (std::abs(offset) > cfg_.max_seq_jump) {
-                // Unrelated numbering: start over from this packet.
-                cand_base_seq_ = h.seq;
-                cand_pkts_.clear();
-                offset = 0;
-            }
-            const auto cit = cand_pkts_.find(offset);
-            if (cit != cand_pkts_.end()) {
-                if (cit->second.data != data) {
-                    record_conflict(static_cast<uint16_t>(generation_ + 1U),
-                        h.seq, cit->second.leg, leg, cit->second.data, data,
-                        false);
-                }
-                ++duplicates_suppressed_;
-                return;
-            }
-            cand_pkts_.emplace(offset,
-                CandPkt {leg, rx_ns, h.seq, h.timestamp, std::move(data)});
-            trim_candidates(cand_pkts_);
-            if (confirmed_run_start(cand_pkts_, false).has_value()) {
-                CandMap confirmed = std::move(cand_pkts_);
-                cand_pkts_.clear();
-                const int64_t first_key = confirmed.begin()->first;
-                adopt_candidates(
-                    std::move(confirmed), first_key, cand_ssrc_, rx_ns);
-            }
+            hold_ssrc_candidate(leg, rx_ns, h, std::move(data), false);
             return;
         }
 
@@ -1128,6 +1287,9 @@ private:
         const int64_t ext = extend_seq(h.seq);
         if (std::abs(ext - max_seen_seq_) > cfg_.max_seq_jump) {
             ++ambiguous_jump_rejected_;
+            if (cfg_.reanchor_policy == ReanchorPolicy::confirm) {
+                hold_seq_candidate(leg, rx_ns, h, std::move(data), false);
+            }
             return;
         }
 
@@ -1504,6 +1666,9 @@ private:
     uint32_t cand_ssrc_ = 0;
     uint16_t cand_base_seq_ = 0;
     CandMap cand_pkts_;
+    bool seq_cand_active_ = false;
+    uint16_t seq_cand_base_seq_ = 0;
+    CandMap seq_cand_pkts_;
     CandMap ts_cand_;
 
     std::map<int64_t, BufferedPkt> buf_;

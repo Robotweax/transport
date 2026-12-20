@@ -6,6 +6,17 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Multicast dispatch: receivers no longer adopt the sender's wire
+  `interface_hint` from extension `0x7f14` as their own local interface when
+  `SRTO_ROBOTWEAX_MCAST_IFACE` is unset. Each receiver now uses its own
+  `SRTO_ROBOTWEAX_MCAST_IFACE` or the operating system default route, avoiding
+  `IP_ADD_MEMBERSHIP` failures on cross-host multihomed senders and preventing
+  cross-host IPv6 scope-index confusion.
+- RTP gateway (`examples/rtp_merge_engine.hpp`): `--reanchor confirm` now
+  recovers from same-SSRC sequence-base restarts beyond `max_seq_jump` in
+  `merge` mode (both `immediate` and `rtp-ts` playout) and supports SSRC and
+  sequence-base re-anchoring in `failover` mode while keeping `--reanchor reject`
+  fail-closed and rejecting single stray jumps.
 - Backup groups: the `"replay copies discarded, delivery unknown"` warning is
   now limited to one per second while ring eviction repeats, as it already
   was for storage failure. A full replay history discards on every send, so
