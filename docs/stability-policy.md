@@ -36,6 +36,8 @@ The stable surface is what an installed package gives a C or C++ application:
   and the namespaced install layout.
 - **Wire behavior with SRT 1.5.7 peers** for the handshake, data, control and
   key-material formats listed in [Compatibility](compatibility.md).
+- **Wire behavior between Robotweax releases** for the extensions listed under
+  [Wire compatibility between releases](#wire-compatibility-between-releases).
 - **Documented contracts.** Behavior a page under `docs/` states as a
   contract, such as the [AES-GCM contract](aes-gcm-contract.md).
 
@@ -57,6 +59,55 @@ Two exceptions apply to every release:
   `CHANGELOG.md` and, where it affects integrators, in
   [the security policy](../SECURITY.md).
 - **Experimental features**, described below.
+
+## Wire compatibility between releases
+
+Some wire formats are Robotweax's own, so compatibility with SRT 1.5.7 says
+nothing about them. For the extensions in this table, any two 1.x releases
+interoperate when both ends are configured the same way:
+
+| Extension | Wire record | Format |
+| --- | --- | --- |
+| [Peer authentication](peer-authentication.md), P-256 | handshake record `0x7f16`, authenticated key messages `0x7f03` and `0x7f04` | format version 1, suite 1 |
+| [Session authentication](session-authentication.md) | handshake record `0x7f10` | version 2 |
+| [Group path identifiers](group-path-identifiers.md) | handshake record `0x7f11` | the only format |
+| [Standby RTT](standby-rtt-foundation.md) | handshake record `0x7f12`, control subtype `0x7f12` | version 1 |
+| [Implementation identity](implementation-identity.md) | handshake record `0x7f13` | format version 1 |
+| [Reliable control profile](control-profile.md) | `SRTT_CONTROL` transport type | the only format |
+
+AES-GCM is not in the table because it is not a Robotweax format. It follows
+the Haivision wire profile pinned in the [AES-GCM contract](aes-gcm-contract.md),
+and that contract is the promise: the pinned profile does not change within
+1.x.
+
+The rules that keep this promise:
+
+- **A listed format is frozen.** No 1.x release changes the bytes, the
+  transcript or the key derivation of a listed format, or stops accepting it.
+- **A change is a new format beside the old one.** It gets a new version
+  number or a new record type, and the application selects it with a new
+  option or option value. The 1.0 format stays available, and stays the
+  default, until the next major release.
+- **There is no silent fallback.** These extensions do not negotiate between
+  versions: an endpoint that receives a version it was not configured for
+  fails setup. That does not change. Running a newer format needs both ends
+  configured for it.
+- **Record types are never reused,** as [Reserved values](#reserved-values)
+  says for every other value.
+
+The promise covers two endpoints with matching configuration. It does not
+make a feature work with a release that predates it, and it does not cover
+[experimental features](#experimental-features), including the ACP1 versions
+3 to 6 of the session authentication record.
+
+The security exception applies here too. A fix for a vulnerability in a listed
+format may end interoperability with releases that have the vulnerability; the
+release notes then name the last compatible release.
+
+The record types above are private-use values that Robotweax selected. They
+are not a registered allocation. If a later Haivision SRT release assigns one
+of them a different meaning, Robotweax keeps its own meaning for 1.x peers and
+documents the conflict.
 
 ## What is not stable
 
@@ -89,6 +140,7 @@ A feature is experimental when its page says so. Today these are:
 - [compiled packet filters](experimental-filters.md)
 - [hybrid control](experimental-hybrid-control.md)
 - [null packet deletion](null-packet-deletion.md)
+- [multicast groups](connection-groups.md), `ROBOTWEAX_SRT_GTYPE_MULTICAST`
 - [mobile builds](mobile-building.md)
 
 Experimental features are outside the promises above:
@@ -149,5 +201,7 @@ scope and is authoritative where it differs from prose.
 | A newer library loads in place of an older one | `tests/verify_v050_abi_dropin.py` |
 | Values and layouts in the installed headers | `tests/test_srt_header.c` and the static assertions in `tests/test_srt_compat.cpp` |
 | Scope of the compatible API | `compat/srt-1.5.7-api.json` |
+| The pinned AES-GCM wire profile | `compat/robotweax-0.2-aead.json` and `compat/robotweax-0.2-aead-fixtures.json` |
+| Listed Robotweax wire formats do not change | known-answer vectors in the test suite where a format has them; no test yet runs two releases against each other |
 
 A promise on this page without a check in this table rests on review alone.
