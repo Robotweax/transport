@@ -6,6 +6,15 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Backup groups: the `"replay copies discarded, delivery unknown"` warning is
+  now limited to one per second while ring eviction repeats, as it already
+  was for storage failure. A full replay history discards on every send, so
+  the warning reached the log handler once per packet. The
+  `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS` counters still count every discard.
+- Docs: `docs/connection-groups.md` said an unanswering failback probe stops
+  bounding replay retirement without saying that this holds for ordinary
+  Backup groups only. A GROUP_BOUND group keeps waiting for the probe; the
+  page now describes both.
 - Docs: added a draft [stability policy](docs/stability-policy.md) for 1.0.
   It defines the stable surface (installed C headers, exported C symbols,
   values and layouts), what patch, minor and major releases may change, how

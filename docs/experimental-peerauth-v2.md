@@ -27,7 +27,7 @@ disable it. Every packaging recipe pins `ON` or `OFF`
 instead of using `AUTO`. Homebrew, vcpkg, Fedora/Enterprise Linux, Debian/Raspbian
 13+, Ubuntu 26.04+, and FreeBSD 15+ build with `ON`, while older OpenSSL 3.0
 targets (Ubuntu 24.04 and FreeBSD 14) build with `OFF` (see the
-[package contract](../packaging/README.md#package-contract)):
+[package contract](https://github.com/Robotweax/transport/blob/main/packaging/README.md#package-contract)):
 
 ```sh
 cmake -S . -B build-v2 \

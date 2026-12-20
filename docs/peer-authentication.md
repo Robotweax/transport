@@ -1375,9 +1375,12 @@ PEERAUTH alone.
     triggers may discard unconfirmed replay copies fail-closed: ring-capacity
     eviction (`RING_EVICTION`), sole-survivor ahead-joiner fallback
     (`SOLE_SURVIVOR_AHEAD`), and replay storage failure (`STORAGE_FAILURE`).
-    Each abandonment emits a `LOG_WARNING` status event (`"replay copies
+    An abandonment emits a `LOG_WARNING` status event (`"replay copies
     discarded, delivery unknown"`) through `srt_setloghandler` (outside group
-    send locks) and updates `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS`
+    send locks). While ring eviction or storage failure keeps repeating, the
+    warning is limited to one per second; a different reason, or recovery
+    past the abandoned frontier, warns at once. Every
+    abandonment, warned or not, updates `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS`
     (`ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1`), clearing
     `zero_loss_failover_covered` until subsequent clean delivery confirms past
     the abandoned frontier. Only the receiver group reader determines loss.

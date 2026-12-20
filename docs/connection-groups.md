@@ -474,13 +474,26 @@ original sequence, message, boundary, order, TTL, and absolute application
 source time, then encodes the timestamp and creates member-local ciphertext.
 Validated cumulative peer ACKs advance replay retirement. While a parallel
 probe is running, retirement follows the slower of the active member and the
-probe, but only while the probe answers. A probe that has left its response
-deadline unanswered since it began stops bounding retirement, so a path that
-is connected but delivers nothing cannot fill the history with packets the
-active member already confirmed. A local sender
+probe, but only while the probe answers. On an ordinary Backup group, a probe
+that has left its response deadline unanswered since it began stops bounding
+retirement, so a path that is connected but delivers nothing cannot fill the
+history with packets the active member already confirmed. A local sender
 too-late drop leaves any unconfirmed group replay available. Replay history
 abandoned without confirmation is counted as group sender loss in
 `pktSndLoss` and `pktSndLossTotal`.
+
+A GROUP_BOUND Backup group is stricter. Its history retires a position only
+once both the active member and any running probe are committed with an
+authenticated peer ACK (without ACK-interval overflow or a later join
+position), at least one of them has clean authenticated delivery evidence for
+that position, and both have either confirmed it cleanly or dropped their own
+copy. A probe that has never produced an authenticated ACK therefore keeps
+bounding retirement, even after dropping its own copies, until it answers with
+an authenticated ACK or stops being the probe. If the history fills first, the
+oldest copies are discarded as `RING_EVICTION`: they are reported through
+`SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS`, clear `zero_loss_failover_covered`, and
+are not counted as sender loss, even though the active member delivered them.
+See [peer authentication](peer-authentication.md) for the retirement rule.
 
 Read `SRTO_ROBOTWEAX_GROUP_REPLAY_STATUS` on an ordinary or GROUP_BOUND
 Backup group to get a `ROBOTWEAX_SRT_GROUP_REPLAY_STATUS_V1` snapshot.
