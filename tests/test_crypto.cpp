@@ -4220,9 +4220,8 @@ TEST(crypto_session_ctr_recovers_when_data_follows_replayed_key_material)
         };
         const auto send_packet = [&] {
             const SequenceNumber sequence {next_sequence};
-            const std::array<std::byte, 4> clear {std::byte {42},
-                std::byte {7}, std::byte {9},
-                static_cast<std::byte>(next_sequence)};
+            const std::array<std::byte, 4> clear {std::byte {42}, std::byte {7},
+                std::byte {9}, static_cast<std::byte>(next_sequence)};
             std::array<std::byte, 4> encrypted {}, decrypted {};
             EncryptionKey key = EncryptionKey::none;
             REQUIRE_EQ(
