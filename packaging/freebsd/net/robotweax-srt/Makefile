@@ -32,6 +32,15 @@ PORTDOCS=	*
 
 OPTIONS_DEFINE=	DOCS
 
+.include <bsd.port.options.mk>
+
+# Base OpenSSL on FreeBSD 15+ is 3.5 or later; FreeBSD 14 base OpenSSL is 3.0.
+.if ${OPSYS} == FreeBSD && ${OSVERSION} >= 1500000
+CMAKE_ARGS+=	-DROBOTWEAX_SRT_ENABLE_PQC=ON
+.else
+CMAKE_ARGS+=	-DROBOTWEAX_SRT_ENABLE_PQC=OFF
+.endif
+
 # Install pkg-config metadata in libdata/pkgconfig per hier(7). Keeping the
 # path relative keeps the generated ${pcfiledir}-based prefix correct.
 post-patch:

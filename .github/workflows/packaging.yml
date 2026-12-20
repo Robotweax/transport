@@ -54,7 +54,7 @@ jobs:
           ref: ${{ github.ref_type == 'tag' && github.event.repository.default_branch || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - run: python3 -m unittest discover -s packaging/tests -p test_select_source.py
+      - run: python3 -m unittest discover -s packaging/tests -p 'test_*.py'
       - name: Validate source manifest
         id: source
         shell: bash
