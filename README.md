@@ -223,10 +223,10 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-The flag name is retained for source and build compatibility; AES-GCM is a
-released, version-pinned Robotweax 0.2 extension. A GCM-enabled installed CMake
-target propagates the required compile definition to consumers. Do not mix
-headers or binaries from minimal and GCM-enabled builds.
+The macro name is retained for source compatibility; AES-GCM is a released,
+version-pinned Robotweax 0.2 extension. The installed CMake target propagates
+`ENABLE_AEAD_API_PREVIEW` to consumers. Do not mix headers or binaries from a
+0.5.2 or earlier minimal-profile build with this library.
 
 See [Encryption and key rotation](docs/encryption.md) for configuration,
 negotiation, payload budgets, and supported combinations.

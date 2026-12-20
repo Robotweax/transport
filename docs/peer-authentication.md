@@ -188,13 +188,16 @@ The `ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH` build option was removed
 after 0.5.2; setting it to `OFF` is a configure error. Runtime activation
 remains opt-in (`SRTO_ROBOTWEAX_PEERAUTH_POLICY` defaults to `OFF`).
 
-- Configuration fails if the selected crypto backend lacks P-256 support.
+- The elliptic-curve requirements listed under [Why P-256](#why-p-256) are
+  checked unconditionally at configure time; configuration fails if the
+  selected crypto backend lacks P-256 support.
 - AES-GCM and ACP1 (default `0x7f05` runtime-control authentication under
   `REQUIRED`), which it builds on, are also compiled into every build.
-- The elliptic-curve requirements listed under [Why P-256](#why-p-256) are
-  checked at configure time only when the option is on.
-- It is propagated through the installed CMake target and pkg-config `Cflags`,
-  as the ACP1 and AES-GCM options are. Both peers must be built with it.
+- Neither `ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH` nor
+  `ROBOTWEAX_SRT_EXPERIMENTAL_ACP1` is exported through the installed CMake
+  target or pkg-config `Cflags` (only `ENABLE_AEAD_API_PREVIEW` remains
+  exported for Haivision SRT source compatibility). Both peers must support
+  peer authentication to negotiate `REQUIRED`.
 
 ## Compatibility boundary
 
