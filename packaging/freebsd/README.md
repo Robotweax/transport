@@ -12,6 +12,9 @@ package and `libdata/pkgconfig/robotweax-srt.pc`. A `post-patch` step moves the
 pkg-config file from `lib/pkgconfig` to `libdata/pkgconfig` as hier(7) requires;
 the relative path keeps the `${pcfiledir}`-based prefix correct. It uses base
 OpenSSL (`USES=ssl`) and installs alongside `net/srt` without touching its files.
+The port pins `ROBOTWEAX_SRT_ENABLE_PQC=ON` on FreeBSD 15+ (where base OpenSSL
+is 3.5 or later) and `ROBOTWEAX_SRT_ENABLE_PQC=OFF` on FreeBSD 14 (where base
+OpenSSL is 3.0), rather than leaving PQC selection to CMake's `AUTO` probe.
 
 ## CI qualification
 

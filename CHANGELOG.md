@@ -6,6 +6,14 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+- Packaging: every recipe now states `ROBOTWEAX_SRT_ENABLE_PQC` explicitly
+  instead of leaving it to the `AUTO` probe. Homebrew, vcpkg (requiring
+  `openssl` 3.5.0 or later), and the Fedora/Enterprise Linux RPM recipe
+  (requiring `openssl-devel >= 3.5`) set `ON`. The Debian/Ubuntu recipe pins
+  `ON` on Debian/Raspbian 13+ and Ubuntu 26.04+ and `OFF` on older OpenSSL 3.0
+  releases such as Ubuntu 24.04; the FreeBSD port pins `ON` on FreeBSD 15+ and
+  `OFF` on FreeBSD 14. Until now a package built from the same recipe could
+  contain PEERAUTH v2-KEM or not, depending on the OpenSSL of the build machine.
 - C API: `SRTO_ROBOTWEAX_PEERAUTH_TEST_M1_FLAGS` and
   `SRTO_ROBOTWEAX_PEERAUTH_TEST_PROOF_KEY` are no longer declared in the
   installed `srt/srt.h`. They only ever worked in a library built with

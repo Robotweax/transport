@@ -20,7 +20,8 @@ class RobotweaxSrt < Formula
            "-DROBOTWEAX_SRT_BUILD_TOOLS=OFF",
            "-DROBOTWEAX_SRT_BUILD_EXAMPLES=OFF",
            "-DROBOTWEAX_SRT_WARNINGS_AS_ERRORS=OFF",
-           "-DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl"
+           "-DROBOTWEAX_SRT_CRYPTO_BACKEND=openssl",
+           "-DROBOTWEAX_SRT_ENABLE_PQC=ON"
     system "cmake", "--build", "build"
     system "cmake", "--install", "build"
   end
