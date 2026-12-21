@@ -867,6 +867,10 @@ public:
     // and opens a slot only when `new_setup` allows it.
     // A published session may answer an initial KMREQ retry for up to 5 s.
     // Serialize dispatch with control processing on the returned session.
+    void dispatch(const PeerEndpointKey& endpoint,
+        std::span<const std::byte> datagram, TimePoint now, DispatchResult& out,
+        NewSetup new_setup = NewSetup::allowed) noexcept;
+
     [[nodiscard]] DispatchResult dispatch(const PeerEndpointKey& endpoint,
         std::span<const std::byte> datagram, TimePoint now,
         NewSetup new_setup = NewSetup::allowed) noexcept;

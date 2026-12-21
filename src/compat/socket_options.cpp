@@ -2520,22 +2520,25 @@ static int set_socket_option_value(
                         parsed.suite_id)) {
                     return invalid_parameter();
                 }
-                peer_authentication_v2::TrustedPinV2 pin {};
-                const Error err = peer_authentication_v2::TrustedPinV2::create(
-                    default_crypto_provider(),
-                    static_cast<peer_authentication_v2::SuiteId>(
-                        parsed.suite_id),
-                    std::span<const std::byte>(
-                        reinterpret_cast<const std::byte*>(parsed.static_pk_t),
-                        parsed.static_pk_t_len),
-                    std::span<const std::byte>(
-                        reinterpret_cast<const std::byte*>(parsed.static_ek_pq),
-                        parsed.static_ek_pq_len),
-                    pin);
-                if (err != Error::none) {
-                    return invalid_parameter();
-                }
                 try {
+                    peer_authentication_v2::TrustedPinV2 pin {};
+                    const Error err =
+                        peer_authentication_v2::TrustedPinV2::create(
+                            default_crypto_provider(),
+                            static_cast<peer_authentication_v2::SuiteId>(
+                                parsed.suite_id),
+                            std::span<const std::byte>(
+                                reinterpret_cast<const std::byte*>(
+                                    parsed.static_pk_t),
+                                parsed.static_pk_t_len),
+                            std::span<const std::byte>(
+                                reinterpret_cast<const std::byte*>(
+                                    parsed.static_ek_pq),
+                                parsed.static_ek_pq_len),
+                            pin);
+                    if (err != Error::none) {
+                        return invalid_parameter();
+                    }
                     std::vector<peer_authentication_v2::TrustedPinV2>
                         replacement;
                     replacement.push_back(std::move(pin));
@@ -2553,24 +2556,24 @@ static int set_socket_option_value(
         const auto blob =
             std::span<const std::byte>(static_cast<const std::byte*>(value),
                 static_cast<std::size_t>(value_size));
-        peer_authentication_v2::SimBindingSet2 parsed_set {};
-        Error err =
-            peer_authentication_v2::parse_and_validate_sim_binding_set_2(
-                default_crypto_provider(), blob, parsed_set);
-        if (err != Error::none) {
-            return invalid_parameter();
-        }
-        const std::uint64_t now_unix_sec =
-            current_peer_auth_v2_unix_time_seconds();
-        if (peer_authentication_v2::validate_sim_binding_set_2_policy(
-                parsed_set, now_unix_sec)
-            != Error::none) {
-            return invalid_parameter();
-        }
         auto& v2_opts = socket.peer_auth_v2_options;
         // Prepare the complete transition before publishing any part of it.
         // Previously verified pins already carry both component identifiers.
         try {
+            peer_authentication_v2::SimBindingSet2 parsed_set {};
+            Error err =
+                peer_authentication_v2::parse_and_validate_sim_binding_set_2(
+                    default_crypto_provider(), blob, parsed_set);
+            if (err != Error::none) {
+                return invalid_parameter();
+            }
+            const std::uint64_t now_unix_sec =
+                current_peer_auth_v2_unix_time_seconds();
+            if (peer_authentication_v2::validate_sim_binding_set_2_policy(
+                    parsed_set, now_unix_sec)
+                != Error::none) {
+                return invalid_parameter();
+            }
             auto forbid_eq = v2_opts.forbidden_classical_equiv_ids;
             auto forbid_pq = v2_opts.forbidden_pq_comp_ids;
             if (v2_opts.active_binding_set.has_value()) {

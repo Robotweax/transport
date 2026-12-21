@@ -1,7 +1,7 @@
 # Robotweax Transport documentation
 
 This directory contains the public documentation for building, integrating,
-operating, and evaluating Robotweax Transport 1.0.0.
+operating, and evaluating Robotweax Transport 1.0.1.
 It is written for application
 developers and transport integrators using the installed public API.
 
@@ -159,6 +159,7 @@ releases.
 
 ## Releases and migration
 
+- [Robotweax Transport 1.0.1 release notes](release-notes-1.0.1.md): ABI line 1 maintenance release fixing MSVC Debug PEERAUTH v2-KEM `noexcept` container-proxy OOM safety, Windows dynamic OpenSSL PQC probe `PATH` discovery, FFmpeg major-only ABI validation, and OBS peer teardown stability.
 - [Robotweax Transport 1.0.0 release notes](release-notes-1.0.0.md): ABI line 1, active stability policy, post-quantum PEERAUTH v2-KEM, unconditional AES-GCM/ACP1/P-256 PeerAuth, RTP-over-SRT gateway, and pre-1.0 hardening.
 - [Robotweax Transport 0.5.2 release notes](release-notes-0.5.2.md): external P-256 signer, flood fairness, monotonic waits, transport telemetry, ServiceFilter PCR fixes, and ABI 0.5 drop-in gates.
 - [Robotweax Transport 0.5.1 release notes](release-notes-0.5.1.md): MPEG-TS Service Filter, Stage B Phase 2 hardening, PQC manifest signer, and Mbed TLS deprecation.
@@ -208,7 +209,7 @@ releases.
 - [Project changelog](../CHANGELOG.md)
 
 Robotweax release numbers, the shared-library ABI, the compatible SRT API
-value, and the wire handshake generation are independent. For 1.0.0, the ABI
+value, and the wire handshake generation are independent. For 1.0.1, the ABI
 line is 1, the default public API and `srt_getversion()` value are 1.5.7,
 and supported connection establishment uses HSv5.
 

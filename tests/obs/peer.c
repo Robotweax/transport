@@ -322,6 +322,7 @@ int main(int argc, char** argv)
             "ffmpeg_mpegts_muxer", "qualification-output", NULL, NULL);
         if (!service || !vencoder || !aencoder || !output)
             return 2;
+        obs_output_set_reconnect_settings(output, 0, 0);
         obs_encoder_set_video(vencoder, obs_get_video());
         obs_encoder_set_audio(aencoder, obs_get_audio());
         obs_output_set_video_encoder(output, vencoder);

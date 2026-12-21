@@ -1,7 +1,7 @@
 # Compatibility status
 
 This document describes the public compatibility boundary of Robotweax Transport
-1.0.0. A listed capability is part of the supported boundary only for the
+1.0.1. A listed capability is part of the supported boundary only for the
 roles, transport mode, address family, and encryption profile stated here.
 
 Robotweax Transport is an independent implementation. Compatibility means that the
@@ -9,7 +9,8 @@ documented public behavior and wire exchange have been validated against the
 stated SRT profile. It does not imply shared implementation code or universal
 drop-in compatibility with every `libsrt` deployment.
 
-See the [1.0.0 release notes](release-notes-1.0.0.md) for changes and migration.
+See the [1.0.1 release notes](release-notes-1.0.1.md) and
+[1.0.0 release notes](release-notes-1.0.0.md) for changes and migration.
 Applications linked to pre-1.0 ABI line 0.5 must rebuild for ABI line 1
 (`SOVERSION=1`), which preserves all 97 exported C symbols and frozen struct
 layouts. Future 1.x releases maintain binary drop-in compatibility under the
@@ -17,9 +18,9 @@ layouts. Future 1.x releases maintain binary drop-in compatibility under the
 
 ## Version boundary
 
-| Axis | Robotweax Transport 1.0.0 |
+| Axis | Robotweax Transport 1.0.1 |
 | --- | --- |
-| Project version | `1.0.0` |
+| Project version | `1.0.1` |
 | Shared-library ABI line | `1` |
 | Default public SRT API profile | Haivision SRT `1.5.7` |
 | `srt_getversion()` | `1.5.7` |
@@ -38,7 +39,7 @@ v1.5.7 tag at commit
 `899348d8318eb9a3c5a5b6ec43c4a1114288773a`. Focused 1.5.5 backward and 1.5.6
 security lanes remain separate evidence. They do not replace the 1.5.7 gate.
 
-Robotweax Transport 1.0.0 does not establish positive HSv4 sessions. Applications
+Robotweax Transport 1.0.1 does not establish positive HSv4 sessions. Applications
 that require genuine HSv4 must remain on the immutable 0.1 line or upgrade the
 peer. Valid unsupported legacy establishment attempts fail deterministically
 instead of causing an automatic downgrade.
@@ -56,7 +57,7 @@ instead of causing an automatic downgrade.
 
 ## Transport and protocol matrix
 
-| Capability | Status | Public scope in 1.0.0 |
+| Capability | Status | Public scope in 1.0.1 |
 | --- | --- | --- |
 | HSv5 Caller/Listener | Supported | Blocking and nonblocking establishment, admission callbacks, connection completion, Stream ID, IPv4 and IPv6 |
 | HSv5 Rendezvous | Supported | IPv4 and IPv6 simultaneous open with deterministic role resolution |

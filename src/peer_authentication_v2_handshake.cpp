@@ -2378,14 +2378,15 @@ bool SetupContextPoolV2::handle_initial_retry(DispatchResult& out,
                 != KmProcessingResult::accepted) {
             return true;
         }
-        std::vector<std::byte> response;
-        out.error = session->build_wrapped_kmrsp_v2(1U, km_status_ok, response);
-        if (out.error == Error::none) {
-            try {
+        try {
+            std::vector<std::byte> response;
+            out.error =
+                session->build_wrapped_kmrsp_v2(1U, km_status_ok, response);
+            if (out.error == Error::none) {
                 out.outgoing.push_back(std::move(response));
-            } catch (...) {
-                out.error = Error::cryptographic_failure;
             }
+        } catch (...) {
+            out.error = Error::cryptographic_failure;
         }
         out.accepted_listener_socket_id = dest_socket_id;
         return true;
@@ -2393,15 +2394,22 @@ bool SetupContextPoolV2::handle_initial_retry(DispatchResult& out,
     return false;
 }
 
-SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
-    const PeerEndpointKey& endpoint, std::span<const std::byte> datagram,
-    TimePoint now, NewSetup new_setup) noexcept
+void SetupContextPoolV2::dispatch(const PeerEndpointKey& endpoint,
+    std::span<const std::byte> datagram, TimePoint now, DispatchResult& out,
+    NewSetup new_setup) noexcept
 {
-    DispatchResult out {};
+    out.error = Error::none;
+    out.admitted_new = false;
+    out.evicted_stale = false;
+    out.dropped_zero_work = false;
+    out.connected = false;
+    out.accepted_listener_socket_id = 0U;
+    out.outgoing.clear();
+    out.session.reset();
     if (!configured_ || datagram.size() < srt_ctrl_header_size) {
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;
-        return out;
+        return;
     }
 
     const std::uint32_t word0 = read_u32_be(datagram, 0U);
@@ -2409,7 +2417,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         // Early DATA or unknown data packet: drop with zero work.
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;
-        return out;
+        return;
     }
     const std::uint16_t ctrl_type =
         static_cast<std::uint16_t>((word0 >> 16U) & 0x7fffU);
@@ -2422,11 +2430,11 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         if (!slot_idx.has_value()) {
             if (handle_initial_retry(
                     out, endpoint, dest_socket_id, datagram, now)) {
-                return out;
+                return;
             }
             out.dropped_zero_work = true;
             ++total_zero_work_drops_;
-            return out;
+            return;
         }
         auto& entry = slots_[*slot_idx];
         auto res = entry.handshake->receive(datagram, now);
@@ -2441,7 +2449,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
             slots_.erase(
                 slots_.begin() + static_cast<std::ptrdiff_t>(*slot_idx));
         }
-        return out;
+        return;
     }
 
     // Inspect borrowed bytes before allocating a setup or copying any payload.
@@ -2456,7 +2464,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
             out.error = dec_err;
             out.dropped_zero_work = true;
             ++total_zero_work_drops_;
-            return out;
+            return;
         }
         auto& entry = slots_[*slot_idx];
         auto res = entry.handshake->receive(datagram, now);
@@ -2466,7 +2474,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
             slots_.erase(
                 slots_.begin() + static_cast<std::ptrdiff_t>(*slot_idx));
         }
-        return out;
+        return;
     }
 
     const LookupKey key {
@@ -2489,7 +2497,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
             slots_.erase(
                 slots_.begin() + static_cast<std::ptrdiff_t>(*existing));
         }
-        return out;
+        return;
     }
 
     // Draft-11 §3.5 item 4: M1 slice_idx > 0 (or SLICE_ACK / M3) without an
@@ -2498,7 +2506,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         || parsed.slice_header.slice_idx != 0U) {
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;
-        return out;
+        return;
     }
 
     // The caller has not shown that this source can receive replies. Drop
@@ -2507,7 +2515,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
     if (new_setup != NewSetup::allowed) {
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;
-        return out;
+        return;
     }
 
     // Zero-asymmetric-op pre-admission gate BEFORE checking/evicting slots!
@@ -2517,7 +2525,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         out.error = pfx_err;
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;
-        return out;
+        return;
     }
     M1PreAdmissionPolicy policy {};
     policy.expected_suite = config_.listener_template.suite_id;
@@ -2531,7 +2539,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         out.error = Error::authentication_failure;
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;
-        return out;
+        return;
     }
     policy.caller_socket_id = parsed.sender_socket_id;
     policy.listener_discovery_socket_id =
@@ -2544,7 +2552,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         out.error = pre_err;
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;
-        return out;
+        return;
     }
     if (config_.listener_template.expected_group_peer_key_id.has_value()
         && !constant_time_equal(prefix.key_id_c,
@@ -2552,7 +2560,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         out.error = Error::authentication_failure;
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;
-        return out;
+        return;
     }
 
     // Check per-IP quota and global 64-slot pool eviction (§3.5 item 3).
@@ -2580,7 +2588,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         if (!evict_idx.has_value()) {
             out.dropped_zero_work = true;
             ++total_zero_work_drops_;
-            return out;
+            return;
         }
     } else if (slots_.size() >= config_.max_concurrent) {
         // Global pool full: evict globally oldest incomplete SetupContext with
@@ -2601,7 +2609,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         if (!evict_idx.has_value()) {
             out.dropped_zero_work = true;
             ++total_zero_work_drops_;
-            return out;
+            return;
         }
     }
 
@@ -2611,7 +2619,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
     if (child_id == 0U) {
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;
-        return out;
+        return;
     }
 
     std::unique_ptr<PeerAuthenticationV2Handshake> hs;
@@ -2621,14 +2629,14 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         out.error = Error::cryptographic_failure;
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;
-        return out;
+        return;
     }
     const Error cfg_err = hs->configure(config_.listener_template);
     if (cfg_err != Error::none) {
         out.error = cfg_err;
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;
-        return out;
+        return;
     }
 
     auto res = hs->start_listener(datagram, child_id, now);
@@ -2636,7 +2644,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
         out.error = res.error;
         out.dropped_zero_work = true;
         ++total_zero_work_drops_;
-        return out;
+        return;
     }
 
     if (evict_idx.has_value()) {
@@ -2652,7 +2660,7 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
 
     if (res.connected) {
         publish(out, *hs, endpoint, now);
-        return out;
+        return;
     }
 
     Entry entry {};
@@ -2661,6 +2669,14 @@ SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
     entry.accepted_socket_id = child_id;
     entry.handshake = std::move(hs);
     slots_.push_back(std::move(entry));
+}
+
+SetupContextPoolV2::DispatchResult SetupContextPoolV2::dispatch(
+    const PeerEndpointKey& endpoint, std::span<const std::byte> datagram,
+    TimePoint now, NewSetup new_setup) noexcept
+{
+    DispatchResult out {};
+    dispatch(endpoint, datagram, now, out, new_setup);
     return out;
 }
 

@@ -986,11 +986,23 @@ Error serialize_sim_binding_set_2(CryptoProvider& provider,
     }
 }
 
+static void clear_sim_binding_set_2(SimBindingSet2& output) noexcept
+{
+    output.workspace_id.clear();
+    output.binding_set_id.clear();
+    output.binding_generation = 0U;
+    output.state = 0U;
+    output.not_after_unix_sec = 0U;
+    output.keys.clear();
+    output.revoked_key_ids.clear();
+    output.retired_key_ids.clear();
+}
+
 Error parse_and_validate_sim_binding_set_2(CryptoProvider& provider,
     std::span<const std::byte> encoded, SimBindingSet2& output,
     Digest384* canonical_sha384_out) noexcept
 {
-    output = SimBindingSet2 {};
+    clear_sim_binding_set_2(output);
     static constexpr char kDomainPrefix[] = "SIM binding set 2";
     constexpr std::size_t prefix_len = sizeof(kDomainPrefix); // includes NUL
     if (encoded.size() < prefix_len) {
@@ -1140,7 +1152,7 @@ Error parse_and_validate_sim_binding_set_2(CryptoProvider& provider,
         output = std::move(parsed);
         return Error::none;
     } catch (...) {
-        output = SimBindingSet2 {};
+        clear_sim_binding_set_2(output);
         return Error::cryptographic_failure;
     }
 }

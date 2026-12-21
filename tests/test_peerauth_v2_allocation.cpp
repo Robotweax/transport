@@ -61,10 +61,11 @@ TEST(peerauth_v2_pool_drops_orphan_slice_without_allocating)
     const PeerEndpointKey ep {
         NormalizedPeerAddress::from_ipv4({127, 0, 0, 1}), 9000U};
 
-    auto result = [&] {
+    SetupContextPoolV2::DispatchResult result {};
+    {
         AllocationScope scope;
-        return pool.dispatch(ep, m1.outgoing[1], now);
-    }();
+        pool.dispatch(ep, m1.outgoing[1], now, result);
+    }
     REQUIRE_EQ(ag1_allocation_probe::calls, 0U);
     REQUIRE(result.dropped_zero_work);
     REQUIRE_EQ(pool.active_count(), 0U);
@@ -78,8 +79,12 @@ TEST(peerauth_v2_seal_failure_after_reservation_stops_reliable_tx)
     // Measure a normal send so the test also covers the last ARQ allocation.
     const auto send = [&](PeerAuthenticationV2Runtime& tx,
                           std::size_t fail_at) {
-        AllocationScope scope(fail_at);
-        return tx.seal_data_packet(3U, true, 1U, 1U, payload, 1000U);
+        PeerAuthenticationV2Runtime::SealedDataResult out {};
+        {
+            AllocationScope scope(fail_at);
+            tx.seal_data_packet(3U, true, 1U, 1U, payload, 1000U, out);
+        }
+        return out;
     };
     auto baseline = run_connected_handshake(provider, suite, 0x37U);
     PeerAuthenticationV2Runtime normal(baseline.caller_session);
@@ -186,7 +191,7 @@ TEST(peerauth_v2_binding_update_is_atomic_on_allocation_failure)
     REQUIRE_EQ(previous_eq.size(), 1U);
     REQUIRE_EQ(previous_pq.size(), 1U);
     // Walk the failure point through parsing, history copies and pin creation.
-    for (std::size_t i = 1U; i <= 256U; ++i) {
+    for (std::size_t i = 1U; i <= 512U; ++i) {
         if (install(i) == 0) {
             REQUIRE_EQ(opts.active_binding_set->binding_generation, 3U);
             REQUIRE_EQ(opts.trusted_pins.at(0).key_id, replacement->key_id());

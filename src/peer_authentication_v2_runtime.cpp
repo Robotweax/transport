@@ -313,12 +313,12 @@ Error PeerAuthenticationV2Runtime::maybe_initiate_tx_rotation(
     session_->provider_.secure_erase(new_sek);
     session_->provider_.secure_erase(new_salt);
 
-    std::vector<std::byte> wrapped_kmreq;
-    err = emit_pending_kmreq(wrapped_kmreq);
-    if (err != Error::none) {
-        return err;
-    }
     try {
+        std::vector<std::byte> wrapped_kmreq;
+        err = emit_pending_kmreq(wrapped_kmreq);
+        if (err != Error::none) {
+            return err;
+        }
         outgoing_controls.push_back(std::move(wrapped_kmreq));
     } catch (...) {
         return Error::cryptographic_failure;
@@ -327,26 +327,29 @@ Error PeerAuthenticationV2Runtime::maybe_initiate_tx_rotation(
     return Error::none;
 }
 
-PeerAuthenticationV2Runtime::SealedDataResult
-PeerAuthenticationV2Runtime::seal_data_packet(std::uint8_t pp, bool order,
+void PeerAuthenticationV2Runtime::seal_data_packet(std::uint8_t pp, bool order,
     std::uint32_t msg_no, std::uint32_t timestamp,
-    std::span<const std::byte> plaintext, std::uint64_t now_ms) noexcept
+    std::span<const std::byte> plaintext, std::uint64_t now_ms,
+    SealedDataResult& out) noexcept
 {
-    SealedDataResult out {};
+    out.error = Error::none;
+    out.seq_31 = 0U;
+    out.wire_packet.clear();
+    out.outgoing_controls.clear();
     if (!initialized_ || aborted_ || session_ == nullptr
         || !session_->publication_gate_.data_path_allowed()
         || !session_->publication_gate_.tx_enabled()) {
         out.error = Error::invalid_state;
-        return out;
+        return;
     }
     if (pp > 3U || msg_no == 0U || msg_no > 0x03ffffffU) {
         out.error = Error::invalid_handshake_value;
-        return out;
+        return;
     }
     const TxKeySlotV2* slot = session_->active_tx_slot();
     if (slot == nullptr) {
         out.error = Error::invalid_state;
-        return out;
+        return;
     }
 
     // Reserve next_tx_seq with atomic ceiling_k + < 2^30 half-range gate.
@@ -354,20 +357,20 @@ PeerAuthenticationV2Runtime::seal_data_packet(std::uint8_t pp, bool order,
     if (seq_dist_31(session_->tx_rotation_.snd_una_seq, seq_31)
         >= session_->negotiated_flow_window_) {
         out.error = Error::would_block;
-        return out;
+        return;
     }
     bool consumed = false;
     try {
         consumed = session_->tx_rotation_.consume_positions(1ULL, true);
     } catch (...) {
         out.error = Error::cryptographic_failure;
-        return out;
+        return;
     }
     if (!consumed) {
         // Ceiling pause: preserve nonce uniqueness while allowing ARQ retries.
         (void)maybe_initiate_tx_rotation(now_ms, out.outgoing_controls);
         out.error = Error::would_block;
-        return out;
+        return;
     }
 
     std::array<std::byte, srt_header_size> hdr {};
@@ -380,16 +383,16 @@ PeerAuthenticationV2Runtime::seal_data_packet(std::uint8_t pp, bool order,
     write_u32_be(hdr, 8U, timestamp);
     write_u32_be(hdr, 12U, session_->peer_socket_id_);
 
-    std::vector<std::byte> ciphertext;
-    std::array<std::byte, gcm_tag_size> tag {};
-    const Error seal_err = session_->seal_data(hdr, plaintext, ciphertext, tag);
-    if (seal_err != Error::none) {
-        abort_session();
-        out.error = seal_err;
-        return out;
-    }
-
     try {
+        std::vector<std::byte> ciphertext;
+        std::array<std::byte, gcm_tag_size> tag {};
+        const Error seal_err =
+            session_->seal_data(hdr, plaintext, ciphertext, tag);
+        if (seal_err != Error::none) {
+            abort_session();
+            out.error = seal_err;
+            return;
+        }
         out.wire_packet.resize(
             srt_header_size + ciphertext.size() + gcm_tag_size);
         std::copy_n(hdr.begin(), srt_header_size, out.wire_packet.begin());
@@ -406,11 +409,20 @@ PeerAuthenticationV2Runtime::seal_data_packet(std::uint8_t pp, bool order,
         abort_session();
         out.wire_packet.clear();
         out.error = Error::cryptographic_failure;
-        return out;
+        return;
     }
 
     out.seq_31 = seq_31;
     (void)maybe_initiate_tx_rotation(now_ms, out.outgoing_controls);
+}
+
+PeerAuthenticationV2Runtime::SealedDataResult
+PeerAuthenticationV2Runtime::seal_data_packet(std::uint8_t pp, bool order,
+    std::uint32_t msg_no, std::uint32_t timestamp,
+    std::span<const std::byte> plaintext, std::uint64_t now_ms) noexcept
+{
+    SealedDataResult out {};
+    seal_data_packet(pp, order, msg_no, timestamp, plaintext, now_ms, out);
     return out;
 }
 

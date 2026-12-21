@@ -139,7 +139,7 @@ cmake --build build-shared --parallel
 ctest --test-dir build-shared --output-on-failure
 ```
 
-Robotweax Transport 1.0.0 uses shared-library ABI line 1 (`SOVERSION=1`).
+Robotweax Transport 1.0.1 uses shared-library ABI line 1 (`SOVERSION=1`).
 Rebuild applications and dependencies when upgrading from pre-1.0 ABI line 0.5
 to ABI line 1. Future 1.x releases maintain binary drop-in compatibility on ABI
 line 1 under the [stability policy](stability-policy.md). The shared artifact

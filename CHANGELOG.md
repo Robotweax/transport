@@ -6,6 +6,37 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+## 1.0.1
+
+### Fixed
+
+- Hardened internal PEERAUTH v2-KEM `noexcept` paths (`SetupContextPoolV2::dispatch`,
+  `PeerAuthenticationV2Runtime::seal_data_packet`, `maybe_initiate_tx_rotation`,
+  `handle_initial_retry`, `TrustedPinV2::create`,
+  `parse_and_validate_sim_binding_set_2`, and `SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED`
+  option parsing) against MSVC Debug (`_ITERATOR_DEBUG_LEVEL > 0`)
+  `std::_Container_proxy` allocations on empty `std::vector`/`std::string`
+  defaults and resets; added out-parameter `dispatch`/`seal_data_packet`
+  overloads and updated `tests/test_peerauth_v2_allocation.cpp` so
+  `windows-latest Debug` passes all allocation-fault checks cleanly.
+- Prepend the discovered OpenSSL `bin/` directory to `PATH` during CMake's
+  Windows `ROBOTWEAX_SRT_OPENSSL_PQC_SUPPORTED` runtime probe (restoring `PATH`
+  immediately afterward) so source builds against dynamic OpenSSL DLLs work
+  without requiring the OpenSSL `bin/` directory to be pre-added to `PATH`.
+- Updated the FFmpeg integration ABI guard in `.github/workflows/ci.yml` and
+  `interop/tests/test_ffmpeg_linkage.py` to accept major-only `robotweax_abi`
+  values (`1`) alongside historical `0.x` values.
+- Disabled automatic output reconnect on the OBS qualification peer output in
+  `tests/obs/peer.c` so `libobs` does not schedule a reconnect timer during
+  teardown.
+
+### Changed
+
+- Bumped project version to `1.0.1` while preserving shared-library ABI line
+  `1` (`SOVERSION=1`) and the identical 97 exported C symbols
+  (`cmake/abi/robotweax-srt-1.0.1.txt`). See the
+  [1.0.1 release notes](docs/release-notes-1.0.1.md).
+
 ## 1.0.0 — SRT, Peer Authentication, and Post-Quantum Cryptography
 
 ### Added
