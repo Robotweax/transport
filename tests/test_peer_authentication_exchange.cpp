@@ -10880,14 +10880,21 @@ TEST(ag1_key_lifetime_event_follows_commit_and_survives_races)
                 listener.sockets.caller = srt_create_socket();
         const bool ok = commit_result == ROBOTWEAX_SRT_PRIVATE_AG1_OK;
         (ok ? committed : refused) += 1;
-        const auto events = lifetime_take_ended(
-            listener, std::chrono::milliseconds(ok ? 2500 : 300), 2);
-        REQUIRE_EQ(events.size(), std::size_t {ok ? 1U : 0U});
         if (ok) {
+            const auto events =
+                lifetime_take_ended(listener, std::chrono::milliseconds(2500));
+            REQUIRE_EQ(events.size(), std::size_t {1U});
             REQUIRE_EQ(events[0].member_socket, member.snapshot.member_socket);
             REQUIRE_EQ(
                 events[0].reason, ROBOTWEAX_SRT_PRIVATE_AG1_END_ORDINARY);
+            const auto duplicate =
+                lifetime_take_ended(listener, std::chrono::milliseconds(300));
+            REQUIRE(duplicate.empty());
             (void)srt_close(member.snapshot.listener_group_socket);
+        } else {
+            const auto events =
+                lifetime_take_ended(listener, std::chrono::milliseconds(300));
+            REQUIRE(events.empty());
         }
     }
     std::fprintf(stderr,
