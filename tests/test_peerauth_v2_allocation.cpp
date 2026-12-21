@@ -14,16 +14,19 @@ using namespace robotweax::srt::peer_authentication_v2::fixture;
 
 namespace {
 struct AllocationScope {
-    explicit AllocationScope(std::size_t fail_at = 0U)
+    explicit AllocationScope(
+        std::size_t fail_at = 0U, bool ignore_debug_proxy = false)
     {
         ag1_allocation_probe::calls = 0U;
         ag1_allocation_probe::fail_at = fail_at;
+        ag1_allocation_probe::ignore_debug_proxy = ignore_debug_proxy;
         ag1_allocation_probe::enabled = true;
     }
     ~AllocationScope()
     {
         ag1_allocation_probe::enabled = false;
         ag1_allocation_probe::fail_at = 0U;
+        ag1_allocation_probe::ignore_debug_proxy = false;
     }
 };
 }
@@ -81,7 +84,7 @@ TEST(peerauth_v2_seal_failure_after_reservation_stops_reliable_tx)
                           std::size_t fail_at) {
         PeerAuthenticationV2Runtime::SealedDataResult out {};
         {
-            AllocationScope scope(fail_at);
+            AllocationScope scope(fail_at, true);
             tx.seal_data_packet(3U, true, 1U, 1U, payload, 1000U, out);
         }
         return out;
@@ -124,7 +127,7 @@ TEST(peerauth_v2_failed_callback_install_preserves_caller_ownership)
     int releases = 0;
     std::shared_ptr<const PeerCredentialsV2> credentials;
     const auto create = [&](std::size_t fail_at) {
-        AllocationScope scope(fail_at);
+        AllocationScope scope(fail_at, true);
         return CallbackPeerCredentialsV2::create(
             provider, suite, pin.static_pk_t, pin.static_ek_pq,
             [](void*, std::uint16_t, std::uint8_t, const std::uint8_t*,
@@ -164,7 +167,7 @@ TEST(peerauth_v2_binding_update_is_atomic_on_allocation_failure)
     bindings.not_after_unix_sec = 2'000'000'000ULL;
     std::vector<std::byte> blob;
     const auto install = [&](std::size_t fail_at) {
-        AllocationScope scope(fail_at);
+        AllocationScope scope(fail_at, true);
         return compat::set_socket_option(record,
             SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED, blob.data(),
             static_cast<int>(blob.size()));
