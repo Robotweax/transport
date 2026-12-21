@@ -5,9 +5,23 @@
 #include <exception>
 #include <iostream>
 #include <string_view>
+#if defined(_MSC_VER) && defined(_DEBUG)
+#include <crtdbg.h>
+#endif
 
 int main(int argc, char** argv)
 {
+#if defined(_MSC_VER) && defined(_DEBUG)
+    // Route MSVC Debug CRT reports to stderr instead of modal abort dialogs
+    // that block unattended test runs until CTest times out.
+    _CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_WARN, _CRTDBG_FILE_STDERR);
+    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
     const char* timing_setting = std::getenv("ROBOTWEAX_TEST_TIMING");
     const bool timing =
         timing_setting && std::string_view {timing_setting} == "1";
@@ -53,17 +67,19 @@ int main(int argc, char** argv)
         const auto started = std::chrono::steady_clock::now();
         try {
             test.function();
-            std::cout << "[PASS] " << test.name << '\n';
+            std::cout << "[PASS] " << test.name << '\n' << std::flush;
         } catch (const robotweax::srt::test::Skipped& reason) {
             ++skipped;
-            std::cout << "[SKIP] " << test.name << ": " << reason.what()
-                      << '\n';
+            std::cout << "[SKIP] " << test.name << ": " << reason.what() << '\n'
+                      << std::flush;
         } catch (const std::exception& error) {
             ++failures;
-            std::cerr << "[FAIL] " << test.name << ": " << error.what() << '\n';
+            std::cerr << "[FAIL] " << test.name << ": " << error.what() << '\n'
+                      << std::flush;
         } catch (...) {
             ++failures;
-            std::cerr << "[FAIL] " << test.name << ": unknown exception\n";
+            std::cerr << "[FAIL] " << test.name << ": unknown exception\n"
+                      << std::flush;
         }
         if (timing) {
             const auto elapsed =

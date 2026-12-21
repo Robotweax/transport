@@ -1724,8 +1724,10 @@ MessageIoResult PeerAuthV2ConnectionRuntime::send_message(
                   .count();
         const auto ts = static_cast<std::uint32_t>(
             std::max<std::int64_t>(0, source_us - origin_us));
-        auto sealed = runtime_->seal_data_packet(
-            pp, in_order, msg_no, ts, bytes.subspan(offset, chunk_len), now_ms);
+        peer_authentication_v2::PeerAuthenticationV2Runtime::SealedDataResult
+            sealed {};
+        runtime_->seal_data_packet(pp, in_order, msg_no, ts,
+            bytes.subspan(offset, chunk_len), now_ms, sealed);
         for (auto& ctrl : sealed.outgoing_controls) {
             try {
                 to_send.push_back(std::move(ctrl));
@@ -2561,8 +2563,8 @@ void PeerAuthV2ListenerRuntime::handle_datagram(
     }
 
     // 4. Dispatch into bounded DoS-hardened SetupContextPoolV2.
-    const auto res =
-        pool_.dispatch(to_peer_endpoint_key(peer), datagram, now, new_setup);
+    peer_authentication_v2::SetupContextPoolV2::DispatchResult res {};
+    pool_.dispatch(to_peer_endpoint_key(peer), datagram, now, res, new_setup);
     for (const auto& pkt : res.outgoing) {
         (void)channel_->send_datagram(pkt, peer);
     }

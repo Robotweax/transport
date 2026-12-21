@@ -545,11 +545,21 @@ Error CallbackPeerCredentialsV2::decapsulate_combine(KemPurpose purpose,
 // TrustedPinV2
 // ---------------------------------------------------------------------------
 
+static void clear_trusted_pin_v2(TrustedPinV2& output) noexcept
+{
+    output.suite_id = SuiteId::x25519_mlkem768_sha384;
+    output.key_id = {};
+    output.classical_equiv_id = {};
+    output.pq_comp_id = {};
+    output.static_pk_t.clear();
+    output.static_ek_pq.clear();
+}
+
 Error TrustedPinV2::create(CryptoProvider& provider, SuiteId suite,
     std::span<const std::byte> static_pk_t_in,
     std::span<const std::byte> static_ek_pq_in, TrustedPinV2& output) noexcept
 {
-    output = TrustedPinV2 {};
+    clear_trusted_pin_v2(output);
     if (!is_supported_suite(static_cast<std::uint16_t>(suite))) {
         return Error::invalid_extension;
     }
@@ -569,7 +579,7 @@ Error TrustedPinV2::create(CryptoProvider& provider, SuiteId suite,
             static_ek_pq_in.begin(), static_ek_pq_in.end());
         return Error::none;
     } catch (...) {
-        output = TrustedPinV2 {};
+        clear_trusted_pin_v2(output);
         return Error::cryptographic_failure;
     }
 }

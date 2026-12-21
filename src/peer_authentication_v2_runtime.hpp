@@ -96,6 +96,10 @@ public:
     // initiates KMREQ_V2(k + 1) when preannounce threshold + Mode-1 drain hold.
     // A failure after reservation aborts the session. A reserved sequence
     // cannot be reused or left missing from the reliable delivery stream.
+    void seal_data_packet(std::uint8_t pp, bool order, std::uint32_t msg_no,
+        std::uint32_t timestamp, std::span<const std::byte> plaintext,
+        std::uint64_t now_ms, SealedDataResult& out) noexcept;
+
     [[nodiscard]] SealedDataResult seal_data_packet(std::uint8_t pp, bool order,
         std::uint32_t msg_no, std::uint32_t timestamp,
         std::span<const std::byte> plaintext, std::uint64_t now_ms) noexcept;

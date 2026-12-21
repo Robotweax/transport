@@ -14,16 +14,19 @@ using namespace robotweax::srt::peer_authentication_v2::fixture;
 
 namespace {
 struct AllocationScope {
-    explicit AllocationScope(std::size_t fail_at = 0U)
+    explicit AllocationScope(
+        std::size_t fail_at = 0U, bool ignore_debug_proxy = false)
     {
         ag1_allocation_probe::calls = 0U;
         ag1_allocation_probe::fail_at = fail_at;
+        ag1_allocation_probe::ignore_debug_proxy = ignore_debug_proxy;
         ag1_allocation_probe::enabled = true;
     }
     ~AllocationScope()
     {
         ag1_allocation_probe::enabled = false;
         ag1_allocation_probe::fail_at = 0U;
+        ag1_allocation_probe::ignore_debug_proxy = false;
     }
 };
 }
@@ -61,10 +64,11 @@ TEST(peerauth_v2_pool_drops_orphan_slice_without_allocating)
     const PeerEndpointKey ep {
         NormalizedPeerAddress::from_ipv4({127, 0, 0, 1}), 9000U};
 
-    auto result = [&] {
+    SetupContextPoolV2::DispatchResult result {};
+    {
         AllocationScope scope;
-        return pool.dispatch(ep, m1.outgoing[1], now);
-    }();
+        pool.dispatch(ep, m1.outgoing[1], now, result);
+    }
     REQUIRE_EQ(ag1_allocation_probe::calls, 0U);
     REQUIRE(result.dropped_zero_work);
     REQUIRE_EQ(pool.active_count(), 0U);
@@ -78,8 +82,12 @@ TEST(peerauth_v2_seal_failure_after_reservation_stops_reliable_tx)
     // Measure a normal send so the test also covers the last ARQ allocation.
     const auto send = [&](PeerAuthenticationV2Runtime& tx,
                           std::size_t fail_at) {
-        AllocationScope scope(fail_at);
-        return tx.seal_data_packet(3U, true, 1U, 1U, payload, 1000U);
+        PeerAuthenticationV2Runtime::SealedDataResult out {};
+        {
+            AllocationScope scope(fail_at, true);
+            tx.seal_data_packet(3U, true, 1U, 1U, payload, 1000U, out);
+        }
+        return out;
     };
     auto baseline = run_connected_handshake(provider, suite, 0x37U);
     PeerAuthenticationV2Runtime normal(baseline.caller_session);
@@ -119,7 +127,7 @@ TEST(peerauth_v2_failed_callback_install_preserves_caller_ownership)
     int releases = 0;
     std::shared_ptr<const PeerCredentialsV2> credentials;
     const auto create = [&](std::size_t fail_at) {
-        AllocationScope scope(fail_at);
+        AllocationScope scope(fail_at, true);
         return CallbackPeerCredentialsV2::create(
             provider, suite, pin.static_pk_t, pin.static_ek_pq,
             [](void*, std::uint16_t, std::uint8_t, const std::uint8_t*,
@@ -159,7 +167,7 @@ TEST(peerauth_v2_binding_update_is_atomic_on_allocation_failure)
     bindings.not_after_unix_sec = 2'000'000'000ULL;
     std::vector<std::byte> blob;
     const auto install = [&](std::size_t fail_at) {
-        AllocationScope scope(fail_at);
+        AllocationScope scope(fail_at, true);
         return compat::set_socket_option(record,
             SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED, blob.data(),
             static_cast<int>(blob.size()));
@@ -186,7 +194,7 @@ TEST(peerauth_v2_binding_update_is_atomic_on_allocation_failure)
     REQUIRE_EQ(previous_eq.size(), 1U);
     REQUIRE_EQ(previous_pq.size(), 1U);
     // Walk the failure point through parsing, history copies and pin creation.
-    for (std::size_t i = 1U; i <= 256U; ++i) {
+    for (std::size_t i = 1U; i <= 512U; ++i) {
         if (install(i) == 0) {
             REQUIRE_EQ(opts.active_binding_set->binding_generation, 3U);
             REQUIRE_EQ(opts.trusted_pins.at(0).key_id, replacement->key_id());

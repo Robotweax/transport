@@ -1,13 +1,13 @@
 # Known limitations
 
-Robotweax Transport 1.0.0 has an explicit support boundary. This document
+Robotweax Transport 1.0.1 has an explicit support boundary. This document
 summarizes limits that application developers and integrators should account
 for. Unsupported operations are intended to fail with defined errors rather than
 being silently approximated.
 
 ## Version and ABI boundaries
 
-- The project version is 1.0.0 and the shared-library ABI line is 1 (`SOVERSION=1`).
+- The project version is 1.0.1 and the shared-library ABI line is 1 (`SOVERSION=1`).
 - Binary compatibility with pre-1.0 ABI lines (`0.1` through `0.5`) is not
   promised. Rebuild applications and dependencies against ABI line 1.
 - The default compatible API target and `srt_getversion()` value are 1.5.7.

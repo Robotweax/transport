@@ -53,23 +53,26 @@ class FfmpegLinkageTests(unittest.TestCase):
             )
 
     def test_accepts_installed_abi_independently_of_srt_api_version(self):
-        for abi in ["0.2", "0.3"]:
+        for abi in ["0.2", "0.3", "1"]:
             with self.subTest(abi=abi):
                 result = self.verify(abi, "{prefix}/lib/librobotweax-srt.so." + abi)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_rejects_wrong_abi_and_prefix_matches(self):
-        for library in [
-            "{prefix}/lib/librobotweax-srt.so.0.2",
-            "{prefix}/lib/librobotweax-srt.so.0.30",
-            "/usr/lib/librobotweax-srt.so.0.3",
-            "/usr/lib/libsrt.so.1.5",
+        for abi, library in [
+            ("0.3", "{prefix}/lib/librobotweax-srt.so.0.2"),
+            ("0.3", "{prefix}/lib/librobotweax-srt.so.0.30"),
+            ("0.3", "/usr/lib/librobotweax-srt.so.0.3"),
+            ("0.3", "/usr/lib/libsrt.so.1.5"),
+            ("1", "{prefix}/lib/librobotweax-srt.so.2"),
+            ("1", "{prefix}/lib/librobotweax-srt.so.10"),
+            ("1", "/usr/lib/librobotweax-srt.so.1"),
         ]:
-            with self.subTest(library=library):
-                self.assertNotEqual(self.verify("0.3", library).returncode, 0)
+            with self.subTest(abi=abi, library=library):
+                self.assertNotEqual(self.verify(abi, library).returncode, 0)
 
     def test_rejects_empty_or_malformed_abi_metadata(self):
-        for abi in ["", "0.3 unexpected", "1.5.7"]:
+        for abi in ["", "0.3 unexpected", "1.5.7", "1.", ".1"]:
             with self.subTest(abi=abi):
                 self.assertNotEqual(self.verify(
                     abi, "{prefix}/lib/librobotweax-srt.so.0.3"
