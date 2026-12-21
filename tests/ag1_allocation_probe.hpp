@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <cstddef>
-#if defined(_MSC_VER) && defined(_ITERATOR_DEBUG_LEVEL)                        \
-    && _ITERATOR_DEBUG_LEVEL > 0
+#ifdef _MSC_VER
 #include <vector>
 #endif
 namespace ag1_allocation_probe {
