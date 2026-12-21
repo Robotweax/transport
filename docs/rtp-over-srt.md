@@ -346,7 +346,10 @@ independent SRT legs for bandwidth pooling without duplicating wire traffic:
   RTP playout clock, `--tsbpd off` disables both `SRTO_TSBPDMODE` and
   `SRTO_TLPKTDROP` on both ends, and `--msgttl-ms N` sets
   `SRT_MSGCTRL.msgttl` on TX `srt_sendmsg2` calls to bound sender retransmission
-  lifetime (not supported alongside `--tsbpd off` on PEERAUTH v2-KEM sockets).
+  lifetime. Because AES-GCM (and therefore P-256 and v2-KEM Peer Authentication)
+  requires `SRTO_TSBPDMODE=true` in SRT Live mode, `--tsbpd off` fails closed
+  when combined with `--crypto gcm` or `--peer-auth` and applies only to
+  cleartext or `--crypto ctr` benchmark comparisons.
 
 ### Security, dual-stack, and operational controls
 

@@ -372,6 +372,10 @@ def run_cli_validation_checks(gateway: Path) -> None:
         "tx", "--udp-in", "127.0.0.1:5000", "--leg-a", "caller:127.0.0.1:19001",
         "--msgttl-ms", "-2",
     ], "--msgttl-ms")
+    expect_fail([
+        "tx", "--udp-in", "127.0.0.1:5000", "--leg-a", "caller:127.0.0.1:19001",
+        "--tsbpd", "off", "--crypto", "gcm", "--passphrase-env", "RW_UNUSED",
+    ], "incompatible with AES-GCM")
 
 
 def run_dead_leg_checks(gateway: Path) -> None:

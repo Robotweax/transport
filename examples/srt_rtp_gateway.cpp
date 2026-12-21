@@ -3083,6 +3083,13 @@ int main(int argc, char** argv)
             throw std::runtime_error(
                 "--crypto-mode requires --passphrase-env or --peer-auth");
         }
+        if (!cfg.tsbpd
+            && (cfg.crypto_mode == CryptoMode::gcm
+                || cfg.peer_auth != PeerAuthMode::off)) {
+            throw std::runtime_error(
+                "--tsbpd off is incompatible with AES-GCM / --peer-auth (use "
+                "cleartext or --crypto ctr for --tsbpd off benchmarks)");
+        }
 
         // Validate compile-time feature availability upfront (fail closed).
         if (cfg.dont_fragment) {
@@ -3239,12 +3246,6 @@ int main(int argc, char** argv)
         }
         if (cfg.msgttl_ms < -1 || cfg.msgttl_ms > 60000) {
             throw std::runtime_error("--msgttl-ms must be -1 or 0..60000");
-        }
-        if (is_peer_auth_v2(cfg.peer_auth) && !cfg.tsbpd
-            && cfg.msgttl_ms >= 0) {
-            throw std::runtime_error(
-                "--msgttl-ms with --tsbpd off is not supported on PEERAUTH "
-                "v2-KEM sockets; keep --tsbpd on or omit --msgttl-ms");
         }
         if (cfg.weight_a < 1 || cfg.weight_a > 10000 || cfg.weight_b < 1
             || cfg.weight_b > 10000) {
