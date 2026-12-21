@@ -4,7 +4,7 @@
 # upload; CI does that once, on the primary Ubuntu target.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-echo "3fa9e7b1b351899c50fc4c0ac076b0fa760427a3a544a63dbacc6fbb1a53ce4e  /source.tar.gz" | sha256sum --check -
+echo "bd628a2ef245bdbf0c61d692040be05f2acab93048220afb7fa471f2bb6bbb4d  /source.tar.gz" | sha256sum --check -
 
 # Distribution mirrors (Raspbian in particular) drop connections now and then.
 echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80robotweax-retries
@@ -12,20 +12,20 @@ apt-get update
 apt-get install -y --no-install-recommends build-essential cmake debhelper dpkg-dev lintian libssl-dev pkgconf
 mkdir -p /build /out
 cd /build
-cp /source.tar.gz robotweax-srt_1.0.0.orig.tar.gz
+cp /source.tar.gz robotweax-srt_1.0.1.orig.tar.gz
 tar -xf /source.tar.gz
-mv transport-6cc3dd43f30c9076369b4d84f6a411a3c05c638d robotweax-srt-1.0.0
-cp -R /work/packaging/debian robotweax-srt-1.0.0/debian
-cd robotweax-srt-1.0.0
+mv transport-87144bd010f2f678ea4d9b5254e816c0e9e7f133 robotweax-srt-1.0.1
+cp -R /work/packaging/debian robotweax-srt-1.0.1/debian
+cd robotweax-srt-1.0.1
 
 if [[ "${SOURCE_PACKAGE:-0}" == 1 ]]; then
   dpkg-buildpackage -S -us -uc
   cd /build
-  dpkg-source -x robotweax-srt_1.0.0-1.dsc /build/source-reextract
-  cmp robotweax-srt_1.0.0.orig.tar.gz /source.tar.gz
-  lintian --tag-display-limit 0 robotweax-srt_1.0.0-1.dsc
+  dpkg-source -x robotweax-srt_1.0.1-1.dsc /build/source-reextract
+  cmp robotweax-srt_1.0.1.orig.tar.gz /source.tar.gz
+  lintian --tag-display-limit 0 robotweax-srt_1.0.1-1.dsc
   cp /build/*.dsc /build/*_source.changes /build/*_source.buildinfo /build/*.debian.tar.xz /build/*.orig.tar.gz /out/
-  cd robotweax-srt-1.0.0
+  cd robotweax-srt-1.0.1
 fi
 
 # Each distribution release gets its own binary version, so packages built for
@@ -38,7 +38,7 @@ if [[ "$ID" == raspbian ]]; then
   # these packages support Raspberry Pi 2 and newer, not Pi 1 or Pi Zero (v1).
   export DEB_CFLAGS_APPEND="-march=armv7-a+fp" DEB_CXXFLAGS_APPEND="-march=armv7-a+fp"
 fi
-binary_version="1.0.0-1~${ID}${VERSION_ID}"
+binary_version="1.0.1-1~${ID}${VERSION_ID}"
 maintainer=$(sed -n 's/^ -- \(.*>\)  .*/\1/p' debian/changelog | head -n 1)
 {
   printf 'robotweax-srt (%s) %s; urgency=medium\n\n' "$binary_version" "${VERSION_CODENAME:-unstable}"
@@ -57,7 +57,7 @@ grep -Eq '^librobotweax-srt 1 librobotweax-srt1([[:space:]]|$)' /build/robotweax
 
 apt-get install -y "${runtime_deb[0]}" "${dev_deb[0]}"
 pkg_version=$(pkg-config --modversion robotweax-srt)
-test "$pkg_version" = 1.0.0
+test "$pkg_version" = 1.0.1
 expect_pqc=OFF
 if [[ "$ID" == ubuntu ]]; then
   if dpkg --compare-versions "${VERSION_ID:-0}" ge 26.04; then expect_pqc=ON; fi

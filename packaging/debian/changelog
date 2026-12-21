@@ -1,3 +1,12 @@
+robotweax-srt (1.0.1-1) resolute; urgency=medium
+
+  * Package Robotweax Transport 1.0.1 from the frozen source commit.
+  * Preserve shared-library ABI 1 (librobotweax-srt1) with Windows OpenSSL
+    PQC probe PATH discovery, MSVC Debug noexcept allocation-test hardening,
+    FFmpeg ABI 1 pkg-config compatibility, and CI stability fixes.
+
+ -- Robotweax GmbH <srtpioneer@proton.me>  Mon, 21 Dec 2026 11:55:00 +0100
+
 robotweax-srt (1.0.0-1) resolute; urgency=medium
 
   * Package Robotweax Transport 1.0.0 from the frozen source commit.
