@@ -978,6 +978,263 @@ void test_ssrc_adoption_keeps_the_confirmed_run_after_a_distant_stray()
     CHECK(s.emitted_total == 5U + 9U);
 }
 
+// ============================================================================
+// Phase B: Static weighted striping and non-duplicated stripe reassembly tests
+// ============================================================================
+
+void test_weighted_splitter_ratios_and_smoothness()
+{
+    // 50/50 alternates strictly A, B, A, B...
+    {
+        WeightedSplitter sp(50, 50);
+        int cnt_a = 0;
+        int cnt_b = 0;
+        int prev = -1;
+        for (int i = 0; i < 100; ++i) {
+            const int leg = sp.next_leg();
+            CHECK(leg != prev);
+            prev = leg;
+            if (leg == 0) {
+                ++cnt_a;
+            } else {
+                ++cnt_b;
+            }
+        }
+        CHECK(cnt_a == 50 && cnt_b == 50);
+    }
+
+    // 70/30 delivers exact 70/30 over 100 packets with max run <= 3 on A, 1 on B
+    {
+        WeightedSplitter sp(70, 30);
+        int cnt_a = 0;
+        int cnt_b = 0;
+        int run_a = 0;
+        int run_b = 0;
+        int max_run_a = 0;
+        int max_run_b = 0;
+        for (int i = 0; i < 100; ++i) {
+            const int leg = sp.next_leg();
+            if (leg == 0) {
+                ++cnt_a;
+                ++run_a;
+                run_b = 0;
+                max_run_a = std::max(max_run_a, run_a);
+            } else {
+                ++cnt_b;
+                ++run_b;
+                run_a = 0;
+                max_run_b = std::max(max_run_b, run_b);
+            }
+        }
+        CHECK(cnt_a == 70 && cnt_b == 30);
+        CHECK(max_run_a <= 3 && max_run_b == 1);
+    }
+}
+
+void test_stripe_asymmetric_rtt_reassembly_and_accounting()
+{
+    // 70/30 weighted split across Leg A (0 ms skew) and Leg B (+100 ms skew),
+    // 20 Mbit/s CBR (500 us / 45 ticks per packet). RX --strategy stripe with
+    // --playout-mode rtp-ts and playout_delay_ms=160 must reassemble 100%
+    // lossless in smooth CBR order with duplicates_suppressed == 0 and
+    // merge_recovered_from == 0 (non-duplicated accounting).
+    std::vector<int64_t> emit_times;
+    std::vector<int64_t> emit_seqs;
+    EngineConfig cfg;
+    cfg.strategy = Strategy::stripe;
+    cfg.playout_mode = PlayoutMode::rtp_ts;
+    cfg.playout_delay_ms = 160;
+    cfg.hold_ms = 250;
+    cfg.max_window_pkts = 2048;
+    cfg.drift_tracking = true;
+
+    EngineCallbacks cb;
+    cb.on_emit = [&](const uint8_t*, size_t, int, uint16_t, int64_t ext, bool,
+                     int64_t emit_ns, int64_t) {
+        emit_times.push_back(emit_ns);
+        emit_seqs.push_back(ext);
+    };
+    RtpMergeEngine eng(cfg, cb);
+
+    WeightedSplitter sp(70, 30);
+    constexpr int kTotal = 1000;
+    constexpr int64_t kStepNs = 500 * kUs;
+    constexpr uint32_t kStepTicks = 45U;
+    constexpr int64_t kSkewB = 100 * kMs;
+
+    struct Ev {
+        int64_t t_ns;
+        int leg;
+        int idx;
+    };
+    std::vector<Ev> evs;
+    evs.reserve(kTotal);
+    for (int i = 0; i < kTotal; ++i) {
+        const int leg = sp.next_leg();
+        const int64_t t_rx =
+            static_cast<int64_t>(i) * kStepNs + (leg == 1 ? kSkewB : 0);
+        evs.push_back({t_rx, leg, i});
+    }
+    std::sort(evs.begin(), evs.end(), [](const Ev& a, const Ev& b) {
+        return a.t_ns < b.t_ns;
+    });
+
+    size_t idx = 0;
+    const int64_t end_ns = static_cast<int64_t>(kTotal) * kStepNs + 300 * kMs;
+    int64_t now = 0;
+    while (now <= end_ns) {
+        const auto dl = eng.next_deadline_ns();
+        const int64_t next_ev = (idx < evs.size()) ? evs[idx].t_ns : end_ns + 1;
+        const int64_t next_dl = dl.has_value() ? *dl : end_ns + 1;
+        now = std::min(next_ev, next_dl);
+        if (now > end_ns) {
+            break;
+        }
+        while (idx < evs.size() && evs[idx].t_ns <= now) {
+            const auto& e = evs[idx++];
+            eng.on_packet(e.leg, e.t_ns,
+                make_rtp_ts(0x57A1U, static_cast<uint16_t>(e.idx),
+                    static_cast<uint32_t>(e.idx) * kStepTicks));
+        }
+        eng.on_tick(now);
+    }
+
+    CHECK(emit_seqs.size() == static_cast<size_t>(kTotal));
+    for (int i = 0; i < kTotal; ++i) {
+        CHECK(emit_seqs[static_cast<size_t>(i)] == i);
+    }
+    for (size_t i = 1; i < emit_times.size(); ++i) {
+        const int64_t gap = emit_times[i] - emit_times[i - 1U];
+        CHECK(gap >= 490 * kUs && gap <= 510 * kUs);
+    }
+    const auto s = eng.stats();
+    CHECK(s.emitted_total == static_cast<uint64_t>(kTotal));
+    CHECK(s.emitted_leg[0] == 700U && s.emitted_leg[1] == 300U);
+    CHECK(s.emitted_only_seen[0] == 700U && s.emitted_only_seen[1] == 300U);
+    CHECK(s.merge_recovered_from[0] == 0U && s.merge_recovered_from[1] == 0U);
+    CHECK(s.duplicates_suppressed == 0U);
+    CHECK(s.missing_skipped_total == 0U && s.playout_late_emissions == 0U);
+}
+
+void test_stripe_loss_gap_skip_and_wraparound()
+{
+    // Verify 16-bit rollover + single-leg loss gap skip bounded by playout_delay
+    std::vector<uint16_t> emitted;
+    EngineConfig cfg;
+    cfg.strategy = Strategy::stripe;
+    cfg.playout_mode = PlayoutMode::rtp_ts;
+    cfg.playout_delay_ms = 50;
+    cfg.hold_ms = 100;
+    cfg.max_window_pkts = 128;
+    cfg.drift_tracking = false;
+
+    EngineCallbacks cb;
+    cb.on_emit = [&](const uint8_t* d, size_t, int, uint16_t, int64_t, bool,
+                     int64_t, int64_t) {
+        emitted.push_back(static_cast<uint16_t>(
+            (static_cast<uint16_t>(d[2]) << 8U) | static_cast<uint16_t>(d[3])));
+    };
+    RtpMergeEngine eng(cfg, cb);
+
+    // Send 65533..4 alternating legs, dropping seq 65535 (on leg 0)
+    WeightedSplitter sp(50, 50);
+    for (int i = 0; i < 8; ++i) {
+        const int leg = sp.next_leg();
+        const auto seq = static_cast<uint16_t>(65533 + i);
+        if (seq == 65535U) {
+            continue; // lost on Leg A
+        }
+        eng.on_packet(leg, static_cast<int64_t>(i) * 5 * kMs,
+            make_rtp_ts(0x57A2U, seq, static_cast<uint32_t>(i) * 450U));
+    }
+    for (int64_t t = 0; t <= 120 * kMs; t += 5 * kMs) {
+        eng.on_tick(t);
+    }
+
+    const std::vector<uint16_t> expect {65533U, 65534U, 0U, 1U, 2U, 3U, 4U};
+    CHECK(emitted == expect);
+    const auto s = eng.stats();
+    CHECK(s.missing_skipped_total == 1U && s.deadline_miss_playout == 1U);
+    CHECK(s.merge_recovered_from[0] == 0U && s.merge_recovered_from[1] == 0U);
+}
+
+void test_stripe_reanchor_confirm_single_and_dual_leg()
+{
+    // In stripe mode with --reanchor confirm, a sender SSRC restart must
+    // confirm both when both legs deliver alternating packets AND when only one
+    // leg is alive (delivering every 2nd seq: 100, 102, 104, 106...).
+    int reanchors = 0;
+    EngineConfig cfg;
+    cfg.strategy = Strategy::stripe;
+    cfg.playout_mode = PlayoutMode::immediate;
+    cfg.hold_ms = 50;
+    cfg.reanchor_policy = ReanchorPolicy::confirm;
+    cfg.reanchor_confirm_pkts = 4;
+    cfg.drift_tracking = false;
+
+    EngineCallbacks cb;
+    cb.on_reanchor = [&](const ReanchorEvent&) {
+        ++reanchors;
+    };
+    RtpMergeEngine eng(cfg, cb);
+
+    // Generation 0: alternating across both legs
+    for (uint16_t s = 0; s < 6; ++s) {
+        eng.on_packet(s % 2, static_cast<int64_t>(s) * 2 * kMs,
+            make_rtp_ts(0x1111U, s, static_cast<uint32_t>(s) * 180U));
+    }
+    CHECK(eng.stats().emitted_total == 6U && reanchors == 0);
+
+    // Generation 1: SSRC change while Leg B is completely dead (even seqs only)
+    for (int i = 0; i < 4; ++i) {
+        const auto seq = static_cast<uint16_t>(100 + i * 2);
+        eng.on_packet(0, (20 + i * 2) * kMs,
+            make_rtp_ts(0x2222U, seq, static_cast<uint32_t>(i) * 360U));
+    }
+    CHECK(reanchors == 1 && eng.stats().active_ssrc == 0x2222U
+        && eng.stats().active_generation == 1U);
+
+    // A wild scattered burst (step > 16) must NOT trigger a re-anchor.
+    for (int i = 0; i < 6; ++i) {
+        const auto seq = static_cast<uint16_t>(500 + i * 25);
+        eng.on_packet(0, (100 + i * 2) * kMs,
+            make_rtp_ts(0x3333U, seq, static_cast<uint32_t>(i) * 180U));
+    }
+    CHECK(reanchors == 1 && eng.stats().active_ssrc == 0x2222U);
+}
+
+void test_stripe_startup_leg_b_arrives_first_no_drop()
+{
+    // If Leg B's seq 101 arrives before Leg A's seq 100 during the initial
+    // playout hold (before any packet in the generation is emitted), seq 100
+    // must back-fill into the playout buffer rather than being late-discarded.
+    std::vector<int64_t> emitted;
+    EngineConfig cfg;
+    cfg.strategy = Strategy::stripe;
+    cfg.playout_mode = PlayoutMode::rtp_ts;
+    cfg.playout_delay_ms = 80;
+    cfg.hold_ms = 140;
+    cfg.drift_tracking = false;
+    EngineCallbacks cb;
+    cb.on_emit = [&](const uint8_t*, size_t, int, uint16_t, int64_t ext, bool,
+                     int64_t, int64_t) {
+        emitted.push_back(ext);
+    };
+    RtpMergeEngine eng(cfg, cb);
+
+    // Leg B delivers 101 and 103 slightly ahead of Leg A's 100 and 102
+    eng.on_packet(1, 0 * kMs, make_rtp_ts(0x57A3U, 101U, 90180U));
+    eng.on_packet(1, 4 * kMs, make_rtp_ts(0x57A3U, 103U, 90540U));
+    eng.on_packet(0, 10 * kMs, make_rtp_ts(0x57A3U, 100U, 90000U));
+    eng.on_packet(0, 14 * kMs, make_rtp_ts(0x57A3U, 102U, 90360U));
+    for (int64_t t = 70 * kMs; t <= 100 * kMs; t += 1 * kMs) {
+        eng.on_tick(t);
+    }
+    CHECK((emitted == std::vector<int64_t> {100, 101, 102, 103}));
+    const auto s = eng.stats();
+    CHECK(s.late_discards == 0U && s.missing_skipped_total == 0U);
+}
+
 } // namespace
 
 int main()
@@ -1002,6 +1259,11 @@ int main()
     test_failover_reanchor_ssrc_and_sequence_restart();
     test_sequence_restart_ignores_late_packets_of_the_old_base();
     test_ssrc_adoption_keeps_the_confirmed_run_after_a_distant_stray();
-    std::cout << "ALL 20 rtp_merge_engine unit tests PASSED\n";
+    test_weighted_splitter_ratios_and_smoothness();
+    test_stripe_asymmetric_rtt_reassembly_and_accounting();
+    test_stripe_loss_gap_skip_and_wraparound();
+    test_stripe_reanchor_confirm_single_and_dual_leg();
+    test_stripe_startup_leg_b_arrives_first_no_drop();
+    std::cout << "ALL 25 rtp_merge_engine unit tests PASSED\n";
     return 0;
 }

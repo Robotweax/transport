@@ -146,9 +146,55 @@ struct RtpHeader {
     return whole_sec * 1'000'000'000LL + (rem_ticks * 1'000'000'000LL) / hz;
 }
 
-enum class Strategy { single, failover, merge };
+enum class Strategy { single, failover, merge, stripe };
 enum class ReanchorPolicy { reject, confirm };
 enum class PlayoutMode { rtp_ts, immediate };
+
+// Purely static, deterministic smooth weighted round-robin packet splitter for
+// non-duplicated dual-leg striping. No RTT, loss, or congestion feedback.
+class WeightedSplitter {
+public:
+    WeightedSplitter(int weight_a, int weight_b) noexcept
+        : wa_(weight_a > 0 ? weight_a : 1)
+        , wb_(weight_b > 0 ? weight_b : 1)
+        , total_(static_cast<int64_t>(wa_) + static_cast<int64_t>(wb_))
+    {
+    }
+
+    [[nodiscard]] int next_leg() noexcept
+    {
+        cur_a_ += wa_;
+        cur_b_ += wb_;
+        if (cur_a_ >= cur_b_) {
+            cur_a_ -= total_;
+            return 0;
+        }
+        cur_b_ -= total_;
+        return 1;
+    }
+
+    void reset() noexcept
+    {
+        cur_a_ = 0;
+        cur_b_ = 0;
+    }
+
+    [[nodiscard]] int weight_a() const noexcept
+    {
+        return wa_;
+    }
+    [[nodiscard]] int weight_b() const noexcept
+    {
+        return wb_;
+    }
+
+private:
+    int wa_;
+    int wb_;
+    int64_t total_;
+    int64_t cur_a_ = 0;
+    int64_t cur_b_ = 0;
+};
 
 struct EngineConfig {
     Strategy strategy = Strategy::merge;
@@ -496,6 +542,8 @@ struct EngineCallbacks {
         return "failover";
     case Strategy::merge:
         return "merge";
+    case Strategy::stripe:
+        return "stripe";
     }
     return "merge";
 }
@@ -583,7 +631,7 @@ public:
 
     void on_tick(int64_t now_ns)
     {
-        if (cfg_.strategy == Strategy::merge && anchored_) {
+        if (uses_reorder_engine() && anchored_) {
             drain_ready_and_bounds(now_ns);
         }
     }
@@ -592,7 +640,7 @@ public:
     // or skip. Returns std::nullopt when no timed work is pending.
     [[nodiscard]] std::optional<int64_t> next_deadline_ns() const noexcept
     {
-        if (cfg_.strategy != Strategy::merge || !anchored_ || buf_.empty()) {
+        if (!uses_reorder_engine() || !anchored_ || buf_.empty()) {
             return std::nullopt;
         }
         std::optional<int64_t> dl;
@@ -613,7 +661,7 @@ public:
 
     void flush_eos(int64_t now_ns)
     {
-        if (cfg_.strategy != Strategy::merge || !anchored_) {
+        if (!uses_reorder_engine() || !anchored_) {
             return;
         }
         while (!buf_.empty()) {
@@ -779,6 +827,13 @@ public:
 private:
     static constexpr size_t kMaxRecentEvents = 64U;
     static constexpr int64_t kPlayoutLateThresholdNs = 5'000'000LL; // 5 ms
+    static constexpr int64_t kMaxStripeConfirmStep = 16;
+
+    [[nodiscard]] bool uses_reorder_engine() const noexcept
+    {
+        return cfg_.strategy == Strategy::merge
+            || cfg_.strategy == Strategy::stripe;
+    }
 
     struct BufferedPkt {
         int first_leg = 0;
@@ -831,17 +886,23 @@ private:
     }
 
     // First key of a run of confirm_pkts() consecutive sequence positions
-    // (with mutually plausible timestamps when check_ts is set), if any.
+    // (or bounded increasing steps up to kMaxStripeConfirmStep in stripe mode,
+    // so a single active leg can still confirm a restart if the peer leg is
+    // down), with mutually plausible timestamps when check_ts is set, if any.
     [[nodiscard]] std::optional<int64_t> confirmed_run_start(
         const CandMap& cand, bool check_ts) const
     {
         const size_t need = confirm_pkts();
+        const int64_t max_step =
+            (cfg_.strategy == Strategy::stripe) ? kMaxStripeConfirmStep : 1;
         size_t run = 0;
         int64_t run_start = 0;
         int64_t prev_key = 0;
         const CandPkt* prev = nullptr;
         for (const auto& kv : cand) {
-            const bool extends = prev != nullptr && kv.first == prev_key + 1
+            const int64_t step = (prev != nullptr) ? (kv.first - prev_key) : 0;
+            const bool extends = prev != nullptr && step >= 1
+                && step <= max_step
                 && (!check_ts
                     || ts_step_ok(prev->timestamp, kv.second.timestamp));
             if (extends) {
@@ -1193,6 +1254,7 @@ private:
         }
         anchored_ = true;
         active_ssrc_ = ssrc;
+        generation_emitted_ = 0;
         next_emit_seq_ = seq;
         max_seen_seq_ = seq;
         highest_emitted_seq_ = static_cast<int64_t>(seq) - 1;
@@ -1338,7 +1400,11 @@ private:
             return;
         }
 
-        if (ext < next_emit_seq_) {
+        const bool allow_pre_emit_backfill = (generation_emitted_ == 0U)
+            && (ext < next_emit_seq_)
+            && ((next_emit_seq_ - ext)
+                <= static_cast<int64_t>(std::max(cfg_.max_window_pkts, 64)));
+        if (ext < next_emit_seq_ && !allow_pre_emit_backfill) {
             const auto uleg = static_cast<size_t>(leg);
             if (ext > seen_max_leg_[uleg]) {
                 seen_max_leg_[uleg] = ext;
@@ -1409,6 +1475,10 @@ private:
             release_ns = mapped.release_ns;
         }
 
+        if (allow_pre_emit_backfill) {
+            next_emit_seq_ = ext;
+            highest_emitted_seq_ = ext - 1;
+        }
         const auto uleg = static_cast<size_t>(leg);
         if (ext > max_seen_seq_) {
             max_seen_seq_ = ext;
@@ -1474,8 +1544,8 @@ private:
             buf_.erase(it);
 
             const int other = 1 - bp.first_leg;
-            const bool rescued =
-                (seen_max_leg_[static_cast<size_t>(other)] > next_emit_seq_)
+            const bool rescued = (cfg_.strategy == Strategy::merge)
+                && (seen_max_leg_[static_cast<size_t>(other)] > next_emit_seq_)
                 && ((other == 0 && !bp.seen_a) || (other == 1 && !bp.seen_b));
             if (rescued) {
                 ++recovered_from_[static_cast<size_t>(bp.first_leg)];
@@ -1615,6 +1685,7 @@ private:
         last_emit_ns_ = emit_ns;
 
         ++emitted_total_;
+        ++generation_emitted_;
         emitted_bytes_ += len;
         ++emitted_leg_[static_cast<size_t>(leg)];
         inc_delays_.push(std::max<int64_t>(0, emit_ns - first_rx_ns));
@@ -1696,6 +1767,7 @@ private:
     bool anchored_ = false;
     uint16_t generation_ = 0;
     uint32_t active_ssrc_ = 0;
+    uint64_t generation_emitted_ = 0;
     int64_t next_emit_seq_ = 0;
     int64_t max_seen_seq_ = 0;
     int64_t highest_emitted_seq_ = -1;

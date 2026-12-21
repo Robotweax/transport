@@ -462,6 +462,18 @@ struct EndpointAddr {
 // ============================================================================
 
 enum class CryptoMode { none, ctr, gcm };
+enum class TxMode { duplicate, weighted_split };
+
+[[nodiscard]] const char* tx_mode_name(TxMode m) noexcept
+{
+    switch (m) {
+    case TxMode::duplicate:
+        return "duplicate";
+    case TxMode::weighted_split:
+        return "weighted-split";
+    }
+    return "duplicate";
+}
 enum class PeerAuthMode {
     off,
     hybrid_psk,
@@ -538,6 +550,12 @@ struct CommonSrtCfg {
     bool fail_on_auth_reject = false;
     bool dont_fragment = false;
     bool maxbw_include_ipudp = false;
+    bool tsbpd = true;
+    int msgttl_ms =
+        -1; // -1 = SRT_MSGTTL_INF (unset); >=0 sets SRT_MSGCTRL.msgttl
+    TxMode tx_mode = TxMode::duplicate;
+    int weight_a = 50;
+    int weight_b = 50;
     CryptoMode crypto_mode = CryptoMode::none;
     bool crypto_mode_explicit = false;
     PeerAuthMode peer_auth = PeerAuthMode::off;
@@ -865,8 +883,8 @@ bool configure_srt_socket(SRTSOCKET s, const CommonSrtCfg& cfg,
 
     const SRT_TRANSTYPE tt = SRTT_LIVE;
     const bool msgapi = true;
-    const bool tsbpd = true;
-    const bool tlpktdrop = true;
+    const bool tsbpd = cfg.tsbpd;
+    const bool tlpktdrop = cfg.tsbpd;
     if (!set_opt(s, SRTO_TRANSTYPE, tt, "SRTO_TRANSTYPE")) {
         return false;
     }
@@ -1223,6 +1241,7 @@ struct SrtLegSnapshot {
     int32_t eff_payload = -1;
     int32_t eff_rcv_latency_ms = -1;
     int32_t eff_snd_latency_ms = -1;
+    bool eff_tsbpd_mode = true;
     int32_t eff_crypto_mode = 0;
     bool acp1_active = false;
     std::string peer_key_fp;
@@ -1264,6 +1283,8 @@ void capture_srt_snapshot(
     (void)srt_getsockflag(s, SRTO_RCVLATENCY, &dst.eff_rcv_latency_ms, &sz);
     sz = static_cast<int>(sizeof(int32_t));
     (void)srt_getsockflag(s, SRTO_PEERLATENCY, &dst.eff_snd_latency_ms, &sz);
+    sz = static_cast<int>(sizeof(bool));
+    (void)srt_getsockflag(s, SRTO_TSBPDMODE, &dst.eff_tsbpd_mode, &sz);
 #ifdef ENABLE_AEAD_API_PREVIEW
     sz = static_cast<int>(sizeof(int32_t));
     (void)srt_getsockflag(s, SRTO_CRYPTOMODE, &dst.eff_crypto_mode, &sz);
@@ -1348,6 +1369,7 @@ std::string snap_json(const SrtLegSnapshot& s)
       << ",\"eff_payload\":" << s.eff_payload
       << ",\"rcv_latency_ms\":" << s.eff_rcv_latency_ms
       << ",\"snd_latency_ms\":" << s.eff_snd_latency_ms
+      << ",\"tsbpd_mode\":" << (s.eff_tsbpd_mode ? "true" : "false")
       << ",\"crypto_mode\":" << s.eff_crypto_mode
       << ",\"acp1_active\":" << (s.acp1_active ? "true" : "false")
       << ",\"peer_key_fp\":" << json_escape(s.peer_key_fp)
@@ -1450,6 +1472,14 @@ void print_usage()
            "(v0.5.2+)\n"
         << "  --dont-fragment              Opt-in SRTO_ROBOTWEAX_DONTFRAG=1 "
            "(DF enforced)\n"
+        << "  --tsbpd on|off               Per-leg SRTO_TSBPDMODE/TLPKTDROP "
+           "(default on;\n"
+        << "                               off is an explicit Gate C lab "
+           "switch "
+           "that\n"
+        << "                               disables SRT TLPKTDROP)\n"
+        << "  --msgttl-ms N                Optional TX SRT_MSGCTRL.msgttl in "
+           "ms (-1=unset)\n"
         << "  --conn-timeout-ms N          SRTO_CONNTIMEO (default 3000)\n"
         << "  --peer-idle-timeout-ms N     SRTO_PEERIDLETIMEO (default 5000)\n"
         << "  --reconnect on|off           Per-leg automatic reconnect "
@@ -1502,7 +1532,13 @@ void print_usage()
         << "  --validate-rtp on|off        Validate RFC 3550 V=2 header "
            "(default on)\n"
         << "  --strict-mpegts              Also require PT=33, N*188 B "
-           "payload, 0x47 sync\n\n"
+           "payload, 0x47 sync\n"
+        << "  --tx-mode MODE               duplicate|weighted-split (default "
+           "duplicate)\n"
+        << "  --weight-a N                 Static Leg A weight for "
+           "weighted-split (default 50)\n"
+        << "  --weight-b N                 Static Leg B weight for "
+           "weighted-split (default 50)\n\n"
         << "RX options (SRT legs -> UDP output):\n"
         << "  --udp-out ADDR:PORT          Required IPv4/IPv6 "
            "unicast/multicast target\n"
@@ -1512,8 +1548,8 @@ void print_usage()
            "(default 1)\n"
         << "  --udp-sndbuf BYTES           UDP SO_SNDBUF size (default "
            "4194304)\n"
-        << "  --strategy MODE              single|failover|merge (default "
-           "merge)\n"
+        << "  --strategy MODE              single|failover|merge|stripe "
+           "(default merge)\n"
         << "  --playout-mode MODE          rtp-ts|immediate (default rtp-ts)\n"
         << "  --playout-delay-ms N         RTP playout hold relative to fast "
            "leg\n"
@@ -1664,6 +1700,8 @@ struct TxLegState {
     int64_t ready_after_ns = 0;
     uint64_t sessions = 0;
     uint64_t auth_rejects = 0;
+    uint64_t assigned_pkts = 0;
+    uint64_t assigned_bytes = 0;
     uint64_t sent_ok = 0;
     uint64_t sent_bytes = 0;
     uint64_t drop_not_connected = 0;
@@ -1675,9 +1713,12 @@ struct TxLegState {
     SrtLegSnapshot last_snap {};
     std::atomic<bool> needs_close {false};
 
-    void send_packet(const uint8_t* data, size_t len, int64_t now_ns)
+    void send_packet(
+        const uint8_t* data, size_t len, int64_t now_ns, int msgttl_ms)
     {
         std::lock_guard lk(mu);
+        ++assigned_pkts;
+        assigned_bytes += len;
         if (!connected || sock == SRT_INVALID_SOCK) {
             ++drop_not_connected;
             return;
@@ -1687,6 +1728,9 @@ struct TxLegState {
             return;
         }
         SRT_MSGCTRL mc = srt_msgctrl_default;
+        if (msgttl_ms >= 0) {
+            mc.msgttl = msgttl_ms;
+        }
         const int rc = srt_sendmsg2(sock, reinterpret_cast<const char*>(data),
             static_cast<int>(len), &mc);
         if (rc == static_cast<int>(len)) {
@@ -1863,6 +1907,8 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
             o << "{\"event\":\"leg_connected\",\"role\":\"tx\",\"leg\":"
               << leg->id << ",\"session\":" << sess_num
               << ",\"eff_payload\":" << init_snap.eff_payload
+              << ",\"tsbpd_mode\":"
+              << (init_snap.eff_tsbpd_mode ? "true" : "false")
               << ",\"crypto_mode\":" << init_snap.eff_crypto_mode
               << ",\"acp1_active\":"
               << (init_snap.acp1_active ? "true" : "false")
@@ -1996,8 +2042,13 @@ int run_tx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
 
     {
         std::ostringstream o;
-        o << "{\"event\":\"ready\",\"mode\":\"tx\",\"udp_in\":"
-          << json_escape(udp_in.format())
+        o << "{\"event\":\"ready\",\"mode\":\"tx\",\"tx_mode\":"
+          << json_escape(tx_mode_name(cfg.tx_mode))
+          << ",\"weight_a\":" << cfg.weight_a
+          << ",\"weight_b\":" << cfg.weight_b
+          << ",\"tsbpd\":" << (cfg.tsbpd ? "true" : "false")
+          << ",\"msgttl_ms\":" << cfg.msgttl_ms
+          << ",\"udp_in\":" << json_escape(udp_in.format())
           << ",\"payload_size\":" << cfg.payload_size
           << ",\"legs\":" << (leg_b.set ? 2 : 1) << ",\"crypto_mode\":"
           << json_escape(crypto_mode_name(cfg.crypto_mode)) << ",\"peer_auth\":"
@@ -2012,6 +2063,7 @@ int run_tx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
     uint64_t udp_rx_bytes = 0;
     uint64_t drop_oversize = 0;
     uint64_t drop_invalid_rtp = 0;
+    rtp_srt_gw::WeightedSplitter splitter(cfg.weight_a, cfg.weight_b);
     std::array<uint8_t, 65536> buf {};
 
     auto emit_stats = [&](const char* event_name, int64_t now_ns) {
@@ -2024,7 +2076,9 @@ int run_tx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
         auto tx_leg_json = [](TxLegState& st, const SrtLegSnapshot& sn) {
             std::lock_guard lk(st.mu);
             std::ostringstream o;
-            o << "{\"sent_ok\":" << st.sent_ok
+            o << "{\"assigned_pkts\":" << st.assigned_pkts
+              << ",\"assigned_bytes\":" << st.assigned_bytes
+              << ",\"sent_ok\":" << st.sent_ok
               << ",\"sent_bytes\":" << st.sent_bytes
               << ",\"drop_not_connected\":" << st.drop_not_connected
               << ",\"drop_warmup\":" << st.drop_warmup
@@ -2037,6 +2091,11 @@ int run_tx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
         {
             std::ostringstream o;
             o << "{\"event\":\"" << event_name << "\",\"mode\":\"tx\""
+              << ",\"tx_mode\":" << json_escape(tx_mode_name(cfg.tx_mode))
+              << ",\"weight_a\":" << cfg.weight_a
+              << ",\"weight_b\":" << cfg.weight_b
+              << ",\"tsbpd\":" << (cfg.tsbpd ? "true" : "false")
+              << ",\"msgttl_ms\":" << cfg.msgttl_ms
               << ",\"udp_rx_pkts\":" << udp_rx_pkts
               << ",\"udp_rx_bytes\":" << udp_rx_bytes
               << ",\"drop_oversize_payload\":" << drop_oversize
@@ -2051,8 +2110,16 @@ int run_tx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
 
         if (!prom_file.empty()) {
             std::ostringstream p;
-            auto append_leg = [&](const char* lbl, const SrtLegSnapshot& sn) {
-                p << "rtp_srt_gw_tx_leg_connected{leg=\"" << lbl << "\"} "
+            auto append_leg = [&](const char* lbl, TxLegState& st,
+                                  const SrtLegSnapshot& sn) {
+                uint64_t assigned_pkts = 0;
+                {
+                    std::lock_guard lk(st.mu);
+                    assigned_pkts = st.assigned_pkts;
+                }
+                p << "rtp_srt_gw_tx_leg_assigned_packets_total{leg=\"" << lbl
+                  << "\"} " << assigned_pkts << "\n"
+                  << "rtp_srt_gw_tx_leg_connected{leg=\"" << lbl << "\"} "
                   << (sn.connected ? 1 : 0) << "\n"
                   << "rtp_srt_gw_tx_leg_acp1_active{leg=\"" << lbl << "\"} "
                   << ((sn.connected && sn.acp1_active) ? 1 : 0) << "\n"
@@ -2076,9 +2143,9 @@ int run_tx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
               << "rtp_srt_gw_tx_drop_oversize_total " << drop_oversize << "\n"
               << "rtp_srt_gw_tx_drop_invalid_rtp_total " << drop_invalid_rtp
               << "\n";
-            append_leg("a", sa);
+            append_leg("a", st_a, sa);
             if (leg_b.set) {
-                append_leg("b", sb);
+                append_leg("b", st_b, sb);
             }
             write_atomic_file(prom_file, p.str());
         }
@@ -2123,10 +2190,16 @@ int run_tx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
                         buf.data(), len, strict_mpegts)
                         .valid) {
                     ++drop_invalid_rtp;
+                } else if (cfg.tx_mode == TxMode::weighted_split && leg_b.set) {
+                    if (splitter.next_leg() == 0) {
+                        st_a.send_packet(buf.data(), len, now, cfg.msgttl_ms);
+                    } else {
+                        st_b.send_packet(buf.data(), len, now, cfg.msgttl_ms);
+                    }
                 } else {
-                    st_a.send_packet(buf.data(), len, now);
+                    st_a.send_packet(buf.data(), len, now, cfg.msgttl_ms);
                     if (leg_b.set) {
-                        st_b.send_packet(buf.data(), len, now);
+                        st_b.send_packet(buf.data(), len, now, cfg.msgttl_ms);
                     }
                 }
             }
@@ -2365,6 +2438,8 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
                 o << "{\"event\":\"leg_connected\",\"role\":\"rx\",\"leg\":"
                   << st->id << ",\"session\":" << init_snap.sessions
                   << ",\"eff_payload\":" << init_snap.eff_payload
+                  << ",\"tsbpd_mode\":"
+                  << (init_snap.eff_tsbpd_mode ? "true" : "false")
                   << ",\"crypto_mode\":" << init_snap.eff_crypto_mode
                   << ",\"acp1_active\":"
                   << (init_snap.acp1_active ? "true" : "false")
@@ -2463,6 +2538,7 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
           << ",\"playout_mode\":"
           << json_escape(rtp_srt_gw::playout_mode_name(ecfg.playout_mode))
           << ",\"playout_delay_ms\":" << ecfg.playout_delay_ms
+          << ",\"tsbpd\":" << (cfg.tsbpd ? "true" : "false")
           << ",\"udp_out\":" << json_escape(udp_out.format())
           << ",\"payload_size\":" << cfg.payload_size
           << ",\"legs\":" << (use_b ? 2 : 1) << ",\"crypto_mode\":"
@@ -2691,6 +2767,7 @@ int main(int argc, char** argv)
         rtp_srt_gw::EngineConfig ecfg {};
         bool playout_delay_explicit = false;
         bool hold_ms_explicit = false;
+        bool weights_explicit = false;
 
         for (int i = 2; i < argc; ++i) {
             const std::string a = argv[i];
@@ -2753,6 +2830,33 @@ int main(int argc, char** argv)
                 cfg.maxbw_include_ipudp = true;
             } else if (a == "--dont-fragment") {
                 cfg.dont_fragment = true;
+            } else if (a == "--tsbpd") {
+                const auto v = need();
+                if (v == "on") {
+                    cfg.tsbpd = true;
+                } else if (v == "off") {
+                    cfg.tsbpd = false;
+                } else {
+                    throw std::runtime_error("--tsbpd must be on or off");
+                }
+            } else if (a == "--msgttl-ms") {
+                cfg.msgttl_ms = std::stoi(need());
+            } else if (a == "--tx-mode") {
+                const auto v = need();
+                if (v == "duplicate") {
+                    cfg.tx_mode = TxMode::duplicate;
+                } else if (v == "weighted-split") {
+                    cfg.tx_mode = TxMode::weighted_split;
+                } else {
+                    throw std::runtime_error(
+                        "--tx-mode must be duplicate or weighted-split");
+                }
+            } else if (a == "--weight-a") {
+                cfg.weight_a = std::stoi(need());
+                weights_explicit = true;
+            } else if (a == "--weight-b") {
+                cfg.weight_b = std::stoi(need());
+                weights_explicit = true;
             } else if (a == "--conn-timeout-ms") {
                 cfg.conn_timeout_ms = std::stoi(need());
             } else if (a == "--peer-idle-timeout-ms") {
@@ -2860,6 +2964,8 @@ int main(int argc, char** argv)
                     ecfg.strategy = rtp_srt_gw::Strategy::failover;
                 } else if (v == "merge") {
                     ecfg.strategy = rtp_srt_gw::Strategy::merge;
+                } else if (v == "stripe") {
+                    ecfg.strategy = rtp_srt_gw::Strategy::stripe;
                 } else {
                     throw std::runtime_error("invalid --strategy: " + v);
                 }
@@ -2976,6 +3082,13 @@ int main(int argc, char** argv)
         } else if (cfg.crypto_mode_explicit && !any_passphrase) {
             throw std::runtime_error(
                 "--crypto-mode requires --passphrase-env or --peer-auth");
+        }
+        if (!cfg.tsbpd
+            && (cfg.crypto_mode == CryptoMode::gcm
+                || cfg.peer_auth != PeerAuthMode::off)) {
+            throw std::runtime_error(
+                "--tsbpd off is incompatible with AES-GCM / --peer-auth (use "
+                "cleartext or --crypto ctr for --tsbpd off benchmarks)");
         }
 
         // Validate compile-time feature availability upfront (fail closed).
@@ -3130,6 +3243,27 @@ int main(int argc, char** argv)
 
         if (cfg.mss < 76 || cfg.mss > 1500) {
             throw std::runtime_error("--mss must be 76..1500");
+        }
+        if (cfg.msgttl_ms < -1 || cfg.msgttl_ms > 60000) {
+            throw std::runtime_error("--msgttl-ms must be -1 or 0..60000");
+        }
+        if (cfg.weight_a < 1 || cfg.weight_a > 10000 || cfg.weight_b < 1
+            || cfg.weight_b > 10000) {
+            throw std::runtime_error(
+                "--weight-a and --weight-b must be 1..10000");
+        }
+        if (cfg.tx_mode == TxMode::weighted_split) {
+            if (mode != "tx") {
+                throw std::runtime_error(
+                    "--tx-mode weighted-split is valid only in tx mode");
+            }
+            if (!leg_b.set) {
+                throw std::runtime_error(
+                    "--tx-mode weighted-split requires --leg-b");
+            }
+        } else if (weights_explicit) {
+            throw std::runtime_error(
+                "--weight-a / --weight-b require --tx-mode weighted-split");
         }
         if (cfg.conn_timeout_ms < 100 || cfg.peer_idle_timeout_ms < 0
             || cfg.reconnect_delay_ms < 0 || cfg.listener_warmup_ms < 0

@@ -179,6 +179,8 @@ def run_dual_transfer(
     playout_mode: str = "rtp-ts",
     playout_delay_ms: int = 60,
     hold_ms: int = 120,
+    strategy: str = "merge",
+    expect_duplicates: bool | None = None,
     leg_a_v6: bool = False,
     leg_b_v6: bool = False,
     udp_v6: bool = False,
@@ -213,7 +215,7 @@ def run_dual_transfer(
         "--leg-b", f"listener:{host_b}:{port_b}",
         "--payload-size", str(payload_size),
         "--latency-ms", "60",
-        "--strategy", "merge",
+        "--strategy", strategy,
         "--playout-mode", playout_mode,
         "--playout-delay-ms", str(playout_delay_ms),
         "--hold-ms", str(hold_ms),
@@ -306,8 +308,13 @@ def run_dual_transfer(
         assert merge["emitted_total"] == pkt_count, merge
         assert merge["missing_skipped_total"] == 0, merge
         assert merge["payload_conflict_count"] == 0, merge
-        if expect_both_connected:
+        want_dups = (expect_both_connected and strategy == "merge") if expect_duplicates is None else expect_duplicates
+        if want_dups:
             assert merge["duplicates_suppressed"] == pkt_count, merge
+        elif strategy == "stripe":
+            assert merge["duplicates_suppressed"] == 0, merge
+            assert merge["merge_recovered_from_a"] == 0, merge
+            assert merge["merge_recovered_from_b"] == 0, merge
         return tx_done, rx_done, rx_times
     except Exception:
         if tx is not None:
@@ -348,6 +355,27 @@ def run_cli_validation_checks(gateway: Path) -> None:
         "tx", "--udp-in", "127.0.0.1:5000", "--leg-a", "caller:[::1]:19001",
         "--payload-size", "1437",
     ], "exceeds ceiling")
+    # Phase B CLI validation: weighted-split requires --leg-b, weights require weighted-split, --tsbpd / --msgttl-ms bounds
+    expect_fail([
+        "tx", "--udp-in", "127.0.0.1:5000", "--leg-a", "caller:127.0.0.1:19001",
+        "--tx-mode", "weighted-split",
+    ], "requires --leg-b")
+    expect_fail([
+        "tx", "--udp-in", "127.0.0.1:5000", "--leg-a", "caller:127.0.0.1:19001",
+        "--leg-b", "caller:127.0.0.1:19002", "--weight-a", "70",
+    ], "require --tx-mode weighted-split")
+    expect_fail([
+        "tx", "--udp-in", "127.0.0.1:5000", "--leg-a", "caller:127.0.0.1:19001",
+        "--tsbpd", "bogus",
+    ], "--tsbpd")
+    expect_fail([
+        "tx", "--udp-in", "127.0.0.1:5000", "--leg-a", "caller:127.0.0.1:19001",
+        "--msgttl-ms", "-2",
+    ], "--msgttl-ms")
+    expect_fail([
+        "tx", "--udp-in", "127.0.0.1:5000", "--leg-a", "caller:127.0.0.1:19001",
+        "--tsbpd", "off", "--crypto", "gcm", "--passphrase-env", "RW_UNUSED",
+    ], "incompatible with AES-GCM")
 
 
 def run_dead_leg_checks(gateway: Path) -> None:
@@ -425,6 +453,36 @@ def run_loopback_suite(gateway: Path) -> None:
                 playout_mode="rtp-ts", playout_delay_ms=80, hold_ms=120,
                 leg_a_v6=False, leg_b_v6=True, udp_v6=False,
             )
+
+        # 4. Phase B static weighted load sharing (70/30 split + RX stripe)
+        tx_sp, rx_sp, _ = run_dual_transfer(
+            gateway, gateway,
+            ts_pkts=7, payload_size=1328, pkt_count=100,
+            strategy="stripe",
+            playout_mode="rtp-ts", playout_delay_ms=100, hold_ms=150,
+            extra_tx=["--tx-mode", "weighted-split", "--weight-a", "70", "--weight-b", "30"],
+            extra_rx=["--latency-a-ms", "50", "--latency-b-ms", "100"],
+        )
+        assert tx_sp["tx_mode"] == "weighted-split", tx_sp
+        assert tx_sp["leg_a"]["assigned_pkts"] == 70, tx_sp
+        assert tx_sp["leg_b"]["assigned_pkts"] == 30, tx_sp
+        assert rx_sp["merge"]["strategy"] == "stripe", rx_sp
+        assert rx_sp["merge"]["emitted_leg_a"] == 70, rx_sp
+        assert rx_sp["merge"]["emitted_leg_b"] == 30, rx_sp
+
+        # 5. Phase B explicit Gate C lab switch: --tsbpd off --msgttl-ms 250 + weighted-split 50/50
+        tx_not, rx_not, _ = run_dual_transfer(
+            gateway, gateway,
+            ts_pkts=7, payload_size=1328, pkt_count=80,
+            strategy="stripe",
+            playout_mode="rtp-ts", playout_delay_ms=80, hold_ms=140,
+            extra_tx=["--tx-mode", "weighted-split", "--tsbpd", "off", "--msgttl-ms", "250"],
+            extra_rx=["--tsbpd", "off"],
+        )
+        assert tx_not["tsbpd"] is False and tx_not["msgttl_ms"] == 250, tx_not
+        assert tx_not["leg_a"]["srt"]["tsbpd_mode"] is False, tx_not
+        assert rx_not["leg_a"]["tsbpd_mode"] is False, rx_not
+        assert rx_not["merge"]["emitted_leg_a"] == 40 and rx_not["merge"]["emitted_leg_b"] == 40, rx_not
 
 
 def run_peer_auth_suite(gateway: Path, keygen: Path) -> None:
@@ -729,6 +787,17 @@ def main() -> int:
             extra_rx=["--passphrase-env", "RW_INTEROP_PASS"],
             env_tx=env, env_rx=env,
         )
+        # Phase B interop: static weighted-split 50/50 + stripe + --tsbpd off --msgttl-ms 250
+        tx_is, rx_is, _ = run_dual_transfer(
+            args.tx_bin, args.rx_bin,
+            ts_pkts=7, payload_size=1328, pkt_count=80,
+            strategy="stripe",
+            playout_mode="rtp-ts", playout_delay_ms=80, hold_ms=140,
+            extra_tx=["--tx-mode", "weighted-split", "--tsbpd", "off", "--msgttl-ms", "250"],
+            extra_rx=["--tsbpd", "off"],
+        )
+        assert tx_is["leg_a"]["assigned_pkts"] == 40 and tx_is["leg_b"]["assigned_pkts"] == 40, tx_is
+        assert rx_is["merge"]["emitted_leg_a"] == 40 and rx_is["merge"]["emitted_leg_b"] == 40, rx_is
         print("INTEROP_RTP_GATEWAY PASS")
         return 0
 

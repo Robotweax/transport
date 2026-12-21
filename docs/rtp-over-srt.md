@@ -318,6 +318,39 @@ The gateway exits `0` on a signal, or when every leg has finished with
 leg cannot be set up (for example a bind failure); and `3` on an
 authentication rejection with `--fail-on-auth-reject`.
 
+### Static weighted load sharing (`--tx-mode weighted-split` / `--strategy stripe`)
+
+In addition to redundant duplication (`--tx-mode duplicate`, `--strategy merge`),
+the gateway supports purely static, deterministic packet striping across two
+independent SRT legs for bandwidth pooling without duplicating wire traffic:
+
+- **Sender (`tx`):** `--tx-mode weighted-split --weight-a N --weight-b M`
+  assigns each incoming RTP datagram to exactly one SRT leg using a smooth
+  weighted round-robin schedule (for example `50/50` or `70/30`). There is no
+  adaptive RTT/loss/congestion scheduler and no cross-link repair: if one leg
+  drops or disconnects, that leg's assigned packets are lost rather than
+  rescheduled onto the peer leg. Use `duplicate` + `merge` when path-outage
+  resilience is required; use `weighted-split` + `stripe` when aggregate
+  capacity across two bounded links is the goal.
+- **Receiver (`rx`):** `--strategy stripe` uses the same `(generation,
+  extended_rtp_seq)` reorder buffer, exact-byte conflict ring, and `90 kHz`
+  `RtpPlayoutClock` (`--playout-mode rtp-ts`) to reassemble both legs into a
+  single ordered, CBR-paced UDP output stream. Unlike `merge`, `stripe` keeps
+  non-duplicated accounting (`merge_recovered_from_a/b` remains `0`) and allows
+  `--reanchor confirm` to confirm a sender restart over bounded non-consecutive
+  sequence steps (up to `16`) if one leg is unavailable during the restart.
+- **Explicit `TSBPD` lab benchmark switch (`--tsbpd off --msgttl-ms N`):**
+  Production deployments should keep the default `--tsbpd on`
+  (`SRTO_TSBPDMODE=true`, `SRTO_TLPKTDROP=true`). For controlled Gate C
+  experiments comparing per-leg SRT TSBPD against relying solely on the outer
+  RTP playout clock, `--tsbpd off` disables both `SRTO_TSBPDMODE` and
+  `SRTO_TLPKTDROP` on both ends, and `--msgttl-ms N` sets
+  `SRT_MSGCTRL.msgttl` on TX `srt_sendmsg2` calls to bound sender retransmission
+  lifetime. Because AES-GCM (and therefore P-256 and v2-KEM Peer Authentication)
+  requires `SRTO_TSBPDMODE=true` in SRT Live mode, `--tsbpd off` fails closed
+  when combined with `--crypto gcm` or `--peer-auth` and applies only to
+  cleartext or `--crypto ctr` benchmark comparisons.
+
 ### Security, dual-stack, and operational controls
 
 - **Encryption, P-256 Peer Authentication, and post-quantum v2-KEM:** The
