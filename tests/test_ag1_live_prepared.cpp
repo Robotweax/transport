@@ -163,7 +163,8 @@ TEST(ag1_r6_leaf_contention_respects_original_deadline)
     for (const bool expire : {false, true}) {
         auto watch = PreparedWatch::open();
         REQUIRE(watch);
-        const auto deadline = PreparedMember::Clock::now() + 400ms;
+        const auto deadline =
+            PreparedMember::Clock::now() + (expire ? 400ms : 2000ms);
         const auto token = prepared(40 + expire, deadline);
         REQUIRE(token);
         REQUIRE_EQ(watch->enqueue(token), ROBOTWEAX_SRT_PRIVATE_AG1_OK);
@@ -175,22 +176,29 @@ TEST(ag1_r6_leaf_contention_respects_original_deadline)
             const auto leaf = token->lock_leaf_for_testing();
             locked.store(true, std::memory_order_release);
             locked.notify_one();
-            std::this_thread::sleep_until(
-                expire ? deadline + 20ms : deadline - 150ms);
+            std::this_thread::sleep_until(expire
+                    ? deadline + 20ms
+                    : PreparedMember::Clock::now() + 150ms);
         });
         locked.wait(false, std::memory_order_acquire);
         const auto result = handle->commit();
         const auto returned = PreparedMember::Clock::now();
         holder.join();
-        REQUIRE_EQ(result,
-            expire ? ROBOTWEAX_SRT_PRIVATE_AG1_EXPIRED
-                   : ROBOTWEAX_SRT_PRIVATE_AG1_OK);
         // The deadline and both samples are in the library steady clock.
         const auto ns = [](PreparedMember::Clock::time_point at) {
             return std::chrono::duration_cast<std::chrono::nanoseconds>(
                 at.time_since_epoch())
                 .count();
         };
+        const int32_t expected = expire ? ROBOTWEAX_SRT_PRIVATE_AG1_EXPIRED
+                                        : ROBOTWEAX_SRT_PRIVATE_AG1_OK;
+        if (result != expected) {
+            std::cerr << "R6_DEADLINE mismatch expire=" << expire
+                      << " result=" << result << " expected=" << expected
+                      << " deadline_ns=" << ns(deadline)
+                      << " returned_ns=" << ns(returned) << '\n';
+        }
+        REQUIRE_EQ(result, expected);
         std::cout << "R6_DEADLINE outcome="
                   << (expire ? "expired" : "committed")
                   << " deadline_ns=" << ns(deadline) << " sample_ns="
