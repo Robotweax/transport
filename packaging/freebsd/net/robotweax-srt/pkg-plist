@@ -10,7 +10,7 @@ lib/cmake/RobotweaxSRT/RobotweaxSRTTargets-%%CMAKE_BUILD_TYPE%%.cmake
 lib/cmake/RobotweaxSRT/RobotweaxSRTTargets.cmake
 lib/librobotweax-srt.so
 lib/librobotweax-srt.so.1
-lib/librobotweax-srt.so.1.0.0
+lib/librobotweax-srt.so.1.0.1
 libdata/pkgconfig/robotweax-srt.pc
-%%DATADIR%%/abi/robotweax-srt-1.0.0.txt
+%%DATADIR%%/abi/robotweax-srt-1.0.1.txt
 %%DATADIR%%/abi/robotweax-srt-development.txt
