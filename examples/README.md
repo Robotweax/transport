@@ -30,14 +30,17 @@ statistics and opt-in reconnect. It does not transcode or promise lossless resta
 
 The [RTP over SRT guide](../docs/rtp-over-srt.md) describes
 `robotweax_srt_rtp_gateway tx` and `robotweax_srt_rtp_gateway rx` for
-redundant RFC 2250 §2 RTP/MPEG-TS carriage over two independent SRT Live
-sessions. The gateway duplicates incoming RTP datagrams across two legs on the
-sender. On the receiver it merges by `(generation, extended_rtp_seq)` with a
-default `90 kHz` RTP-timestamp playout clock (`--playout-mode rtp-ts`). It
-supports dual-stack IPv4/IPv6, AES-CTR/GCM, P-256 and post-quantum v2-KEM Peer
-Authentication with ACP1, per-leg latency/bandwidth/binding overrides,
-`SRTO_ROBOTWEAX_DONTFRAG`, and wire-budget pacing and telemetry. It builds
-against both Robotweax Transport and unmodified Haivision SRT `v1.5.7`.
+redundant or statically striped RFC 2250 §2 RTP/MPEG-TS carriage over two
+independent SRT Live sessions. The sender either duplicates incoming RTP
+datagrams across both legs (`--tx-mode duplicate`) or splits them statically
+with smooth weighted round-robin (`--tx-mode weighted-split`). On the receiver
+it reassembles by `(generation, extended_rtp_seq)` (`--strategy merge` or
+`stripe`) with a default `90 kHz` RTP-timestamp playout clock (`--playout-mode
+rtp-ts`). It supports dual-stack IPv4/IPv6, AES-CTR/GCM, P-256 and post-quantum
+v2-KEM Peer Authentication with ACP1, per-leg latency/bandwidth/binding
+overrides, `SRTO_ROBOTWEAX_DONTFRAG`, wire-budget pacing and telemetry, and an
+explicit `--tsbpd off --msgttl-ms N` benchmark switch. It builds against both
+Robotweax Transport and unmodified Haivision SRT `v1.5.7`.
 
 ## Build the networked examples
 
