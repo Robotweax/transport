@@ -2174,6 +2174,15 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             set_tests_properties(robotweax_srt_peer_auth_v2_udp_bridge_tests
                 PROPERTIES TIMEOUT 90
                 LABELS "example;integration;encryption;experimental;peerauth-v2")
+            add_test(NAME robotweax_srt_peer_auth_v2_rtp_gateway_tests
+                COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/examples/test_rtp_gateway.py
+                    --gateway $<TARGET_FILE:robotweax_srt_rtp_gateway>
+                    --keygen $<TARGET_FILE:robotweax_srt_peer_auth_keygen>
+                    --peer-auth-v2-only)
+            set_tests_properties(robotweax_srt_peer_auth_v2_rtp_gateway_tests
+                PROPERTIES TIMEOUT 90
+                LABELS "example;integration;encryption;experimental;peerauth-v2")
         endif()
         add_test(NAME robotweax_srt_rtp_merge_engine_tests
             COMMAND $<TARGET_FILE:robotweax_srt_rtp_merge_engine_tests>)

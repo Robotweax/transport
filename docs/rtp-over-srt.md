@@ -37,9 +37,11 @@ dual-path merge pattern.
   resilience CTests on both default and (then-available) minimal `AEAD=OFF`
   builds, plus standalone compilation and bidirectional cleartext/AES-CTR
   loopback interop against unmodified Haivision SRT `v1.5.7`. In `1.0.0`,
-  AES-GCM, ACP1, and P-256 PeerAuth are unconditionally compiled in, and
+  AES-GCM, ACP1, and P-256 PeerAuth are unconditionally compiled in,
   `--reanchor confirm` recovers from same-SSRC sequence-base restarts in both
-  `merge` and `failover` modes.
+  `merge` and `failover` modes, and post-quantum hybrid PEERAUTH v2-KEM
+  (`v2-x25519-mlkem768`, `v2-p384-mlkem1024`) is supported on builds with
+  `ROBOTWEAX_SRT_ENABLE_PQC=ON` (OpenSSL `>= 3.5`).
 
 All single-leg and dual-path Gate A/B Docker tests to date used unencrypted,
 non-FEC, constant-bitrate H.264/AAC MPEG-TS (`20 Mbit/s` CBR, `90 kHz` RTP
@@ -57,9 +59,9 @@ This document does **not** claim:
   sharing, or encrypted full-matrix Docker Gate B / multi-host WAN runs
   (encryption and P-256 Peer Authentication coverage is currently loopback
   verification); or
-- an independent third-party cryptographic audit of `v0.5.0` Peer
-  Authentication or AES-GCM (the `v0.5.0` security review was performed by the
-  project owner; an independent external audit is planned).
+- an independent third-party cryptographic audit of `1.0.x` Peer
+  Authentication (P-256 or v2-KEM) or AES-GCM (security reviews to date were
+  performed by the project owner; an independent external audit is planned).
 
 ## 1. Single-leg carriage contract
 
@@ -188,7 +190,7 @@ behaviors, which were verified across `v0.3.7` and `v0.5.0` (noting where
 | Negotiated reduced `MSS = 1280` vs `PAYLOADSIZE = 1328` | Clamps readback to `1,236 B`; rejects `1,237`/`1,328 B` with `SRT_EINVALMSGAPI` (`5009`) | Keeps readback at `1,328 B`; rejects `1,237`/`1,328 B` with `SRT_ELARGEMSG` (`5012`) | Neither splits Live messages |
 | Listener sends immediately after `srt_accept()` to remote Caller | `0` packet-0 drops when Robotweax is caller | Haivision **as caller** drops immediate packet 0 (`rtx=1` in continuous streams; lost in single-packet probes) | Wait `~25 ms` after `srt_accept()` before sparse/single-packet sends |
 | `0`-byte `srt_sendmsg2` | Returns `0` on a connected single socket (matches `v1.5.7`; `0.5.x` failed with `SRT_EINVPARAM`; authenticated `GROUP_BOUND` groups still reject `0`-byte messages with `SRT_EINVALMSGAPI`) | Returns `0` | Never transmit empty Live messages |
-| `SRTO_MSS > 1500` | Rejected (fixed receive storage ceiling is `1,500 B`) | Accepted | Do not configure jumbo MSS with Robotweax Transport `0.5.x` |
+| `SRTO_MSS > 1500` | Rejected (fixed receive storage ceiling is `1,500 B`) | Accepted | Do not configure jumbo MSS with Robotweax Transport `0.5.x` or `1.0.x` |
 
 ## 4. Dual-path RTP merge pattern (external adapter)
 
@@ -318,22 +320,30 @@ authentication rejection with `--fail-on-auth-reject`.
 
 ### Security, dual-stack, and operational controls
 
-- **Encryption and P-256 Peer Authentication:** The gateway supports cleartext,
-  AES-CTR (`--crypto ctr --passphrase-env VAR`), AES-GCM (`--crypto gcm`), and P-256
-  Peer Authentication (`--peer-auth hybrid-psk|passwordless` with
+- **Encryption, P-256 Peer Authentication, and post-quantum v2-KEM:** The
+  gateway supports cleartext, AES-CTR (`--crypto ctr --passphrase-env VAR`),
+  AES-GCM (`--crypto gcm`), P-256 Peer Authentication
+  (`--peer-auth hybrid-psk|passwordless`), and post-quantum hybrid PEERAUTH
+  v2-KEM (`--peer-auth v2-x25519-mlkem768|v2-p384-mlkem1024`, optional
+  `32..64`-byte `--passphrase-env`, raw/hex single pin or `sim-binding-set-2`
+  trusted file on `ROBOTWEAX_SRT_ENABLE_PQC=ON` OpenSSL `>= 3.5` builds) with
   `--peer-auth-key-file` or `--peer-auth-key-env`, plus
-  `--peer-auth-trusted-file` or per-leg `--peer-auth-trusted-a/b`). On
+  `--peer-auth-trusted-file` or per-leg `--peer-auth-trusted-a/b`. On
   connect, the gateway reads back `SRTO_CRYPTOMODE`,
-  `SRTO_ROBOTWEAX_ACP1_ACTIVE`, and a non-secret 8-byte hex fingerprint of
-  `SRTO_ROBOTWEAX_PEERAUTH_PEER` into JSON telemetry and Prometheus metrics
-  (`--prom-file`).
+  `SRTO_ROBOTWEAX_ACP1_ACTIVE`, `SRTO_ROBOTWEAX_PEERAUTH_PEER` (8-byte hex
+  `peer_key_fp` for P-256), and `SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID`
+  (64-hex `peer_key_id` plus 16-hex `peer_key_fp` for v2-KEM) into JSON
+  telemetry and Prometheus metrics (`--prom-file`).
 - **Auth-rejection resilience:** If one leg receives a hard authentication or
   policy rejection (`SRT_REJ_BADSECRET`, `SRT_REJ_UNSECURE`, `SRT_REJ_CRYPTO`,
   `SRT_REJ_FILTER`, `SRT_REJ_PEER`, or signer rejection), the gateway keeps
   running so the healthy leg continues delivering media, emits a structured
   `alarm_auth_rejected` JSON line on `stderr`, and retries the rejected leg
   with exponential backoff (`1..30 s`). Pass `--fail-on-auth-reject` in CI or
-  provisioning checks to exit immediately with code `3` instead.
+  provisioning checks to exit immediately with code `3` instead. For PEERAUTH
+  v2-KEM, listeners silently discard invalid or untrusted callers before
+  admission (DoS hardening), so an untrusted leg times out with `SRT_ENOSERVER`
+  while the healthy leg continues delivering media.
 - **Dual-stack IPv4/IPv6, multicast, and per-leg tuning:** Both UDP edges and
   SRT legs accept IPv4 and bracketed IPv6 (`[addr]:port`), UDP multicast
   (`--udp-iface`, `--udp-ttl`), and independent per-leg overrides
