@@ -34,10 +34,10 @@ redundant RFC 2250 §2 RTP/MPEG-TS carriage over two independent SRT Live
 sessions. The gateway duplicates incoming RTP datagrams across two legs on the
 sender. On the receiver it merges by `(generation, extended_rtp_seq)` with a
 default `90 kHz` RTP-timestamp playout clock (`--playout-mode rtp-ts`). It
-supports dual-stack IPv4/IPv6, AES-CTR/GCM, P-256 Peer Authentication with ACP1,
-per-leg latency/bandwidth/binding overrides, `SRTO_ROBOTWEAX_DONTFRAG`, and
-`v0.5.2` wire-budget pacing and telemetry. It builds against both Robotweax
-Transport and unmodified Haivision SRT `v1.5.7`.
+supports dual-stack IPv4/IPv6, AES-CTR/GCM, P-256 and post-quantum v2-KEM Peer
+Authentication with ACP1, per-leg latency/bandwidth/binding overrides,
+`SRTO_ROBOTWEAX_DONTFRAG`, and wire-budget pacing and telemetry. It builds
+against both Robotweax Transport and unmodified Haivision SRT `v1.5.7`.
 
 ## Build the networked examples
 

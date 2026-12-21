@@ -2866,11 +2866,12 @@ jobs:
             robotweax_srt_peer_auth_v2_live_tests \
             robotweax_srt_peer_auth_keygen \
             robotweax_srt_udp_bridge \
+            robotweax_srt_rtp_gateway \
             robotweax_srt_peer_auth_v2_kem_benchmark
           ./build-peerauth-v2/robotweax_srt_peer_auth_v2_kem_benchmark --iterations 100
           ctest --test-dir build-peerauth-v2 -C Release \
             --no-tests=error --output-on-failure \
-            -R "^robotweax_srt_peer_auth_(v2_(kat|handshake|allocation|runtime|live|udp_bridge)|keygen)_tests$"
+            -R "^robotweax_srt_peer_auth_(v2_(kat|handshake|allocation|runtime|live|udp_bridge|rtp_gateway)|keygen)_tests$"
       - name: Run targeted Hybrid control gates and soak (Unix)
         if: runner.os != 'Windows'
         shell: bash

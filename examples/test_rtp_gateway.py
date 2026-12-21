@@ -573,6 +573,134 @@ def run_peer_auth_suite(gateway: Path, keygen: Path) -> None:
             rx_p.kill()
 
 
+def run_peer_auth_v2_suite(gateway: Path, keygen: Path) -> None:
+    def gen_v2_pair(root: Path, name: str, suite_cli: str) -> tuple[Path, Path, dict]:
+        kp = root / f"{name}.key"
+        pp = root / f"{name}.pub"
+        res = subprocess.run(
+            [str(keygen), "generate", "--suite", suite_cli,
+             "--key-out", str(kp), "--pub-out", str(pp), "--json"],
+            capture_output=True, text=True, timeout=15, check=True,
+        )
+        return kp, pp, json.loads(res.stdout)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        tx_k768, tx_p768, tx_m768 = gen_v2_pair(root, "tx768", "x25519-mlkem768")
+        rx_k768, rx_p768, rx_m768 = gen_v2_pair(root, "rx768", "x25519-mlkem768")
+        _, decoy_p768, _ = gen_v2_pair(root, "decoy768", "x25519-mlkem768")
+
+        tx_k1024, tx_p1024, tx_m1024 = gen_v2_pair(root, "tx1024", "p384-mlkem1024")
+        rx_k1024, rx_p1024, rx_m1024 = gen_v2_pair(root, "rx1024", "p384-mlkem1024")
+
+        # Validate v2 CLI bounds: GCM ceiling (1441 rejected), CTR rejected, PSK length (31/65 rejected)
+        for bad_args, extra_env, substr in (
+            (["tx", "--udp-in", "127.0.0.1:5000", "--leg-a", "caller:127.0.0.1:19001",
+              "--payload-size", "1441", "--peer-auth", "v2-x25519-mlkem768",
+              "--peer-auth-key-file", str(tx_k768), "--peer-auth-trusted-file", str(rx_p768)],
+             {}, "exceeds ceiling 1440"),
+            (["tx", "--udp-in", "127.0.0.1:5000", "--leg-a", "caller:127.0.0.1:19001",
+              "--crypto", "ctr", "--peer-auth", "v2-x25519-mlkem768",
+              "--peer-auth-key-file", str(tx_k768), "--peer-auth-trusted-file", str(rx_p768)],
+             {}, "--crypto-mode gcm"),
+            (["rx", "--udp-out", "127.0.0.1:5004", "--leg-a", "listener:127.0.0.1:19001",
+              "--peer-auth", "v2-p384-mlkem1024", "--passphrase-env", "RW_V2_BAD_PSK",
+              "--peer-auth-key-file", str(rx_k1024), "--peer-auth-trusted-file", str(tx_p1024)],
+             {"RW_V2_BAD_PSK": "x" * 31}, "32..64 bytes"),
+            (["rx", "--udp-out", "127.0.0.1:5004", "--leg-a", "listener:127.0.0.1:19001",
+              "--peer-auth", "v2-p384-mlkem1024", "--passphrase-env", "RW_V2_BAD_PSK",
+              "--peer-auth-key-file", str(rx_k1024), "--peer-auth-trusted-file", str(tx_p1024)],
+             {"RW_V2_BAD_PSK": "x" * 65}, "32..64 bytes"),
+        ):
+            r = subprocess.run(
+                [str(gateway), *bad_args],
+                env={**os.environ, **extra_env},
+                capture_output=True, text=True, timeout=5,
+            )
+            assert r.returncode == 1 and substr in r.stderr, (bad_args, r.returncode, r.stderr)
+
+        # 1. Dual-leg v2-x25519-mlkem768 (7-TS 1328 B, DF + wire pacing + 16-bit seq rollover)
+        tx_done, rx_done, _ = run_dual_transfer(
+            gateway, gateway,
+            ts_pkts=7, payload_size=1328, pkt_count=80, start_seq=65500,
+            playout_mode="rtp-ts", playout_delay_ms=80, hold_ms=120,
+            extra_tx=[
+                "--peer-auth", "v2-x25519-mlkem768",
+                "--peer-auth-key-file", str(tx_k768),
+                "--peer-auth-trusted-file", str(rx_p768),
+                "--dont-fragment",
+                "--maxbw", "6000000",
+                "--maxbw-include-ipudp",
+            ],
+            extra_rx=[
+                "--peer-auth", "v2-x25519-mlkem768",
+                "--peer-auth-key-file", str(rx_k768),
+                "--peer-auth-trusted-file", str(tx_p768),
+                "--dont-fragment",
+            ],
+        )
+        assert rx_done["leg_a"]["acp1_active"] is True, rx_done
+        assert rx_done["leg_b"]["acp1_active"] is True, rx_done
+        assert rx_done["leg_a"]["crypto_mode"] == 2, rx_done
+        assert rx_done["leg_a"]["peer_key_id"] == tx_m768["key_id"], rx_done
+        assert rx_done["leg_b"]["peer_key_id"] == tx_m768["key_id"], rx_done
+        assert tx_done["leg_a"]["srt"]["peer_key_id"] == rx_m768["key_id"], tx_done
+        assert tx_done["leg_a"]["srt"]["peer_key_fp"] == rx_m768["key_id"][:16], tx_done
+
+        # 2. Dual-leg v2-p384-mlkem1024 + optional PSK + hex key from env + 6-TS 1140 B
+        env = os.environ.copy()
+        env["RW_V2_PSK"] = "rtp-gateway-peerauth-v2-p384-mlkem1024-psk"
+        env["RW_V2_TX_KEY"] = tx_k1024.read_bytes().hex()
+        tx_1024, rx_1024, _ = run_dual_transfer(
+            gateway, gateway,
+            ts_pkts=6, payload_size=1140, pkt_count=60,
+            playout_mode="rtp-ts", playout_delay_ms=60, hold_ms=100,
+            extra_tx=[
+                "--peer-auth", "v2-p384-mlkem1024",
+                "--passphrase-env", "RW_V2_PSK",
+                "--peer-auth-key-env", "RW_V2_TX_KEY",
+                "--peer-auth-trusted-file", str(rx_p1024),
+            ],
+            extra_rx=[
+                "--peer-auth", "v2-p384-mlkem1024",
+                "--passphrase-env", "RW_V2_PSK",
+                "--peer-auth-key-file", str(rx_k1024),
+                "--peer-auth-trusted-file", str(tx_p1024),
+            ],
+            env_tx=env, env_rx=env,
+        )
+        assert rx_1024["leg_a"]["acp1_active"] is True, rx_1024
+        assert rx_1024["leg_b"]["acp1_active"] is True, rx_1024
+        assert rx_1024["leg_a"]["peer_key_id"] == tx_m1024["key_id"], rx_1024
+        assert tx_1024["leg_a"]["srt"]["peer_key_id"] == rx_m1024["key_id"], tx_1024
+
+        # 3. Single-bad-leg v2-KEM resilience: Leg A valid, Leg B untrusted pin.
+        # Listener silently discards invalid v2 setup; Leg A must deliver 100%.
+        tx_res, rx_res, _ = run_dual_transfer(
+            gateway, gateway,
+            ts_pkts=7, payload_size=1328, pkt_count=60,
+            playout_mode="rtp-ts", playout_delay_ms=60, hold_ms=100,
+            extra_tx=[
+                "--conn-timeout-ms", "1000",
+                "--peer-auth", "v2-x25519-mlkem768",
+                "--peer-auth-key-file", str(tx_k768),
+                "--peer-auth-trusted-a", str(rx_p768),
+                "--peer-auth-trusted-b", str(decoy_p768),
+            ],
+            extra_rx=[
+                "--peer-auth", "v2-x25519-mlkem768",
+                "--peer-auth-key-file", str(rx_k768),
+                "--peer-auth-trusted-file", str(tx_p768),
+            ],
+            expect_both_connected=False,
+        )
+        assert tx_res["leg_a"]["srt"]["sessions"] >= 1, tx_res
+        assert tx_res["leg_b"]["srt"]["sessions"] == 0, tx_res
+        assert rx_res["leg_b"]["sessions"] == 0, rx_res
+        assert rx_res["merge"]["emitted_total"] == 60, rx_res
+        assert rx_res["merge"]["duplicates_suppressed"] == 0, rx_res
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--gateway", type=Path, help="Gateway binary path")
@@ -580,6 +708,7 @@ def main() -> int:
     ap.add_argument("--rx-bin", type=Path, help="Optional RX binary for cross-provider interop")
     ap.add_argument("--keygen", type=Path, help="robotweax_srt_peer_auth_keygen path")
     ap.add_argument("--peer-auth-only", action="store_true")
+    ap.add_argument("--peer-auth-v2-only", action="store_true")
     ap.add_argument("--interop-only", action="store_true")
     args = ap.parse_args()
 
@@ -604,6 +733,11 @@ def main() -> int:
         return 0
 
     assert args.gateway is not None, "--gateway is required"
+    if args.peer_auth_v2_only:
+        assert args.keygen is not None, "--peer-auth-v2-only requires --keygen"
+        run_peer_auth_v2_suite(args.gateway, args.keygen)
+        print("PEERAUTH_V2_RTP_GATEWAY PASS")
+        return 0
     if args.peer_auth_only:
         assert args.keygen is not None, "--peer-auth-only requires --keygen"
         run_peer_auth_suite(args.gateway, args.keygen)

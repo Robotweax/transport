@@ -2,8 +2,8 @@
 
 // Production dual-path RTP-over-SRT gateway adapter (UDP <-> 1 or 2 independent
 // SRT Live Message legs). Operates strictly outside the SRT core using only the
-// public <srt/srt.h> API; compiles cleanly against Robotweax Transport (v0.5.x,
-// with or without ENABLE_AEAD_API_PREVIEW) and unmodified Haivision libsrt v1.5.7.
+// public <srt/srt.h> API; compiles cleanly against Robotweax Transport (1.0.x,
+// with or without PQC / PEERAUTH v2-KEM) and unmodified Haivision libsrt v1.5.7.
 //
 // Carriage contract:
 //   - One complete RFC 3550 / RFC 2250 RTP datagram per SRT Live Message.
@@ -193,8 +193,10 @@ struct ScopedSecretString {
     return out;
 }
 
-#if defined(ENABLE_AEAD_API_PREVIEW)                                           \
-    && defined(ROBOTWEAX_SRT_PEERAUTH_MODE_HYBRID_PSK)
+#if (defined(ENABLE_AEAD_API_PREVIEW)                                          \
+    && defined(ROBOTWEAX_SRT_PEERAUTH_MODE_HYBRID_PSK))                        \
+    || defined(ROBOTWEAX_SRT_PQC)                                              \
+    || defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
 [[nodiscard]] std::string to_hex_lower(const unsigned char* bytes, size_t size)
 {
     static constexpr char kDigits[] = "0123456789abcdef";
@@ -456,11 +458,40 @@ struct EndpointAddr {
 }
 
 // ============================================================================
-// Configuration (shared defaults + per-leg overrides + v0.5.2 crypto/PeerAuth)
+// Configuration (shared defaults + per-leg overrides + crypto/PeerAuth v1/v2)
 // ============================================================================
 
 enum class CryptoMode { none, ctr, gcm };
-enum class PeerAuthMode { off, hybrid_psk, passwordless };
+enum class PeerAuthMode {
+    off,
+    hybrid_psk,
+    passwordless,
+    v2_x25519_mlkem768,
+    v2_p384_mlkem1024,
+};
+
+[[nodiscard]] bool is_peer_auth_v2(PeerAuthMode m) noexcept
+{
+    return m == PeerAuthMode::v2_x25519_mlkem768
+        || m == PeerAuthMode::v2_p384_mlkem1024;
+}
+
+[[nodiscard]] const char* peer_auth_mode_name(PeerAuthMode m) noexcept
+{
+    switch (m) {
+    case PeerAuthMode::off:
+        return "off";
+    case PeerAuthMode::hybrid_psk:
+        return "hybrid-psk";
+    case PeerAuthMode::passwordless:
+        return "passwordless";
+    case PeerAuthMode::v2_x25519_mlkem768:
+        return "v2-x25519-mlkem768";
+    case PeerAuthMode::v2_p384_mlkem1024:
+        return "v2-p384-mlkem1024";
+    }
+    return "off";
+}
 
 [[nodiscard]] const char* crypto_mode_name(CryptoMode m) noexcept
 {
@@ -694,6 +725,124 @@ void load_peer_auth_private_key(
         "or 128-hex lines)");
 }
 
+#if defined(ROBOTWEAX_SRT_PQC)                                                 \
+    || defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
+struct PeerAuthV2Params {
+    uint32_t suite_id = 0;
+    size_t classical_priv_len = 0;
+    size_t mlkem_seed_len = 64U;
+    size_t classical_pub_len = 0;
+    size_t pq_pub_len = 0;
+    size_t total_priv_len = 0;
+    size_t total_pub_len = 0;
+};
+
+[[nodiscard]] PeerAuthV2Params peer_auth_v2_params(PeerAuthMode mode) noexcept
+{
+    PeerAuthV2Params p {};
+    if (mode == PeerAuthMode::v2_p384_mlkem1024) {
+        p.suite_id = static_cast<uint32_t>(
+            ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_P384_MLKEM1024_SHA384);
+        p.classical_priv_len = 48U;
+        p.classical_pub_len = 97U;
+        p.pq_pub_len = 1568U;
+    } else {
+        p.suite_id = static_cast<uint32_t>(
+            ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_X25519_MLKEM768_SHA384);
+        p.classical_priv_len = 32U;
+        p.classical_pub_len = 32U;
+        p.pq_pub_len = 1184U;
+    }
+    p.total_priv_len = p.classical_priv_len + p.mlkem_seed_len;
+    p.total_pub_len = p.classical_pub_len + p.pq_pub_len;
+    return p;
+}
+
+void load_peer_auth_v2_private_key(const ResolvedLegCfg& leg_cfg,
+    size_t expected_size, std::vector<unsigned char>& key_out)
+{
+    key_out.assign(expected_size, 0U);
+    if (!leg_cfg.peer_auth_key_file.empty()) {
+        std::vector<unsigned char> raw = read_credential_file(
+            leg_cfg.peer_auth_key_file, 512U, "peer-auth v2 key");
+        struct EraseVec {
+            std::vector<unsigned char>& v;
+            ~EraseVec()
+            {
+                if (!v.empty()) {
+                    wipe_memory(v.data(), v.size());
+                }
+            }
+        } guard {raw};
+        if (raw.size() == expected_size) {
+            std::copy(raw.begin(), raw.end(), key_out.begin());
+            return;
+        }
+        const std::string_view text {
+            reinterpret_cast<const char*>(raw.data()), raw.size()};
+        if (!decode_hex_bytes(text, key_out.data(), expected_size)) {
+            wipe_memory(key_out.data(), key_out.size());
+            throw std::runtime_error(
+                "invalid peer-auth v2 private key file (expected "
+                + std::to_string(expected_size) + " raw bytes or "
+                + std::to_string(expected_size * 2U) + " hex characters)");
+        }
+        return;
+    }
+
+    const auto env_val = read_env_var(leg_cfg.peer_auth_key_env);
+    if (!env_val.has_value()) {
+        wipe_memory(key_out.data(), key_out.size());
+        throw std::runtime_error(
+            "peer-auth v2 key environment variable not set");
+    }
+    ScopedSecretString secret {*env_val};
+    if (!decode_hex_bytes(secret.value, key_out.data(), expected_size)) {
+        wipe_memory(key_out.data(), key_out.size());
+        throw std::runtime_error(
+            "peer-auth v2 key environment variable must contain "
+            + std::to_string(expected_size * 2U) + " hex characters");
+    }
+}
+
+struct PeerAuthV2Trusted {
+    bool is_binding_set = false;
+    std::vector<unsigned char> bytes;
+};
+
+[[nodiscard]] PeerAuthV2Trusted load_peer_auth_v2_trusted(
+    const std::string& path, size_t expected_pub_size)
+{
+    const std::vector<unsigned char> raw =
+        read_credential_file(path, 65536U, "peer-auth v2 trusted pins");
+    if (raw.empty()) {
+        throw std::runtime_error("peer-auth v2 trusted file is empty");
+    }
+    static constexpr char kBindingSetMagic[] = "SIM binding set 2";
+    const bool is_binding_set = raw.size() >= sizeof(kBindingSetMagic)
+        && std::equal(kBindingSetMagic,
+            kBindingSetMagic + sizeof(kBindingSetMagic),
+            reinterpret_cast<const char*>(raw.data()));
+    if (is_binding_set) {
+        return PeerAuthV2Trusted {true, raw};
+    }
+    if (raw.size() == expected_pub_size) {
+        return PeerAuthV2Trusted {false, raw};
+    }
+    std::vector<unsigned char> decoded(expected_pub_size, 0U);
+    const std::string_view text {
+        reinterpret_cast<const char*>(raw.data()), raw.size()};
+    if (!decode_hex_bytes(text, decoded.data(), expected_pub_size)) {
+        throw std::runtime_error(
+            "invalid peer-auth v2 trusted key file (expected "
+            + std::to_string(expected_pub_size) + " raw bytes, "
+            + std::to_string(expected_pub_size * 2U)
+            + " hex characters, or sim-binding-set-2 binary)");
+    }
+    return PeerAuthV2Trusted {false, std::move(decoded)};
+}
+#endif
+
 template <typename T>
 bool set_opt(SRTSOCKET s, SRT_SOCKOPT opt, const T& val, const char* name)
 {
@@ -848,7 +997,14 @@ bool configure_srt_socket(SRTSOCKET s, const CommonSrtCfg& cfg,
             return false;
         }
         ScopedSecretString secret {*env_secret};
-        if (secret.value.size() < 10U || secret.value.size() > 79U) {
+        if (is_peer_auth_v2(cfg.peer_auth)) {
+            if (secret.value.size() < 32U || secret.value.size() > 64U) {
+                emit_stderr_line(
+                    "{\"event\":\"config_error\",\"message\":"
+                    "\"peer-auth v2 passphrase length must be 32..64 bytes\"}");
+                return false;
+            }
+        } else if (secret.value.size() < 10U || secret.value.size() > 79U) {
             emit_stderr_line("{\"event\":\"config_error\",\"message\":"
                              "\"passphrase length must be 10..79 bytes\"}");
             return false;
@@ -864,14 +1020,102 @@ bool configure_srt_socket(SRTSOCKET s, const CommonSrtCfg& cfg,
         if (!set_opt(s, SRTO_PBKEYLEN, keylen, "SRTO_PBKEYLEN")) {
             return false;
         }
-        const bool enforce = true;
-        if (!set_opt(s, SRTO_ENFORCEDENCRYPTION, enforce,
-                "SRTO_ENFORCEDENCRYPTION")) {
-            return false;
+        if (!is_peer_auth_v2(cfg.peer_auth)) {
+            const bool enforce = true;
+            if (!set_opt(s, SRTO_ENFORCEDENCRYPTION, enforce,
+                    "SRTO_ENFORCEDENCRYPTION")) {
+                return false;
+            }
         }
     }
 
-    if (cfg.peer_auth != PeerAuthMode::off) {
+    if (is_peer_auth_v2(cfg.peer_auth)) {
+#if defined(ROBOTWEAX_SRT_PQC)                                                 \
+    || defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
+        const PeerAuthV2Params vp = peer_auth_v2_params(cfg.peer_auth);
+        const auto suite_opt = static_cast<int32_t>(vp.suite_id);
+        const int32_t direction = ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX;
+        if (!set_opt(s, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, suite_opt,
+                "SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE")
+            || !set_opt(s, SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION, direction,
+                "SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION")) {
+            return false;
+        }
+        try {
+            std::vector<unsigned char> private_key;
+            struct EraseVec {
+                std::vector<unsigned char>& v;
+                ~EraseVec()
+                {
+                    if (!v.empty()) {
+                        wipe_memory(v.data(), v.size());
+                    }
+                }
+            } key_guard {private_key};
+            load_peer_auth_v2_private_key(lcfg, vp.total_priv_len, private_key);
+
+            ROBOTWEAX_SRT_PEERAUTH_V2_CREDENTIALS_V1 creds {};
+            creds.abi_version = ROBOTWEAX_SRT_PEERAUTH_V2_CRED_VERSION;
+            creds.struct_size = static_cast<uint32_t>(sizeof(creds));
+            creds.suite_id = vp.suite_id;
+            creds.kind = ROBOTWEAX_SRT_PEERAUTH_V2_CRED_KIND_SEEDS;
+            creds.classical_private_key = private_key.data();
+            creds.classical_private_key_len = vp.classical_priv_len;
+            creds.mlkem_seed = private_key.data() + vp.classical_priv_len;
+            creds.mlkem_seed_len = vp.mlkem_seed_len;
+            if (srt_setsockflag(s, SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS,
+                    &creds, static_cast<int>(sizeof(creds)))
+                == SRT_ERROR) {
+                emit_stderr_line("{\"event\":\"srt_option_error\",\"option\":"
+                                 "\"SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS\"}");
+                return false;
+            }
+
+            const PeerAuthV2Trusted trusted = load_peer_auth_v2_trusted(
+                lcfg.peer_auth_trusted_file, vp.total_pub_len);
+            if (trusted.is_binding_set) {
+                if (srt_setsockflag(s, SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED,
+                        trusted.bytes.data(),
+                        static_cast<int>(trusted.bytes.size()))
+                    == SRT_ERROR) {
+                    emit_stderr_line(
+                        "{\"event\":\"srt_option_error\",\"option\":"
+                        "\"SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED\"}");
+                    return false;
+                }
+            } else {
+                ROBOTWEAX_SRT_PEERAUTH_V2_PIN_V1 pin {};
+                pin.abi_version = ROBOTWEAX_SRT_PEERAUTH_V2_PIN_VERSION;
+                pin.struct_size = static_cast<uint32_t>(sizeof(pin));
+                pin.suite_id = vp.suite_id;
+                pin.static_pk_t = trusted.bytes.data();
+                pin.static_pk_t_len = vp.classical_pub_len;
+                pin.static_ek_pq = trusted.bytes.data() + vp.classical_pub_len;
+                pin.static_ek_pq_len = vp.pq_pub_len;
+                if (srt_setsockflag(s, SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED, &pin,
+                        static_cast<int>(sizeof(pin)))
+                    == SRT_ERROR) {
+                    emit_stderr_line(
+                        "{\"event\":\"srt_option_error\",\"option\":"
+                        "\"SRTO_ROBOTWEAX_PEERAUTH_V2_TRUSTED\"}");
+                    return false;
+                }
+            }
+        } catch (const std::exception& ex) {
+            std::ostringstream o;
+            o << "{\"event\":\"config_error\",\"message\":"
+              << json_escape(ex.what()) << "}";
+            emit_stderr_line(o.str());
+            return false;
+        }
+#else
+        emit_stderr_line(
+            "{\"event\":\"srt_option_error\",\"option\":\"--peer-auth\","
+            "\"message\":\"linked SRT library lacks PQC / PEERAUTH v2-KEM "
+            "support\"}");
+        return false;
+#endif
+    } else if (cfg.peer_auth != PeerAuthMode::off) {
 #if defined(ENABLE_AEAD_API_PREVIEW)                                           \
     && defined(ROBOTWEAX_SRT_PEERAUTH_MODE_HYBRID_PSK)
         const bool enforce = true;
@@ -982,6 +1226,7 @@ struct SrtLegSnapshot {
     int32_t eff_crypto_mode = 0;
     bool acp1_active = false;
     std::string peer_key_fp;
+    std::string peer_key_id;
     double rtt_ms = 0.0;
     int64_t pkt_sent = 0;
     int64_t pkt_recv = 0;
@@ -1011,6 +1256,7 @@ void capture_srt_snapshot(
     if (on_connect) {
         dst.acp1_active = false;
         dst.peer_key_fp.clear();
+        dst.peer_key_id.clear();
     }
     int sz = static_cast<int>(sizeof(int32_t));
     (void)srt_getsockflag(s, SRTO_PAYLOADSIZE, &dst.eff_payload, &sz);
@@ -1039,6 +1285,20 @@ void capture_srt_snapshot(
             // Expose a non-secret 8-byte (16-hex) prefix of the authenticated peer key.
             dst.peer_key_fp = to_hex_lower(peer_pk.data(), 8U);
         }
+#if defined(ROBOTWEAX_SRT_PQC)                                                 \
+    || defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
+        std::array<unsigned char, 32> peer_kid {};
+        int kidsz = static_cast<int>(peer_kid.size());
+        if (srt_getsockflag(s, SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID,
+                peer_kid.data(), &kidsz)
+                == 0
+            && kidsz == static_cast<int>(peer_kid.size())) {
+            dst.peer_key_id = to_hex_lower(peer_kid.data(), peer_kid.size());
+            if (dst.peer_key_fp.empty()) {
+                dst.peer_key_fp = to_hex_lower(peer_kid.data(), 8U);
+            }
+        }
+#endif
     }
 #else
     (void)is_live;
@@ -1091,6 +1351,7 @@ std::string snap_json(const SrtLegSnapshot& s)
       << ",\"crypto_mode\":" << s.eff_crypto_mode
       << ",\"acp1_active\":" << (s.acp1_active ? "true" : "false")
       << ",\"peer_key_fp\":" << json_escape(s.peer_key_fp)
+      << ",\"peer_key_id\":" << json_escape(s.peer_key_id)
       << ",\"dontfrag_active\":" << s.dontfrag_active
       << ",\"oversize_send_drops\":" << s.oversize_send_drops
       << ",\"stats_available\":" << (s.has_bstats ? "true" : "false")
@@ -1208,16 +1469,23 @@ void print_usage()
            "passphrase; gcm\n"
         << "                               required/automatic for "
            "--peer-auth)\n"
-        << "  --passphrase-env VAR         Passphrase env var, 10..79 B (also "
-           "-a / -b)\n"
-        << "  --peer-auth MODE             off|hybrid-psk|passwordless "
-           "(AES-GCM + ACP1)\n"
-        << "  --peer-auth-key-file PATH    Local P-256 private key (32 B raw "
-           "or 64 hex)\n"
-        << "  --peer-auth-key-env VAR      Local P-256 private key hex env "
-           "var\n"
-        << "  --peer-auth-trusted-file P   1..16 pinned peer P-256 public "
-           "keys\n"
+        << "  --passphrase-env VAR         Passphrase env var, 10..79 B "
+           "(32..64 "
+           "B for v2-*;\n"
+        << "                               also -a / -b)\n"
+        << "  --peer-auth MODE             off|hybrid-psk|passwordless|\n"
+        << "                               "
+           "v2-x25519-mlkem768|v2-p384-mlkem1024\n"
+        << "                               (AES-GCM + ACP1; v2-* requires "
+           "PQC)\n"
+        << "  --peer-auth-key-file PATH    Local private key (P-256: 32 B "
+           "raw/64 "
+           "hex;\n"
+        << "                               v2-*: 96/112 B raw or 192/224 hex)\n"
+        << "  --peer-auth-key-env VAR      Local private key hex env var\n"
+        << "  --peer-auth-trusted-file P   Pinned peer key(s) or "
+           "sim-binding-set-2 "
+           "file\n"
         << "                               (also --peer-auth-trusted-a / -b)\n"
         << "  --stats-interval-ms N        JSON telemetry interval (default "
            "1000, 0=final)\n"
@@ -1599,6 +1867,7 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
               << ",\"acp1_active\":"
               << (init_snap.acp1_active ? "true" : "false")
               << ",\"peer_key_fp\":" << json_escape(init_snap.peer_key_fp)
+              << ",\"peer_key_id\":" << json_escape(init_snap.peer_key_id)
               << "}";
             emit_stdout_line(o.str());
         }
@@ -1731,7 +2000,8 @@ int run_tx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
           << json_escape(udp_in.format())
           << ",\"payload_size\":" << cfg.payload_size
           << ",\"legs\":" << (leg_b.set ? 2 : 1) << ",\"crypto_mode\":"
-          << json_escape(crypto_mode_name(cfg.crypto_mode))
+          << json_escape(crypto_mode_name(cfg.crypto_mode)) << ",\"peer_auth\":"
+          << json_escape(peer_auth_mode_name(cfg.peer_auth))
           << ",\"dont_fragment\":" << (cfg.dont_fragment ? "true" : "false")
           << ",\"maxbw_include_ipudp\":"
           << (cfg.maxbw_include_ipudp ? "true" : "false") << "}";
@@ -2099,6 +2369,7 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
                   << ",\"acp1_active\":"
                   << (init_snap.acp1_active ? "true" : "false")
                   << ",\"peer_key_fp\":" << json_escape(init_snap.peer_key_fp)
+                  << ",\"peer_key_id\":" << json_escape(init_snap.peer_key_id)
                   << "}";
                 emit_stdout_line(o.str());
             }
@@ -2195,7 +2466,8 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
           << ",\"udp_out\":" << json_escape(udp_out.format())
           << ",\"payload_size\":" << cfg.payload_size
           << ",\"legs\":" << (use_b ? 2 : 1) << ",\"crypto_mode\":"
-          << json_escape(crypto_mode_name(cfg.crypto_mode)) << "}";
+          << json_escape(crypto_mode_name(cfg.crypto_mode)) << ",\"peer_auth\":"
+          << json_escape(peer_auth_mode_name(cfg.peer_auth)) << "}";
         emit_stdout_line(o.str());
     }
 
@@ -2531,9 +2803,14 @@ int main(int argc, char** argv)
                     cfg.peer_auth = PeerAuthMode::hybrid_psk;
                 } else if (v == "passwordless") {
                     cfg.peer_auth = PeerAuthMode::passwordless;
+                } else if (v == "v2-x25519-mlkem768") {
+                    cfg.peer_auth = PeerAuthMode::v2_x25519_mlkem768;
+                } else if (v == "v2-p384-mlkem1024") {
+                    cfg.peer_auth = PeerAuthMode::v2_p384_mlkem1024;
                 } else {
                     throw std::runtime_error(
-                        "--peer-auth must be off, hybrid-psk, or passwordless");
+                        "--peer-auth must be off, hybrid-psk, passwordless, "
+                        "v2-x25519-mlkem768, or v2-p384-mlkem1024");
                 }
             } else if (a == "--peer-auth-key-file") {
                 cfg.peer_auth_key_file = need();
@@ -2714,17 +2991,24 @@ int main(int argc, char** argv)
                 "--maxbw-include-ipudp requires Robotweax Transport v0.5.2+");
 #endif
         }
-        if (cfg.crypto_mode == CryptoMode::gcm) {
-#ifndef ENABLE_AEAD_API_PREVIEW
+        if (is_peer_auth_v2(cfg.peer_auth)) {
+#if !defined(ROBOTWEAX_SRT_PQC)                                                \
+    && !defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
             throw std::runtime_error(
-                "AES-GCM requires an ENABLE_AEAD_API_PREVIEW build");
+                "--peer-auth v2-* requires Robotweax Transport built with "
+                "ROBOTWEAX_SRT_ENABLE_PQC=ON (OpenSSL >= 3.5)");
 #endif
-        }
-        if (cfg.peer_auth != PeerAuthMode::off) {
+        } else if (cfg.peer_auth != PeerAuthMode::off) {
 #if !defined(ENABLE_AEAD_API_PREVIEW)                                          \
     || !defined(ROBOTWEAX_SRT_PEERAUTH_MODE_HYBRID_PSK)
             throw std::runtime_error("--peer-auth requires Robotweax Transport "
                                      "with AEAD + PeerAuth enabled");
+#endif
+        }
+        if (cfg.crypto_mode == CryptoMode::gcm) {
+#ifndef ENABLE_AEAD_API_PREVIEW
+            throw std::runtime_error(
+                "AES-GCM requires an ENABLE_AEAD_API_PREVIEW build");
 #endif
         }
         if (cfg.maxrexmitbw >= 0 || leg_a.maxrexmitbw.has_value()
@@ -2773,26 +3057,51 @@ int main(int argc, char** argv)
                         "--peer-auth requires --peer-auth-trusted-file (or "
                         "per-leg)");
                 }
-                if (cfg.peer_auth == PeerAuthMode::hybrid_psk
-                    && lcfg.passphrase_env.empty()) {
-                    throw std::runtime_error(
-                        "--peer-auth hybrid-psk requires --passphrase-env");
-                }
-                if (cfg.peer_auth == PeerAuthMode::passwordless
-                    && !lcfg.passphrase_env.empty()) {
-                    throw std::runtime_error(
-                        "--peer-auth passwordless forbids --passphrase-env");
-                }
-                // Pre-validate credential files/env vars before starting threads.
-                std::array<unsigned char, 32> tmp_k {};
-                load_peer_auth_private_key(lcfg, tmp_k);
-                wipe_memory(tmp_k.data(), tmp_k.size());
-                const auto trusted =
-                    load_peer_auth_trusted_keys(lcfg.peer_auth_trusted_file);
-                if (leg.listener && cfg.peer_auth == PeerAuthMode::passwordless
-                    && trusted.size() != 64U) {
-                    throw std::runtime_error("passwordless listeners require "
-                                             "exactly one trusted peer key");
+                if (is_peer_auth_v2(cfg.peer_auth)) {
+#if defined(ROBOTWEAX_SRT_PQC)                                                 \
+    || defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
+                    const PeerAuthV2Params vp =
+                        peer_auth_v2_params(cfg.peer_auth);
+                    std::vector<unsigned char> tmp_k;
+                    struct EraseVec {
+                        std::vector<unsigned char>& v;
+                        ~EraseVec()
+                        {
+                            if (!v.empty()) {
+                                wipe_memory(v.data(), v.size());
+                            }
+                        }
+                    } guard {tmp_k};
+                    load_peer_auth_v2_private_key(
+                        lcfg, vp.total_priv_len, tmp_k);
+                    (void)load_peer_auth_v2_trusted(
+                        lcfg.peer_auth_trusted_file, vp.total_pub_len);
+#endif
+                } else {
+                    if (cfg.peer_auth == PeerAuthMode::hybrid_psk
+                        && lcfg.passphrase_env.empty()) {
+                        throw std::runtime_error(
+                            "--peer-auth hybrid-psk requires --passphrase-env");
+                    }
+                    if (cfg.peer_auth == PeerAuthMode::passwordless
+                        && !lcfg.passphrase_env.empty()) {
+                        throw std::runtime_error(
+                            "--peer-auth passwordless forbids "
+                            "--passphrase-env");
+                    }
+                    // Pre-validate credential files/env vars before starting threads.
+                    std::array<unsigned char, 32> tmp_k {};
+                    load_peer_auth_private_key(lcfg, tmp_k);
+                    wipe_memory(tmp_k.data(), tmp_k.size());
+                    const auto trusted = load_peer_auth_trusted_keys(
+                        lcfg.peer_auth_trusted_file);
+                    if (leg.listener
+                        && cfg.peer_auth == PeerAuthMode::passwordless
+                        && trusted.size() != 64U) {
+                        throw std::runtime_error(
+                            "passwordless listeners require "
+                            "exactly one trusted peer key");
+                    }
                 }
             }
             if (!lcfg.passphrase_env.empty()) {
@@ -2802,7 +3111,13 @@ int main(int argc, char** argv)
                         + lcfg.passphrase_env);
                 }
                 ScopedSecretString sec {*env_val};
-                if (sec.value.size() < 10U || sec.value.size() > 79U) {
+                if (is_peer_auth_v2(cfg.peer_auth)) {
+                    if (sec.value.size() < 32U || sec.value.size() > 64U) {
+                        throw std::runtime_error(
+                            "peer-auth v2 passphrase length must be "
+                            "32..64 bytes");
+                    }
+                } else if (sec.value.size() < 10U || sec.value.size() > 79U) {
                     throw std::runtime_error(
                         "passphrase length must be 10..79 bytes");
                 }
