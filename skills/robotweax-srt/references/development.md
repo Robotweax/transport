@@ -12,3 +12,7 @@ Post-v0.3.7 changes to ACP1, session setup, and pinned-key peer authentication h
 ## Post-v0.5.0 main snapshot
 
 At `bf591f7b9ddd00b4186b893c2e7fb81498907ff7`, main includes the `SRT_OPT_SECDIST` and related flow/reliability changes from PR #654, and the follow-up hardening in PR #660. The [v0.5.0 release notes](https://github.com/Robotweax/transport/blob/v0.5.0/docs/release-notes-0.5.0.md#security-audit-and-release-scope-disclosures) defer #654 to v0.5.1 pending review. Use the [v0.5.0 integration profile](release-0.5.0.md) for deployed v0.5.0. Track tests of the development behavior by commit. [PR #654](https://github.com/Robotweax/transport/pull/654) · [PR #660](https://github.com/Robotweax/transport/pull/660)
+
+## Post-v1.0.1 main snapshot
+
+At `086c443366e4d3d95f073d4abae396298b95e55f`, the RTP gateway includes post-tag v2-KEM support and static weighted load sharing. Use the [published v1.0.1 profile](release-1.0.1.md) and its tagged RTP guide for deployed v1.0.1. Record tests of the development gateway by commit. [PR #716](https://github.com/Robotweax/transport/pull/716) · [PR #717](https://github.com/Robotweax/transport/pull/717)

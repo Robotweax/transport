@@ -1,5 +1,7 @@
 # Robotweax Transport 1.0.0 integration profile
 
+This baseline describes the unpublished v1.0.0 tag at `6cc3dd43f30c9076369b4d84f6a411a3c05c638d`. Use the [published v1.0.1 profile](release-1.0.1.md) for released packages and qualification.
+
 Robotweax Transport **1.0.0** starts shared-library ABI line **1** (`SOVERSION=1`,
 CMake `SameMajorVersion` compatibility) and activates the
 [stability policy][stability]. The compatible SRT API remains **1.5.7**
@@ -35,12 +37,12 @@ timestamps. Release manifests carry offline post-quantum signatures
 verify the downloaded package checksum and loaded shared library or static
 archive before calling an integration qualified. [Security policy][security] · [Compatibility][compat]
 
-[notes]: https://github.com/Robotweax/transport/blob/main/docs/release-notes-1.0.0.md
-[stability]: https://github.com/Robotweax/transport/blob/main/docs/stability-policy.md
-[peerauth]: https://github.com/Robotweax/transport/blob/main/docs/peer-authentication.md
-[peerauth-v2]: https://github.com/Robotweax/transport/blob/main/docs/experimental-peerauth-v2.md
-[bcrypt]: https://github.com/Robotweax/transport/blob/main/docs/windows-bcrypt.md
-[acp1]: https://github.com/Robotweax/transport/blob/main/docs/experimental-acp1.md
-[rtp]: https://github.com/Robotweax/transport/blob/main/docs/rtp-over-srt.md
-[security]: https://github.com/Robotweax/transport/blob/main/SECURITY.md
-[compat]: https://github.com/Robotweax/transport/blob/main/docs/compatibility.md
+[notes]: https://github.com/Robotweax/transport/blob/v1.0.0/docs/release-notes-1.0.0.md
+[stability]: https://github.com/Robotweax/transport/blob/v1.0.0/docs/stability-policy.md
+[peerauth]: https://github.com/Robotweax/transport/blob/v1.0.0/docs/peer-authentication.md
+[peerauth-v2]: https://github.com/Robotweax/transport/blob/v1.0.0/docs/experimental-peerauth-v2.md
+[bcrypt]: https://github.com/Robotweax/transport/blob/v1.0.0/docs/windows-bcrypt.md
+[acp1]: https://github.com/Robotweax/transport/blob/v1.0.0/docs/experimental-acp1.md
+[rtp]: https://github.com/Robotweax/transport/blob/v1.0.0/docs/rtp-over-srt.md
+[security]: https://github.com/Robotweax/transport/blob/v1.0.0/SECURITY.md
+[compat]: https://github.com/Robotweax/transport/blob/v1.0.0/docs/compatibility.md
