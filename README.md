@@ -145,14 +145,17 @@ FEC remains available.
 
 ## Use from CMake
 
-After installation, consume the exported package and stable public target:
+For new projects using an installation built from this tree, select the SRT component.
 
 ```cmake
-find_package(RobotweaxSRT 1.0 CONFIG REQUIRED)
+find_package(RobotweaxTransport CONFIG REQUIRED COMPONENTS srt)
 
 add_executable(my_srt_app main.cpp)
-target_link_libraries(my_srt_app PRIVATE RobotweaxSRT::srt)
+target_link_libraries(my_srt_app PRIVATE RobotweaxTransport::srt)
 ```
+
+Projects supporting earlier releases can keep `find_package(RobotweaxSRT 1.0 CONFIG REQUIRED)`
+and `RobotweaxSRT::srt`. Both names refer to the same SRT library.
 
 If Robotweax Transport is installed under a custom prefix, add that prefix to
 `CMAKE_PREFIX_PATH`. POSIX consumers may alternatively use:

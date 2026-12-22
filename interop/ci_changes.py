@@ -98,6 +98,7 @@ STANDALONE_WORKFLOW_FILES = {
 # and the top-level CMakeLists remain conservative until classified explicitly.
 PACKAGE_FILES = {
     "cmake/RobotweaxSRTConfig.cmake.in",
+    "cmake/RobotweaxTransportConfig.cmake.in",
     "cmake/srt.pc.in",
     "cmake/robotweax-srt.pc.in",
     "cmake/public-symbols.txt",

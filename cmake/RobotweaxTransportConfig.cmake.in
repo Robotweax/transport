@@ -1,0 +1,9 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+# Resolve the matching export even when only RobotweaxTransport_DIR was set.
+find_dependency(RobotweaxSRT @PROJECT_VERSION@ EXACT CONFIG
+    PATHS "@PACKAGE_ROBOTWEAX_SRT_INSTALL_CMAKEDIR@" NO_DEFAULT_PATH)
+
+set(RobotweaxTransport_srt_FOUND TRUE)
+check_required_components(RobotweaxTransport)
