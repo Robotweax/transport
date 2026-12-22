@@ -7,6 +7,23 @@ if(NOT DEFINED ROBOTWEAX_SRT_PACKAGE_VERSION
     message(FATAL_ERROR "ROBOTWEAX_SRT_PACKAGE_VERSION is required")
 endif()
 find_package(RobotweaxSRT ${ROBOTWEAX_SRT_PACKAGE_VERSION} CONFIG REQUIRED)
+get_target_property(srt_alias RobotweaxTransport::srt ALIASED_TARGET)
+if(NOT srt_alias STREQUAL "RobotweaxSRT::srt")
+    message(FATAL_ERROR "The Transport alias must resolve to the original SRT import")
+endif()
+
+# Existing subprojects may discover both packages repeatedly in the same scope.
+find_package(RobotweaxTransport ${ROBOTWEAX_SRT_PACKAGE_VERSION} EXACT
+    CONFIG REQUIRED COMPONENTS srt OPTIONAL_COMPONENTS unknown)
+if(NOT RobotweaxTransport_srt_FOUND OR RobotweaxTransport_unknown_FOUND)
+    message(FATAL_ERROR "Unexpected RobotweaxTransport component availability")
+endif()
+find_package(RobotweaxTransport CONFIG QUIET COMPONENTS unknown)
+if(RobotweaxTransport_FOUND)
+    message(FATAL_ERROR "An unknown required component must fail package discovery")
+endif()
+find_package(RobotweaxTransport CONFIG REQUIRED)
+find_package(RobotweaxSRT CONFIG REQUIRED)
 
 if(ROBOTWEAX_SRT_EXPECT_MAXREXMITBW)
     add_compile_definitions(ROBOTWEAX_SRT_EXPECT_MAXREXMITBW=1)

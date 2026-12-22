@@ -213,7 +213,8 @@ The installation contains:
 - the `robotweax-srt` library artifact (or `srt` when configured with
   `ROBOTWEAX_SRT_INSTALL_LAYOUT=legacy`);
 - public headers under the selected include directory;
-- `RobotweaxSRTConfig.cmake` and `RobotweaxSRTTargets.cmake`;
+- `RobotweaxTransportConfig.cmake` for the `srt` component;
+- `RobotweaxSRTConfig.cmake` and the shared export `RobotweaxSRTTargets.cmake`;
 - `robotweax-srt.pc`;
 - opt-in `srt.pc` compatibility metadata when enabled;
 - release documentation and the ABI manifest.
@@ -234,11 +235,25 @@ metadata.
 cmake_minimum_required(VERSION 3.20)
 project(example LANGUAGES C CXX)
 
-find_package(RobotweaxSRT 1.0 CONFIG REQUIRED)
+find_package(RobotweaxTransport CONFIG REQUIRED COMPONENTS srt)
 
 add_executable(example main.cpp)
+target_link_libraries(example PRIVATE RobotweaxTransport::srt)
+```
+
+The `RobotweaxTransport` package defaults to `srt`, currently its only component.
+The new name requires an installation built with this change. For installations
+such as 1.0.0 and 1.0.1, the original package and target remain supported.
+
+```cmake
+find_package(RobotweaxSRT 1.0 CONFIG REQUIRED)
 target_link_libraries(example PRIVATE RobotweaxSRT::srt)
 ```
+
+With `add_subdirectory`, either name aliases the same build target.
+With installed packages, either lookup provides both names through one SRT
+import. Link just one name. The library filename, headers, pkg-config metadata
+and runtime dependencies are unchanged.
 
 Configure the consumer with a custom prefix:
 
