@@ -455,11 +455,13 @@ def run_loopback_suite(gateway: Path) -> None:
             )
 
         # 4. Phase B static weighted load sharing (70/30 split + RX stripe)
+        # Each packet arrives on only one leg. Allow time for the slower
+        # leg's TSBPD delivery and scheduler jitter before RTP playout.
         tx_sp, rx_sp, _ = run_dual_transfer(
             gateway, gateway,
             ts_pkts=7, payload_size=1328, pkt_count=100,
             strategy="stripe",
-            playout_mode="rtp-ts", playout_delay_ms=100, hold_ms=150,
+            playout_mode="rtp-ts", playout_delay_ms=200, hold_ms=250,
             extra_tx=["--tx-mode", "weighted-split", "--weight-a", "70", "--weight-b", "30"],
             extra_rx=["--latency-a-ms", "50", "--latency-b-ms", "100"],
         )
