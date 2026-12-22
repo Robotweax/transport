@@ -22,6 +22,9 @@ find_package(RobotweaxSRT 1.0 CONFIG REQUIRED)
 target_link_libraries(my_application PRIVATE RobotweaxSRT::srt)
 ```
 
+When using a build with the new [Transport CMake package](building.md#consume-with-cmake),
+you can instead request the `srt` component and link `RobotweaxTransport::srt`.
+
 Headers under `include/robotweax/srt/` are private native C++ implementation
 interfaces. They remain available in the source tree for project development,
 but are not installed and carry no source- or binary-compatibility promise for

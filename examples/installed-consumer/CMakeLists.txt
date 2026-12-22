@@ -4,14 +4,14 @@ project(robotweax_srt_installed_consumer LANGUAGES CXX)
 
 include(CTest)
 
-find_package(RobotweaxSRT 1.0 CONFIG REQUIRED)
+find_package(RobotweaxTransport CONFIG REQUIRED COMPONENTS srt)
 
 add_executable(robotweax_srt_installed_consumer main.cpp)
 target_compile_features(robotweax_srt_installed_consumer PRIVATE cxx_std_17)
 set_target_properties(robotweax_srt_installed_consumer PROPERTIES
     CXX_EXTENSIONS OFF)
 target_link_libraries(robotweax_srt_installed_consumer
-    PRIVATE RobotweaxSRT::srt)
+    PRIVATE RobotweaxTransport::srt)
 
 if(BUILD_TESTING)
     add_test(NAME robotweax_srt_installed_consumer

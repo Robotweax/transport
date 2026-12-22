@@ -3,7 +3,8 @@
 This directory is a standalone downstream project. It does not add the
 Robotweax Transport source tree as a subdirectory and does not include private
 headers. Instead, it discovers an installed Robotweax Transport package and links
-the public `RobotweaxSRT::srt` target.
+the public `RobotweaxTransport::srt` target. The original `RobotweaxSRT::srt`
+target continues to select the same library.
 
 The program demonstrates the minimum integration lifecycle:
 
@@ -51,5 +52,5 @@ example `--config Release` and `ctest -C Release`.
 
 If OpenSSL is installed in a nonstandard prefix, pass its normal discovery
 hint, such as `-DOPENSSL_ROOT_DIR=/path/to/openssl`, while configuring the
-consumer. `find_package(RobotweaxSRT CONFIG REQUIRED)` resolves
+consumer. `find_package(RobotweaxTransport CONFIG REQUIRED COMPONENTS srt)` resolves
 the same OpenSSL and thread dependencies exported by the library package.

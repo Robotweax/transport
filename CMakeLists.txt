@@ -21,7 +21,10 @@ set(ROBOTWEAX_SRT_ABI_VERSION "${PROJECT_VERSION_MAJOR}")
 set(ROBOTWEAX_SRT_COMPATIBLE_SRT_VERSION "1.5.7")
 set(ROBOTWEAX_SRT_INSTALL_CMAKEDIR
     "${CMAKE_INSTALL_LIBDIR}/cmake/RobotweaxSRT"
-    CACHE STRING "Install directory for the Robotweax Transport CMake package")
+    CACHE STRING "Install directory for the RobotweaxSRT CMake package")
+set(ROBOTWEAX_TRANSPORT_INSTALL_CMAKEDIR
+    "${CMAKE_INSTALL_LIBDIR}/cmake/RobotweaxTransport"
+    CACHE STRING "Install directory for the RobotweaxTransport CMake package")
 
 option(ROBOTWEAX_SRT_BUILD_TESTS "Build unit tests" ON)
 set(ROBOTWEAX_SRT_MAX_GROUP_MEMBERS "64" CACHE STRING
@@ -508,6 +511,7 @@ add_library(robotweax_srt
     src/simulation.cpp
     src/udp.cpp
     src/c_api.cpp)
+add_library(RobotweaxTransport::srt ALIAS robotweax_srt)
 add_library(RobotweaxSRT::srt ALIAS robotweax_srt)
 
 if(ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_CONTROLLERS)
@@ -2005,7 +2009,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
     endif()
 
     add_executable(robotweax_srt_c_api_test tests/test_c_api.c)
-    target_link_libraries(robotweax_srt_c_api_test PRIVATE RobotweaxSRT::srt)
+    target_link_libraries(robotweax_srt_c_api_test PRIVATE RobotweaxTransport::srt)
     set_target_properties(robotweax_srt_c_api_test PROPERTIES LINKER_LANGUAGE CXX)
     add_test(NAME robotweax_srt_c_api_test COMMAND robotweax_srt_c_api_test)
 
@@ -3459,6 +3463,11 @@ configure_package_config_file(
     cmake/RobotweaxSRTConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/RobotweaxSRTConfig.cmake"
     INSTALL_DESTINATION "${ROBOTWEAX_SRT_INSTALL_CMAKEDIR}")
+configure_package_config_file(
+    cmake/RobotweaxTransportConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/RobotweaxTransportConfig.cmake"
+    INSTALL_DESTINATION "${ROBOTWEAX_TRANSPORT_INSTALL_CMAKEDIR}"
+    PATH_VARS ROBOTWEAX_SRT_INSTALL_CMAKEDIR)
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/RobotweaxSRTConfigVersion.cmake"
     VERSION ${PROJECT_VERSION}
@@ -3627,6 +3636,11 @@ install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/RobotweaxSRTConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/RobotweaxSRTConfigVersion.cmake"
     DESTINATION ${ROBOTWEAX_SRT_INSTALL_CMAKEDIR})
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/RobotweaxTransportConfig.cmake"
+    DESTINATION ${ROBOTWEAX_TRANSPORT_INSTALL_CMAKEDIR})
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/RobotweaxSRTConfigVersion.cmake"
+    DESTINATION ${ROBOTWEAX_TRANSPORT_INSTALL_CMAKEDIR}
+    RENAME RobotweaxTransportConfigVersion.cmake)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/robotweax-srt.pc"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 if(ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT)
@@ -3672,6 +3686,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             -DROBOTWEAX_SRT_BASE_INCLUDEDIR=${CMAKE_INSTALL_INCLUDEDIR}
             -DROBOTWEAX_SRT_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}
             -DROBOTWEAX_SRT_INSTALL_CMAKEDIR=${ROBOTWEAX_SRT_INSTALL_CMAKEDIR}
+            -DROBOTWEAX_TRANSPORT_INSTALL_CMAKEDIR=${ROBOTWEAX_TRANSPORT_INSTALL_CMAKEDIR}
             -DROBOTWEAX_SRT_C_COMPILER=${CMAKE_C_COMPILER}
             -DROBOTWEAX_SRT_CXX_COMPILER=${CMAKE_CXX_COMPILER}
             -DROBOTWEAX_SRT_PYTHON_EXECUTABLE=${Python3_EXECUTABLE}
@@ -3719,6 +3734,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             -DROBOTWEAX_SRT_BASE_INCLUDEDIR=${CMAKE_INSTALL_INCLUDEDIR}
             -DROBOTWEAX_SRT_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}
             -DROBOTWEAX_SRT_INSTALL_CMAKEDIR=${ROBOTWEAX_SRT_INSTALL_CMAKEDIR}
+            -DROBOTWEAX_TRANSPORT_INSTALL_CMAKEDIR=${ROBOTWEAX_TRANSPORT_INSTALL_CMAKEDIR}
             -DROBOTWEAX_SRT_C_COMPILER=${CMAKE_C_COMPILER}
             -DROBOTWEAX_SRT_CXX_COMPILER=${CMAKE_CXX_COMPILER}
             -DROBOTWEAX_SRT_PYTHON_EXECUTABLE=${Python3_EXECUTABLE}

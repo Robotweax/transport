@@ -6,6 +6,12 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+### Added
+
+- Added `RobotweaxTransport::srt` for source and installed builds, including
+  `find_package(RobotweaxTransport CONFIG REQUIRED COMPONENTS srt)`. Existing
+  `RobotweaxSRT` package and target names remain supported.
+
 ## 1.0.1
 
 ### Fixed
