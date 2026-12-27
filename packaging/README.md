@@ -74,7 +74,7 @@ No PPA, COPR or signed package repository has been published.
 The [FreeBSD port](freebsd/README.md) `net/robotweax-srt` builds a pkg(8)
 package from the same pinned archive. CI builds it in FreeBSD 14.5 and 15.1
 amd64 virtual machines on a Linux runner and runs the same install,
-coexistence (`net/srt`) and removal checks. It is not in the FreeBSD ports tree.
+coexistence (`www/srt`) and removal checks. It is not in the FreeBSD ports tree.
 
 ## Homebrew recipe
 
