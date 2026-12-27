@@ -73,6 +73,7 @@ For unqualified mobile cross-build experiments, see
 | `ROBOTWEAX_SRT_ENABLE_MPEGTS_FILTER` | `ON` | Include the [MPEG-TS Service Filter](packet-filter.md#build-and-activation). Each socket starts with filtering disabled. |
 | `ROBOTWEAX_SRT_BUILD_EXAMPLES` | `OFF` | Build public API demonstration applications |
 | `ROBOTWEAX_SRT_WARNINGS_AS_ERRORS` | `ON` | Treat library warnings as errors |
+| `ROBOTWEAX_SRT_INSTALL_DOCS` | `ON` | Install guides, examples and compatibility manifests under `share/doc/robotweax_srt`. With `OFF`, only `LICENSE`, `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md` and `THIRD_PARTY.md` remain there. |
 | `ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT` | `OFF` | Install opt-in `srt.pc` metadata for shared-library consumers such as FFmpeg |
 | `ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH` | `AUTO` | `AUTO` adds a relative library search path for custom prefixes. `ON` includes system prefixes. `OFF` disables the addition. Explicit `CMAKE_INSTALL_RPATH` values and CMake skip flags take precedence. |
 | `ROBOTWEAX_SRT_WINDOWS_TIMER_PERIOD` | `ON` | Windows only: hold a one millisecond timer period while sockets exist |

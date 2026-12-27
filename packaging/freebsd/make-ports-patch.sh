@@ -31,6 +31,10 @@ cd "$work/ports"
 git sparse-checkout set net
 mkdir net/robotweax-srt
 cp "$port/Makefile" "$port/distinfo" "$port/pkg-descr" "$port/pkg-plist" net/robotweax-srt/
+if [ -d "$port/files" ]; then
+  mkdir net/robotweax-srt/files
+  cp "$port"/files/patch-* net/robotweax-srt/files/
+fi
 
 # Insert the SUBDIR entry in sorted position.
 awk '

@@ -1,4 +1,5 @@
 PORTNAME=	robotweax-srt
+DISTVERSIONPREFIX=	v
 DISTVERSION=	1.0.1
 CATEGORIES=	net
 
@@ -13,7 +14,6 @@ USES=		cmake compiler:c++20-lang ssl
 USE_GITHUB=	yes
 GH_ACCOUNT=	Robotweax
 GH_PROJECT=	transport
-GH_TAGNAME=	87144bd010f2f678ea4d9b5254e816c0e9e7f133
 USE_LDCONFIG=	yes
 
 CMAKE_ARGS=	-DROBOTWEAX_SRT_INSTALL_LAYOUT=namespaced \
@@ -28,9 +28,11 @@ CMAKE_OFF=	ROBOTWEAX_SRT_BUILD_BENCHMARKS \
 
 DATADIR=	${PREFIX}/share/robotweax_srt
 DOCSDIR=	${PREFIX}/share/doc/robotweax_srt
-PORTDOCS=	*
 
 OPTIONS_DEFINE=	DOCS
+
+DOCS_CMAKE_BOOL=	ROBOTWEAX_SRT_INSTALL_DOCS
+DOCS_PORTDOCS=		compat/* docs/* examples/*
 
 .include <bsd.port.options.mk>
 
@@ -46,8 +48,5 @@ CMAKE_ARGS+=	-DROBOTWEAX_SRT_ENABLE_PQC=OFF
 post-patch:
 	@${REINPLACE_CMD} -e 's|$${CMAKE_INSTALL_LIBDIR}/pkgconfig|libdata/pkgconfig|g' \
 		${WRKSRC}/CMakeLists.txt
-
-post-install-DOCS-off:
-	@${RM} -r ${STAGEDIR}${DOCSDIR}
 
 .include <bsd.port.mk>

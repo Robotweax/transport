@@ -53,6 +53,8 @@ set(ROBOTWEAX_SRT_MOBILE_PACING_COALESCE_MICROSECONDS "0" CACHE STRING
     "Experimental, mobile timer pacing only: serve a Live pacing wait up to this many microseconds late to batch sends (0 to 10000, 0 disables)")
 option(ROBOTWEAX_SRT_SENDER_DROP_TRACE
     "Enable the Linux sender-drop JSONL diagnostic" OFF)
+option(ROBOTWEAX_SRT_INSTALL_DOCS
+    "Install guides, examples and compatibility manifests" ON)
 option(ROBOTWEAX_SRT_INSTALL_LIBSRT_PKGCONFIG_COMPAT
     "Install opt-in srt.pc metadata for libsrt-compatible consumers" OFF)
 set(ROBOTWEAX_SRT_INSTALL_RELATIVE_RPATH "AUTO" CACHE STRING
@@ -3600,32 +3602,34 @@ install(FILES
     THIRD_PARTY.md
     DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt
     COMPONENT documentation)
-install(DIRECTORY docs/
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/docs
-    COMPONENT documentation
-    FILES_MATCHING PATTERN "*.md")
-install(FILES examples/ios/README.md
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/examples/ios
-    COMPONENT documentation)
-install(FILES examples/ios/pacing/README.md
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/examples/ios/pacing
-    COMPONENT documentation)
-install(FILES examples/README.md
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/examples
-    COMPONENT documentation)
-install(FILES examples/applications/README.md
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/examples/applications
-    COMPONENT documentation)
-install(FILES
-    examples/installed-consumer/CMakeLists.txt
-    examples/installed-consumer/main.cpp
-    examples/installed-consumer/README.md
-    DESTINATION
-        ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/examples/installed-consumer
-    COMPONENT documentation)
-install(FILES ${ROBOTWEAX_SRT_PUBLIC_COMPATIBILITY_MANIFESTS}
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/compat
-    COMPONENT documentation)
+if(ROBOTWEAX_SRT_INSTALL_DOCS)
+    install(DIRECTORY docs/
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/docs
+        COMPONENT documentation
+        FILES_MATCHING PATTERN "*.md")
+    install(FILES examples/ios/README.md
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/examples/ios
+        COMPONENT documentation)
+    install(FILES examples/ios/pacing/README.md
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/examples/ios/pacing
+        COMPONENT documentation)
+    install(FILES examples/README.md
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/examples
+        COMPONENT documentation)
+    install(FILES examples/applications/README.md
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/examples/applications
+        COMPONENT documentation)
+    install(FILES
+        examples/installed-consumer/CMakeLists.txt
+        examples/installed-consumer/main.cpp
+        examples/installed-consumer/README.md
+        DESTINATION
+            ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/examples/installed-consumer
+        COMPONENT documentation)
+    install(FILES ${ROBOTWEAX_SRT_PUBLIC_COMPATIBILITY_MANIFESTS}
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/robotweax_srt/compat
+        COMPONENT documentation)
+endif()
 install(FILES ${ROBOTWEAX_SRT_ABI_BASELINE_FILE}
     ${ROBOTWEAX_SRT_RELEASE_ABI_BASELINE_FILE}
     DESTINATION ${CMAKE_INSTALL_DATADIR}/robotweax_srt/abi)
@@ -3681,6 +3685,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             -DROBOTWEAX_SRT_OPENSSL_ROOT_DIR=${OPENSSL_ROOT_DIR}
             -DROBOTWEAX_SRT_INSTALL_BINDIR=${CMAKE_INSTALL_BINDIR}
             -DROBOTWEAX_SRT_INSTALL_DATADIR=${CMAKE_INSTALL_DATADIR}
+            -DROBOTWEAX_SRT_INSTALL_DOCS=${ROBOTWEAX_SRT_INSTALL_DOCS}
             -DROBOTWEAX_SRT_INSTALL_INCLUDEDIR=${ROBOTWEAX_SRT_PUBLIC_INCLUDEDIR}
             -DROBOTWEAX_SRT_INSTALL_LAYOUT=${ROBOTWEAX_SRT_INSTALL_LAYOUT}
             -DROBOTWEAX_SRT_BASE_INCLUDEDIR=${CMAKE_INSTALL_INCLUDEDIR}
@@ -3729,6 +3734,7 @@ if(ROBOTWEAX_SRT_BUILD_TESTS)
             -DROBOTWEAX_SRT_OPENSSL_ROOT_DIR=${OPENSSL_ROOT_DIR}
             -DROBOTWEAX_SRT_INSTALL_BINDIR=${CMAKE_INSTALL_BINDIR}
             -DROBOTWEAX_SRT_INSTALL_DATADIR=${CMAKE_INSTALL_DATADIR}
+            -DROBOTWEAX_SRT_INSTALL_DOCS=${ROBOTWEAX_SRT_INSTALL_DOCS}
             -DROBOTWEAX_SRT_INSTALL_INCLUDEDIR=${ROBOTWEAX_SRT_PUBLIC_INCLUDEDIR}
             -DROBOTWEAX_SRT_INSTALL_LAYOUT=${ROBOTWEAX_SRT_INSTALL_LAYOUT}
             -DROBOTWEAX_SRT_BASE_INCLUDEDIR=${CMAKE_INSTALL_INCLUDEDIR}

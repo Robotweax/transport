@@ -8,6 +8,9 @@ version returned by `srt_getversion()`.
 
 ### Added
 
+- Added `ROBOTWEAX_SRT_INSTALL_DOCS` (default `ON`). FreeBSD's `DOCS` option
+  now controls whether CMake installs guides, examples and compatibility
+  manifests. The license and top-level project documents are always installed.
 - Added `RobotweaxTransport::srt` for source and installed builds, including
   `find_package(RobotweaxTransport CONFIG REQUIRED COMPONENTS srt)`. Existing
   `RobotweaxSRT` package and target names remain supported.
