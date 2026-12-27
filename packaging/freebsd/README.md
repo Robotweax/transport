@@ -1,12 +1,9 @@
 # FreeBSD port prototype
 
-`net/robotweax-srt` is a FreeBSD port of Robotweax Transport 1.0.1. Before
-`v1.0.1` is tagged, it fetches the frozen source revision
-`87144bd010f2f678ea4d9b5254e816c0e9e7f133` recorded in `../source-1.0.1.json`
-(`Robotweax-transport-1.0.1-87144bd010f2f678ea4d9b5254e816c0e9e7f133_GH0.tar.gz`),
-pinned by `distinfo`; CI checks tree and executable-mode parity against the
-pinned archive on every run. Once `v1.0.1` is tagged, ports-tree submissions
-can switch `GH_TAGNAME` to `DISTVERSIONPREFIX=v` with `make makesum`.
+`net/robotweax-srt` fetches the published Robotweax Transport `v1.0.1` tag
+archive. The port pins its checksum in `distinfo`. Before applying patches,
+CI compares its contents and executable bits with the commit archive pinned
+in [the source manifest](../source-1.0.1.json).
 
 The port installs the namespaced layout below `/usr/local`: headers in
 `include/robotweax-srt`, `librobotweax-srt.so.1`, the `RobotweaxSRT` CMake
@@ -18,11 +15,23 @@ The port pins `ROBOTWEAX_SRT_ENABLE_PQC=ON` on FreeBSD 15+ (where base OpenSSL
 is 3.5 or later) and `ROBOTWEAX_SRT_ENABLE_PQC=OFF` on FreeBSD 14 (where base
 OpenSSL is 3.0), rather than leaving PQC selection to CMake's `AUTO` probe.
 
+## Documentation
+
+The port maps `DOCS` to `ROBOTWEAX_SRT_INSTALL_DOCS`. With `DOCS` disabled,
+CMake skips the `compat/`, `docs/` and `examples/` subdirectories under
+`share/doc/robotweax_srt`. The six top-level documents in `pkg-plist` and
+the ABI baselines are installed in both configurations.
+
+The 1.0.1 archive predates this option. Its port includes
+`net/robotweax-srt/files/patch-CMakeLists.txt` to backport the option.
+Remove that patch when updating to a source release that provides it.
+
 ## CI qualification
 
 The `freebsd_package` job in `.github/workflows/packaging.yml` boots FreeBSD
 14.5 and 15.1 amd64 guests with `vmactions/freebsd-vm` under KVM on a Linux
-runner and runs `qualify-freebsd.sh`. The script:
+runner. Each release runs `qualify-freebsd.sh` with `DOCS` enabled and
+disabled in separate guests. The script:
 
 1. verifies the pinned commit archive's SHA-256 and installs `cmake-core`,
    `ninja`, `pkgconf`, `portlint` and `git-lite` from binary packages;
@@ -33,12 +42,13 @@ runner and runs `qualify-freebsd.sh`. The script:
    checksum its tag archive, compares file contents and Git executable modes
    with the pinned commit archive, then runs `stage`, `stage-qa`, `check-plist`
    and `package`;
-4. installs the package, checks pkg-config metadata, builds and runs the
+4. verifies the CMake option, installs the package, checks the installed
+   documents and pkg-config metadata, builds and runs the
    consumers in `../tests`, installs Haivision's `srt` package, reruns the
    consumers, removes Robotweax and reruns the Haivision consumer.
 
-CI retains the package as `robotweax-srt-1.0.1-freebsd<major>-amd64.pkg`. It
-installs with `pkg add`.
+CI retains only the `DOCS=ON` package for each release as
+`robotweax-srt-1.0.1-freebsd<major>-amd64.pkg`. It installs with `pkg add`.
 
 ## Before publication
 
@@ -58,7 +68,8 @@ package repository is published. Before submitting it to FreeBSD Bugzilla:
 2. Let the FreeBSD jobs pass (`portlint -AC`, `stage-qa`, `check-plist`, install
    and coexistence tests on 14.5 and 15.1).
 3. Run `./make-ports-patch.sh OUTPUT_DIRECTORY`. It refuses the placeholder
-   maintainer, adds the port and its `net/Makefile` entry to a sparse clone of
+   maintainer, adds the port, its `files/patch-*` files and its
+   `net/Makefile` entry to a sparse clone of
    `freebsd-ports`, and writes `0001-net-robotweax-srt-New-port.patch`
    authored with the Git identity resolved from your calling directory.
 4. On https://bugs.freebsd.org/bugzilla/ file a bug in **Ports & Packages /

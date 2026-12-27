@@ -14,3 +14,9 @@ lib/librobotweax-srt.so.1.0.1
 libdata/pkgconfig/robotweax-srt.pc
 %%DATADIR%%/abi/robotweax-srt-1.0.1.txt
 %%DATADIR%%/abi/robotweax-srt-development.txt
+%%DOCSDIR%%/CHANGELOG.md
+%%DOCSDIR%%/CONTRIBUTING.md
+%%DOCSDIR%%/LICENSE
+%%DOCSDIR%%/README.md
+%%DOCSDIR%%/SECURITY.md
+%%DOCSDIR%%/THIRD_PARTY.md

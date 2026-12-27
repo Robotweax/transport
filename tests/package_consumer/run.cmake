@@ -7,6 +7,7 @@ foreach(required_variable IN ITEMS
         ROBOTWEAX_SRT_GENERATOR
         ROBOTWEAX_SRT_INSTALL_BINDIR
         ROBOTWEAX_SRT_INSTALL_DATADIR
+        ROBOTWEAX_SRT_INSTALL_DOCS
         ROBOTWEAX_SRT_INSTALL_INCLUDEDIR
         ROBOTWEAX_SRT_INSTALL_LIBDIR
         ROBOTWEAX_TRANSPORT_INSTALL_CMAKEDIR
@@ -186,13 +187,28 @@ endif()
 
 set(documentation_directory
     "${stage_directory}/${ROBOTWEAX_SRT_INSTALL_DATADIR}/doc/robotweax_srt")
-run_checked("installed documentation validation"
-    "${ROBOTWEAX_SRT_PYTHON_EXECUTABLE}"
-    "${ROBOTWEAX_SRT_CONSUMER_SOURCE_DIR}/check_documentation.py"
-    "${documentation_directory}" "${ROBOTWEAX_SRT_PACKAGE_VERSION}")
-
-set(public_consumer_source_directory
-    "${documentation_directory}/examples/installed-consumer")
+if(ROBOTWEAX_SRT_INSTALL_DOCS)
+    run_checked("installed documentation validation"
+        "${ROBOTWEAX_SRT_PYTHON_EXECUTABLE}"
+        "${ROBOTWEAX_SRT_CONSUMER_SOURCE_DIR}/check_documentation.py"
+        "${documentation_directory}" "${ROBOTWEAX_SRT_PACKAGE_VERSION}")
+    set(public_consumer_source_directory
+        "${documentation_directory}/examples/installed-consumer")
+else()
+    foreach(document IN ITEMS CHANGELOG.md CONTRIBUTING.md LICENSE README.md SECURITY.md THIRD_PARTY.md)
+        if(NOT EXISTS "${documentation_directory}/${document}")
+            message(FATAL_ERROR "missing base document: ${document}")
+        endif()
+    endforeach()
+    foreach(directory IN ITEMS compat docs examples)
+        if(EXISTS "${documentation_directory}/${directory}")
+            message(FATAL_ERROR "unexpected documentation with INSTALL_DOCS=OFF: ${directory}")
+        endif()
+    endforeach()
+    # Exercise the same consumer against the staged package even without installed examples.
+    set(public_consumer_source_directory
+        "${CMAKE_CURRENT_LIST_DIR}/../../examples/installed-consumer")
+endif()
 set(public_consumer_binary_directory
     "${ROBOTWEAX_SRT_TEST_ROOT}/installed-consumer-build")
 set(public_consumer_configure_command

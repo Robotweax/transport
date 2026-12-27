@@ -191,7 +191,8 @@ jobs:
       fail-fast: false
       matrix:
         release: ['14.5', '15.1']
-    name: freebsd-${{ matrix.release }}-amd64
+        docs: ['ON', 'OFF']
+    name: freebsd-${{ matrix.release }}-amd64${{ matrix.docs == 'OFF' && '-no-docs' || '' }}
     # The FreeBSD guest runs under KVM on the Linux runner.
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -218,9 +219,10 @@ jobs:
           sync: rsync
           copyback: true
           mem: 8192
-          run: sh packaging/freebsd/qualify-freebsd.sh "$PWD" "$PWD/freebsd-source/source.tar.gz" "$PWD/freebsd-output"
+          run: sh packaging/freebsd/qualify-freebsd.sh "$PWD" "$PWD/freebsd-source/source.tar.gz" "$PWD/freebsd-output" "${{ matrix.docs }}"
+      # Only the standard package belongs in the release bundle.
       - name: Retain packages for review
-        if: always()
+        if: always() && matrix.docs == 'ON'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: freebsd-packages-${{ matrix.release }}-amd64

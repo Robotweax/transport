@@ -1325,6 +1325,14 @@ jobs:
             -L shared-library --no-tests=error --output-on-failure --timeout 120
           grep -Fqx 'ROBOTWEAX_SRT_ENABLE_PQC:STRING=AUTO' build-default-shared/CMakeCache.txt
           grep -Fqx 'ROBOTWEAX_SRT_PQC_RESOLVED:INTERNAL=ON' build-default-shared/CMakeCache.txt
+          grep -Fqx 'ROBOTWEAX_SRT_INSTALL_DOCS:BOOL=ON' build-default-shared/CMakeCache.txt
+      - name: Test package consumers without optional documentation (Linux)
+        if: runner.os == 'Linux' && (needs.changes.outputs.aead_platform == 'true' || needs.changes.outputs.shared == 'true')
+        run: |
+          cmake -S . -B build-default-shared -DROBOTWEAX_SRT_INSTALL_DOCS=OFF
+          cmake --build build-default-shared --parallel 4 --target robotweax_srt
+          ctest --test-dir build-default-shared -C Release \
+            -R '^robotweax_srt_package_consumer_tests$' --no-tests=error --output-on-failure
       - name: Test PQC opt-out and removed toggle rejection (Linux)
         if: runner.os == 'Linux' && (needs.changes.outputs.aead_platform == 'true' || needs.changes.outputs.shared == 'true')
         shell: bash

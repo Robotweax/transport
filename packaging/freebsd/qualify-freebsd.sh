@@ -3,13 +3,19 @@
 # install it, run the Robotweax consumers, check coexistence with www/srt and
 # test removal. Runs as root in a disposable VM.
 #
-# Usage: qualify-freebsd.sh WORK_TREE SOURCE_ARCHIVE OUTPUT_DIRECTORY
+# Usage: qualify-freebsd.sh WORK_TREE SOURCE_ARCHIVE OUTPUT_DIRECTORY [ON|OFF]
 set -eu
 
 work=$1
 source_archive=$2
 out=$3
 ports_branch=${PORTS_BRANCH:-2026Q4}
+docs=${4:-ON}
+case "$docs" in
+  ON) export OPTIONS_SET=DOCS ;;
+  OFF) export OPTIONS_UNSET=DOCS ;;
+  *) echo "Expected DOCS to be ON or OFF" >&2; exit 1 ;;
+esac
 
 test "$(sha256 -q "$source_archive")" = bd628a2ef245bdbf0c61d692040be05f2acab93048220afb7fa471f2bb6bbb4d
 
@@ -38,14 +44,35 @@ mkdir -p /tmp/pinned-source
 tar -xf "$source_archive" -C /tmp/pinned-source
 git -c core.fileMode=true diff --no-index --no-ext-diff -- "$(make -V WRKSRC)" /tmp/pinned-source/*
 make BATCH=yes stage stage-qa check-plist package
+cache="$(make -V BUILD_WRKSRC)/CMakeCache.txt"
+case "$docs" in
+  ON) grep -Ei '^ROBOTWEAX_SRT_INSTALL_DOCS:BOOL=(true|on|1)$' "$cache" ;;
+  OFF) grep -Ei '^ROBOTWEAX_SRT_INSTALL_DOCS:BOOL=(false|off|0)$' "$cache" ;;
+esac
 
-mkdir -p "$out"
 # Without /usr/ports/packages, "make package" leaves the file in work/pkg.
 package=$(make -V WRKDIR_PKGFILE)
-abi=$(pkg config ABI | tr ':' '\n' | sed -n '2p;3p' | paste -sd- -)
-cp "$package" "$out/robotweax-srt-1.0.1-freebsd$abi.pkg"
+if [ "$docs" = ON ]; then
+  mkdir -p "$out"
+  abi=$(pkg config ABI | tr ':' '\n' | sed -n '2p;3p' | paste -sd- -)
+  cp "$package" "$out/robotweax-srt-1.0.1-freebsd$abi.pkg"
+fi
 
 pkg add "$package"
+docdir=$(make -V DOCSDIR)
+for file in CHANGELOG.md CONTRIBUTING.md LICENSE README.md SECURITY.md THIRD_PARTY.md; do
+  test -s "$docdir/$file"
+done
+if [ "$docs" = ON ]; then
+  test -s "$docdir/compat/srt-1.5.7-api.json"
+  test -s "$docdir/docs/building.md"
+  test -s "$docdir/examples/installed-consumer/main.cpp"
+else
+  for dir in compat docs examples; do
+    test ! -e "$docdir/$dir"
+  done
+fi
+echo "DOCS=$docs installed files under $docdir: $(find "$docdir" -type f | wc -l)"
 pkg_version=$(pkg-config --modversion robotweax-srt)
 test "$pkg_version" = 1.0.1
 test "$(pkg-config --variable=libdir robotweax-srt)" -ef /usr/local/lib
@@ -80,3 +107,4 @@ pkg delete -y robotweax-srt
 /tmp/haivision
 test -n "$(pkg-config --modversion srt)"
 test ! -e /usr/local/libdata/pkgconfig/robotweax-srt.pc
+test ! -e "$docdir"
