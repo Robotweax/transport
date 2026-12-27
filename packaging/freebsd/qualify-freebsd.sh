@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the net/robotweax-srt port into a pkg(8) package on a FreeBSD host, then
-# install it, run the Robotweax consumers, check coexistence with net/srt and
+# install it, run the Robotweax consumers, check coexistence with www/srt and
 # test removal. Runs as root in a disposable VM.
 #
 # Usage: qualify-freebsd.sh WORK_TREE SOURCE_ARCHIVE OUTPUT_DIRECTORY
