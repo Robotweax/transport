@@ -11,7 +11,9 @@ Each points at the signed installer of a published GitHub release:
 An installer contains static libraries for Win32, x64 and Arm64, so each is
 listed once with architecture `neutral`. Both are Inno Setup installers for
 machine scope that elevate themselves. `UpgradeBehavior: install` matches the
-installer's in-place upgrade. Users install with, for example:
+installer's in-place upgrade. The manifests omit `DisplayVersion`, because the
+installer registers the same version as `PackageVersion`; winget-pkgs asks for it
+only when the two differ. Users install with, for example:
 
 ```powershell
 winget install Robotweax.TransportSDK.OpenSSL

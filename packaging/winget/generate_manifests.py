@@ -79,7 +79,6 @@ def manifests(version: str, release_date: str, checksums: dict[str, str]) -> dic
                 "  AppsAndFeaturesEntries:",
                 f"  - DisplayName: {quote(f'Robotweax Transport SDK ({backend})')}",
                 "    Publisher: Robotweax GmbH",
-                f"    DisplayVersion: {version}",
                 f"    ProductCode: {quote(f'Robotweax.SRT.SDK.{backend}_is1')}",
                 "ManifestType: installer",
                 f"ManifestVersion: {MANIFEST_VERSION}",
