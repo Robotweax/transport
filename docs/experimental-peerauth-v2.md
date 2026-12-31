@@ -198,6 +198,66 @@ the difference between transport pin admission and live application grants.
   elapsed processing time at the rates in `ListenerAdmissionBudget`. They
   exclude network delays and socket setup.
 
+### Transport 1.1 publication and loss checks (T05)
+
+The [T05 gate](https://github.com/Robotweax/transport/issues/729) records
+public API behavior separately from release qualification. Keep the
+[strict bridge profile](udp-srt-bridge.md#require-a-hybrid-peer-and-a-stream-grant)
+unchanged until the prerequisite evidence and release candidate are accepted.
+The socket tests use fresh synthetic identities, explicit suites, mutual pins
+and per-leg observations. The separate bridge grant tests check application
+authorization.
+
+| Topology | Behavior under test | Strict qualification |
+| --- | --- | --- |
+| Live Caller → Listener | Supported. Only Caller sends. Reverse send must fail. | Pending |
+| Live Listener → Caller | Supported. Only Listener sends. Reverse send must fail. | Pending |
+| Live duplex | Supported. Both send before either reads. | Pending |
+| File/Stream duplex | Stream reads may split or coalesce writes. Compare the ordered bytes. | Unqualified |
+| File/Stream one-way and File message API | Outside this loss matrix | Unqualified |
+| Broadcast group | Public group handle refuses v2 suite access with `SRT_EINVOP`. | Refused |
+| Backup group | Same refusal, checked independently of the internal group handshake fixture. | Refused |
+| Rendezvous | The v2 suite and Rendezvous options conflict in either order. | Refused |
+| Live UDP bridge with FEC | The bridge rejects `--arq-first` and `--packet-filter` for v2. | Refused |
+| Runtime FEC parity | Authenticate a synthetic parity packet across rotation, suppress duplicates and keep parity out of application DATA. | Live repair unqualified |
+
+For both suites, the IPv4 loopback relay drops the first KMREQ and KMRSP
+in each enabled direction and duplicates the first request retry. Each
+endpoint requires a response for its own transmit direction and a request
+for its receive direction. A receive-only Listener can therefore publish an
+accepted socket while the Caller is still waiting for its lost reply.
+The test checks the Caller state, send and exporter refusal while blocked,
+checks that no Listener child is available prematurely, and rejects DATA on
+the relay during setup.
+
+After connection, both sockets must report the requested suite and direction,
+a verified peer and active ACP1. Exporters must agree and change on reconnect
+to the same Listener. The relay drops the first DATA packet per sender.
+Each receiver checks the ordered SHA-256 digest of three synthetic 188-byte
+frames. Traces identify roles and outcomes without recording identities,
+addresses, payloads or exporter bytes.
+
+A separate duplex runtime test advances the transmit packet count to the
+rotation threshold. It holds a generation 2 request and response, completes
+rotation by retry, advances to generation 3 and then delivers the delayed
+controls. Neither endpoint may roll back, abort or send another response.
+Fresh DATA must still arrive. This accelerated test leaves full-interval
+network rotation and live FEC recovery unqualified.
+
+From a clean checkout with OpenSSL 3.5 or later, retain the revision, build
+profile, platform, test results and lines beginning with `T05 ` for each run.
+Keep raw test logs local.
+
+```sh
+git rev-parse HEAD
+cmake -S . -B build-v2 -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+  -DROBOTWEAX_SRT_ENABLE_PQC=ON -DROBOTWEAX_SRT_BUILD_TESTS=ON \
+  -DROBOTWEAX_SRT_BUILD_EXAMPLES=ON -DROBOTWEAX_SRT_BUILD_TOOLS=ON
+cmake --build build-v2 --config Release --parallel
+ctest --test-dir build-v2 -C Release -R '^robotweax_srt_peer_auth_v2_' --output-on-failure
+grep '^T05 ' build-v2/Testing/Temporary/LastTest.log
+```
+
 ## Scope and limitations
 
 - PEERAUTH v2-KEM is part of the stable 1.0 interface (covered by the

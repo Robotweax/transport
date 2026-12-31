@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iostream>
 #include <memory>
 #include <span>
 #include <string>
@@ -360,6 +361,110 @@ TEST(peerauth_v2_runtime_mode1_drain_gate_arq_and_rotation)
     REQUIRE(rx_p5.accepted);
     REQUIRE_EQ(rx_p5.delivered.size(), 1U);
     REQUIRE_EQ(rx_p5.delivered.at(0).payload, make_bytes("gen3-pkt5"));
+}
+
+TEST(peerauth_v2_runtime_delayed_updates_after_rotation)
+{
+    for (const auto suite :
+        {SuiteId::x25519_mlkem768_sha384, SuiteId::p384_mlkem1024_sha384}) {
+        auto pair =
+            run_connected_handshake(default_crypto_provider(), suite, 0x37U);
+        PeerAuthenticationV2Runtime caller(pair.caller_session, true);
+        PeerAuthenticationV2Runtime listener(pair.listener_session, true);
+        REQUIRE_EQ(caller.initialize(), Error::none);
+        REQUIRE_EQ(listener.initialize(), Error::none);
+        std::uint64_t now = 1000;
+        for (const bool from_caller : {true, false}) {
+            auto& tx = from_caller ? caller : listener;
+            auto& rx = from_caller ? listener : caller;
+            auto& sender = tx.session()->tx_rotation();
+            auto& receiver = rx.session()->rx_rotation();
+            const auto payload = make_bytes(from_caller ? "ingest" : "playout");
+            // Advance only the packet count. All KM messages, retries, DATA,
+            // parity and ACKs pass through the normal runtime.
+            const auto advance = [&](std::uint32_t message) {
+                sender.consumed_sequences_current_sek =
+                    sender.effective_refresh_rate - sender.effective_preannounce
+                    - 1ULL;
+                const auto data = tx.seal_data_packet(
+                    3U, true, message, message, payload, now++);
+                REQUIRE_EQ(data.error, Error::none);
+                REQUIRE_EQ(data.outgoing_controls.size(), 1U);
+                const auto received =
+                    rx.on_wire_data_packet(data.wire_packet, now++);
+                REQUIRE_EQ(received.delivered.size(), 1U);
+                REQUIRE_EQ(received.delivered.front().payload, payload);
+                std::vector<std::byte> ack;
+                REQUIRE_EQ(rx.build_wrapped_ack(message, ack), Error::none);
+                REQUIRE(tx.on_runtime_control(ack, now++).ack_advanced);
+                return data.outgoing_controls.front();
+            };
+            const auto retry = [&] {
+                std::vector<std::vector<std::byte>> controls;
+                now += 501; // Beyond the runtime retry interval cap.
+                REQUIRE_EQ(tx.tick(now, controls), Error::none);
+                REQUIRE_EQ(controls.size(), 1U);
+                return rx.on_runtime_control(controls.front(), now++);
+            };
+
+            // Hold one request and one response in transit. Both retain unseen
+            // ACP1 sequence numbers, so the KM generation check must handle them.
+            const auto delayed_request = advance(1U);
+            const auto first = retry();
+            REQUIRE(first.km_rotated);
+            REQUIRE_EQ(first.outgoing_controls.size(), 1U);
+            REQUIRE_EQ(sender.active_tx_km_seq, 1ULL);
+            const auto second = retry();
+            REQUIRE(second.accepted && !second.km_rotated);
+            REQUIRE_EQ(second.outgoing_controls.size(), 1U);
+            REQUIRE(
+                tx.on_runtime_control(second.outgoing_controls.front(), now++)
+                    .km_rotated);
+            REQUIRE_EQ(sender.active_tx_km_seq, 2ULL);
+
+            std::vector<std::byte> parity;
+            REQUIRE_EQ(tx.seal_fec_parity_packet(
+                           sender.next_tx_seq, 2U, payload, parity),
+                Error::none);
+            const auto next_request = advance(2U);
+            const auto next = rx.on_runtime_control(next_request, now++);
+            REQUIRE(next.km_rotated);
+            REQUIRE_EQ(next.outgoing_controls.size(), 1U);
+            REQUIRE(tx.on_runtime_control(next.outgoing_controls.front(), now++)
+                    .km_rotated);
+            REQUIRE_EQ(sender.active_tx_km_seq, 3ULL);
+            REQUIRE_EQ(receiver.highest_accepted_km_seq, 3ULL);
+            const auto stale_request =
+                rx.on_runtime_control(delayed_request, now++);
+            const auto stale_reply =
+                tx.on_runtime_control(first.outgoing_controls.front(), now++);
+            for (const auto* stale : {&stale_request, &stale_reply}) {
+                REQUIRE(
+                    !stale->accepted && !stale->km_rotated && !stale->aborted);
+                REQUIRE(stale->outgoing_controls.empty());
+            }
+            REQUIRE_EQ(sender.active_tx_km_seq, 3ULL);
+            REQUIRE_EQ(sender.pending_km_seq, 0ULL);
+            REQUIRE_EQ(receiver.highest_accepted_km_seq, 3ULL);
+
+            const auto fec = rx.on_wire_data_packet(parity, now++);
+            REQUIRE(fec.accepted && fec.is_fec_parity && fec.delivered.empty());
+            REQUIRE_EQ(fec.fec_parity, payload);
+            REQUIRE(!rx.on_wire_data_packet(parity, now++).accepted);
+            const auto fresh =
+                tx.seal_data_packet(3U, true, 3U, 3U, payload, now++);
+            REQUIRE_EQ(fresh.error, Error::none);
+            const auto recovered =
+                rx.on_wire_data_packet(fresh.wire_packet, now++);
+            REQUIRE_EQ(recovered.delivered.size(), 1U);
+            REQUIRE_EQ(recovered.delivered.front().payload, payload);
+            std::cout << "T05 runtime suite=" << static_cast<int>(suite)
+                      << " direction="
+                      << (from_caller ? "caller_tx" : "listener_tx")
+                      << " generations=1,2,3 delayed_generation_2_ignored "
+                         "parity_and_data_verified\n";
+        }
+    }
 }
 
 TEST(peerauth_v2_runtime_mode2_retention_trigger1_trigger2_and_dropreq)
@@ -978,19 +1083,24 @@ TEST(peerauth_v2_c_api_socket_options_lifecycle_and_exporter)
     REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
     REQUIRE_EQ(srt_close(rdv_sock), 0);
 
-    // Group socket rejects all v2 options with SRT_EINVOP.
-    SRTSOCKET group = srt_create_group(SRT_GTYPE_BROADCAST);
-    REQUIRE(group != SRT_INVALID_SOCK);
-    REQUIRE_EQ(srt_setsockflag(group, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, &suite,
-                   static_cast<int>(sizeof(suite))),
-        SRT_ERROR);
-    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-    len = static_cast<int>(sizeof(suite));
-    REQUIRE_EQ(
-        srt_getsockflag(group, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, &suite, &len),
-        SRT_ERROR);
-    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
-    REQUIRE_EQ(srt_close(group), 0);
+    // Neither group type admits a v2 suite through the public API.
+    for (const auto type : {SRT_GTYPE_BROADCAST, SRT_GTYPE_BACKUP}) {
+        SRTSOCKET group = srt_create_group(type);
+        REQUIRE(group != SRT_INVALID_SOCK);
+        REQUIRE_EQ(srt_setsockflag(group, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE,
+                       &suite, static_cast<int>(sizeof(suite))),
+            SRT_ERROR);
+        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
+        len = static_cast<int>(sizeof(suite));
+        REQUIRE_EQ(srt_getsockflag(
+                       group, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, &suite, &len),
+            SRT_ERROR);
+        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
+        REQUIRE_EQ(srt_close(group), 0);
+        std::cout << "T05 group="
+                  << (type == SRT_GTYPE_BROADCAST ? "broadcast" : "backup")
+                  << " v2_suite_refused=SRT_EINVOP\n";
+    }
 
     // Credentials: SEED import (both suites) + CALLBACK with lock-free release.
     CryptoProvider& provider = default_crypto_provider();

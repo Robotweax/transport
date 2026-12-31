@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "test.hpp"
 
+#include "../examples/peer_session.hpp"
 #include "peer_authentication_v2_handshake.hpp"
 #include "robotweax/srt/handshake.hpp"
 #include "robotweax/srt/udp.hpp"
@@ -13,7 +14,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iostream>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -300,7 +303,326 @@ void live_connect_callback(void* opaque, SRTSOCKET ns, int errorcode,
     }
 }
 
+// Single-threaded relay. Count only controls actually forwarded. Each endpoint
+// needs its own KMRSP and the peer's KMREQ for the enabled directions.
+struct InitialExchange {
+    static constexpr int caller_tx = ROBOTWEAX_SRT_PEERAUTH_V2_DIR_CALLER_TX;
+    static constexpr int listener_tx =
+        ROBOTWEAX_SRT_PEERAUTH_V2_DIR_LISTENER_TX;
+    int direction;
+    int lost_requests = 0;
+    int lost_responses = 0;
+    int requests = 0;
+    int responses = 0;
+    int lost_media = 0;
+    UdpSocket relay;
+    IpEndpoint server;
+    IpEndpoint client {};
+
+    InitialExchange(int directions, sockaddr_in& addr)
+        : direction(directions)
+        , server(IpEndpoint::loopback(ntohs(addr.sin_port)))
+    {
+        REQUIRE_EQ(relay.bind(IpEndpoint::loopback()), Error::none);
+        const auto bound = relay.local_endpoint();
+        REQUIRE(bound);
+        addr.sin_port = htons(bound.endpoint.port);
+    }
+
+    bool ready(int sender) const
+    {
+        const int peer = sender == caller_tx ? listener_tx : caller_tx;
+        return ((responses & sender) | (requests & peer)) == direction;
+    }
+
+    static void trace(int sender, const char* event)
+    {
+        std::cout << "T05 leg=" << (sender == caller_tx ? "caller" : "listener")
+                  << " event=" << event << '\n';
+    }
+
+    void pump(bool media)
+    {
+        const auto wait = relay.wait_readable(2);
+        REQUIRE(wait);
+        if (!wait.ready) {
+            return;
+        }
+        std::array<std::byte, 65536> bytes {};
+        const auto result = relay.receive_from(bytes);
+        REQUIRE(result && result.bytes_transferred >= 16U);
+        const auto packet = std::span(bytes).first(result.bytes_transferred);
+        const bool reverse = result.peer == server;
+        if (!reverse) {
+            client = result.peer;
+        }
+        const int sender = reverse ? listener_tx : caller_tx;
+        const auto subtype = [&](std::size_t offset) {
+            std::uint16_t wire {};
+            std::memcpy(&wire, packet.data() + offset + 2U, sizeof(wire));
+            return ntohs(wire);
+        };
+        bool duplicate = false;
+        if ((packet[0] & std::byte {0x80}) == std::byte {0}) {
+            REQUIRE(media && ready(sender) && (direction & sender) != 0);
+            if ((lost_media & sender) == 0) {
+                lost_media |= sender;
+                trace(sender, "data_dropped");
+                return;
+            }
+        } else if (subtype(0) == acp1_control_subtype) {
+            REQUIRE(packet.size() >= acp1_v2_overhead + 16U);
+            const auto inner = subtype(acp1_v2_inner_offset);
+            if (inner == kmreq_v2_control_subtype) {
+                REQUIRE((direction & sender) != 0);
+                if ((lost_requests & sender) == 0) {
+                    lost_requests |= sender;
+                    trace(sender, "kmreq_dropped");
+                    return;
+                }
+                duplicate = (requests & sender) == 0;
+                requests |= sender;
+            } else if (inner == kmrsp_v2_control_subtype) {
+                const int target = reverse ? caller_tx : listener_tx;
+                REQUIRE((requests & target) != 0);
+                if ((lost_responses & target) == 0) {
+                    lost_responses |= target;
+                    trace(sender, "kmrsp_dropped");
+                    return;
+                }
+                if ((responses & target) == 0) {
+                    responses |= target;
+                    trace(sender, "kmrsp_forwarded");
+                }
+            }
+        }
+        const auto& destination = reverse ? client : server;
+        REQUIRE(relay.send_to(packet, destination));
+        if (duplicate) {
+            REQUIRE(relay.send_to(packet, destination));
+            trace(sender, "kmreq_retry_duplicated");
+        }
+    }
+};
+
+using SessionSample = std::array<std::uint8_t, 32>;
+
+int sample_exporter(SRTSOCKET socket, SessionSample& sample)
+{
+    constexpr char label[] = "transport-1.1-publication";
+    ROBOTWEAX_SRT_EXPORTER_V1 request {};
+    request.abi_version = ROBOTWEAX_SRT_EXPORTER_VERSION;
+    request.struct_size = static_cast<std::uint32_t>(sizeof(request));
+    request.label = label;
+    request.label_len = sizeof(label) - 1U;
+    request.out_len = sample.size();
+    int size = static_cast<int>(sizeof(request));
+    const int rc =
+        srt_getsockflag(socket, SRTO_ROBOTWEAX_EXPORTER, &request, &size);
+    if (rc == 0) {
+        std::copy_n(request.out, sample.size(), sample.begin());
+    }
+    return rc;
+}
+
+void check_media(InitialExchange& path, SRTSOCKET caller, SRTSOCKET child,
+    SRT_TRANSTYPE type)
+{
+    struct Flow {
+        int sender;
+        SRTSOCKET from;
+        SRTSOCKET to;
+        std::string expected;
+        std::string received;
+    };
+    Flow flows[] = {{InitialExchange::caller_tx, caller, child, {}, {}},
+        {InitialExchange::listener_tx, child, caller, {}, {}}};
+    for (auto& flow : flows) {
+        if ((path.direction & flow.sender) == 0) {
+            REQUIRE_EQ(srt_sendmsg2(flow.from, "x", 1, nullptr), SRT_ERROR);
+            REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
+            continue;
+        }
+        for (int i = 0; i < 3; ++i) {
+            const std::string frame(188, static_cast<char>(flow.sender + i));
+            REQUIRE_EQ(srt_send(flow.from, frame.data(), 188), 188);
+            flow.expected += frame;
+        }
+    }
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    while (std::chrono::steady_clock::now() < deadline) {
+        path.pump(true);
+        bool done = true;
+        for (auto& flow : flows) {
+            if (flow.received.size() >= flow.expected.size()) {
+                continue;
+            }
+            done = false;
+            std::array<char, 1500> buffer {};
+            const int count = srt_recv(
+                flow.to, buffer.data(), static_cast<int>(buffer.size()));
+            if (count == SRT_ERROR) {
+                REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EASYNCRCV);
+                continue;
+            }
+            REQUIRE(count > 0 && count <= static_cast<int>(buffer.size()));
+            if (type == SRTT_LIVE) {
+                REQUIRE_EQ(count, 188);
+            }
+            flow.received.append(
+                buffer.data(), static_cast<std::size_t>(count));
+        }
+        if (done) {
+            break;
+        }
+    }
+    REQUIRE_EQ(path.lost_media, path.direction);
+    for (const auto& flow : flows) {
+        if (flow.expected.empty()) {
+            continue;
+        }
+        const auto digest = [](const std::string& data) {
+            std::array<std::byte, 32> hash {};
+            REQUIRE_EQ(default_crypto_provider().sha256(
+                           std::as_bytes(std::span(data)), hash),
+                Error::none);
+            return hash;
+        };
+        REQUIRE_EQ(flow.received.size(), flow.expected.size());
+        REQUIRE_EQ(digest(flow.received), digest(flow.expected));
+        std::cout << "T05 recovered media SHA-256 matched sender="
+                  << (flow.sender == InitialExchange::caller_tx ? "caller"
+                                                                : "listener")
+                  << " bytes=" << flow.received.size() << '\n';
+    }
+}
+
+void exercise_publication(SuiteId suite, int direction, SRT_TRANSTYPE type)
+{
+    SrtSessionGuard guard;
+    auto& provider = default_crypto_provider();
+    const auto l = make_seed_identity(provider, suite);
+    const auto c = make_seed_identity(provider, suite);
+    const auto listener = guard.make_socket();
+    set_live_option(listener, SRTO_TRANSTYPE, type);
+    configure_seed_endpoint(listener, l, *c.creds);
+    set_live_option(listener, SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION, direction);
+    set_live_option(listener, SRTO_RCVSYN, false);
+    const auto address = bind_ipv4_loopback(listener);
+    REQUIRE_EQ(srt_listen(listener, 2), 0);
+    SessionSample previous {};
+    for (int generation = 1; generation <= 2; ++generation) {
+        const auto suite_name =
+            suite == SuiteId::x25519_mlkem768_sha384 ? "0x0002" : "0x0003";
+        const char* mode = direction == InitialExchange::caller_tx ? "caller_tx"
+            : direction == InitialExchange::listener_tx ? "listener_tx"
+                                                        : "duplex";
+        std::cout << "T05 topology="
+                  << (type == SRTT_LIVE ? "live" : "file_stream")
+                  << " suite=" << suite_name << " direction=" << mode
+                  << " generation=" << generation << std::endl;
+        auto addr = address;
+        InitialExchange path(direction, addr);
+        auto caller = guard.make_socket();
+        set_live_option(caller, SRTO_TRANSTYPE, type);
+        configure_seed_endpoint(caller, c, *l.creds);
+        set_live_option(
+            caller, SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION, direction);
+        set_live_option(caller, SRTO_RCVSYN, false);
+        set_live_option(caller, SRTO_SNDSYN, false);
+        REQUIRE_EQ(srt_connect(caller, reinterpret_cast<const sockaddr*>(&addr),
+                       static_cast<int>(sizeof(addr))),
+            0);
+        auto child = SRT_INVALID_SOCK;
+        bool caller_connected = false;
+        SessionSample current {};
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto state = srt_getsockstate(caller);
+            if (!path.ready(InitialExchange::caller_tx)) {
+                REQUIRE_EQ(state, SRTS_CONNECTING);
+                REQUIRE_EQ(sample_exporter(caller, current), SRT_ERROR);
+                REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EINVOP);
+                REQUIRE_EQ(srt_sendmsg2(caller, "x", 1, nullptr), SRT_ERROR);
+            } else if (state == SRTS_CONNECTED && !caller_connected) {
+                caller_connected = true;
+                path.trace(InitialExchange::caller_tx, "connected");
+            }
+            if (child == SRT_INVALID_SOCK) {
+                child = srt_accept(listener, nullptr, nullptr);
+                if (child != SRT_INVALID_SOCK) {
+                    guard.track(child);
+                    REQUIRE(path.ready(InitialExchange::listener_tx));
+                    path.trace(InitialExchange::listener_tx, "accepted");
+                } else {
+                    REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EASYNCRCV);
+                }
+            }
+            if (child != SRT_INVALID_SOCK && caller_connected) {
+                break;
+            }
+            path.pump(false);
+        }
+        REQUIRE_EQ(path.lost_requests, direction);
+        REQUIRE_EQ(path.lost_responses, direction);
+        REQUIRE_EQ(path.requests, direction);
+        REQUIRE_EQ(path.responses, direction);
+        REQUIRE(caller_connected);
+        REQUIRE(child != SRT_INVALID_SOCK);
+        for (const auto socket : {caller, child}) {
+            REQUIRE_EQ(srt_getsockstate(socket), SRTS_CONNECTED);
+            REQUIRE_EQ(
+                live_int_option(socket, SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION),
+                direction);
+            const auto observed = srt_demo::observe_peer(socket);
+            REQUIRE_EQ(observed.suite, suite_name);
+            REQUIRE(observed.verified.value_or(false)
+                && observed.acp1.value_or(false));
+            bool message_api = false;
+            int length = static_cast<int>(sizeof(message_api));
+            REQUIRE_EQ(
+                srt_getsockflag(socket, SRTO_MESSAGEAPI, &message_api, &length),
+                0);
+            REQUIRE_EQ(message_api, type == SRTT_LIVE);
+        }
+        SessionSample remote {};
+        REQUIRE_EQ(sample_exporter(caller, current), 0);
+        REQUIRE_EQ(sample_exporter(child, remote), 0);
+        REQUIRE_EQ(current, remote);
+        REQUIRE(current != previous);
+        previous = current;
+        std::cout << "T05 both legs verified, ACP1 active, exporter matched\n";
+        set_live_option(child, SRTO_RCVSYN, false);
+        check_media(path, caller, child, type);
+        guard.close_now(caller);
+        guard.close_now(child);
+    }
+}
+
 } // namespace
+
+TEST(peerauth_v2_live_publication_loss_and_reconnect)
+{
+    for (auto suite :
+        {SuiteId::x25519_mlkem768_sha384, SuiteId::p384_mlkem1024_sha384}) {
+        for (const int direction :
+            {InitialExchange::caller_tx, InitialExchange::listener_tx,
+                ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX}) {
+            exercise_publication(suite, direction, SRTT_LIVE);
+        }
+    }
+}
+
+TEST(peerauth_v2_live_file_stream_publication_loss_and_reconnect)
+{
+    for (auto suite :
+        {SuiteId::x25519_mlkem768_sha384, SuiteId::p384_mlkem1024_sha384}) {
+        exercise_publication(
+            suite, ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX, SRTT_FILE);
+    }
+}
 
 TEST(peerauth_v2_live_x25519_mlkem768_full_duplex_and_exporter)
 {
