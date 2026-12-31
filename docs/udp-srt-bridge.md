@@ -195,6 +195,79 @@ with the AES-GCM extension enabled. AES-CTR does not authenticate payload
 integrity. Read [Security](../SECURITY.md) and the
 [0.2.5 qualification limits](release-notes-0.2.5.md#qualification-limits-and-release-acceptance).
 
+## Require a hybrid peer and a stream grant
+
+For new sensitive Caller/Listener links, select `v2-p384-mlkem1024`
+(`0x0003`) explicitly at both ends. `v2-x25519-mlkem768` (`0x0002`) is
+also supported when configured at both ends with its own keys. Build with
+OpenSSL 3.5 or later and `-DROBOTWEAX_SRT_ENABLE_PQC=ON`. See the
+[v2 key generation guide](experimental-peerauth-v2.md) for key formats.
+
+Use `--peer-auth-grant-file` at **both** endpoints to require application
+authorization. Each protected local file contains one line with the remote
+peer's lowercase 64-hex key ID, one space, its allowed operation, one space
+and the exact Stream ID (1–512 printable ASCII characters without spaces).
+The receiving bridge grants the peer `publish`. The sending bridge grants
+the peer `subscribe`. Operation follows media direction even when the sender
+listens. No patterns, extra lines or default grants are accepted.
+
+This loopback example uses separate identities in a fresh private directory.
+Set `bin` to the absolute path of a development build with tools and examples.
+For deployment, keep each private key on its own host and authenticate the
+remote public pin and application grant independently before use.
+
+```sh
+set -eu
+umask 077
+suite=p384-mlkem1024
+for role in caller listener; do
+  "$bin/robotweax_srt_peer_auth_keygen" generate --suite "$suite" \
+    --key-out "$role.key" --pub-out "$role.pub" >/dev/null
+done
+peer_id() {
+  "$bin/robotweax_srt_peer_auth_keygen" key-id --suite "$suite" \
+    --pub-file "$1" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["key_id"])'
+}
+publisher=$(peer_id caller.pub)
+subscriber=$(peer_id listener.pub)
+printf '%s publish studio/main\n' "$publisher" >listener.grant
+printf '%s subscribe studio/main\n' "$subscriber" >caller.grant
+```
+
+Run the receiver first, then the sender in a second terminal with the same
+working directory and `bin` setting.
+
+```sh
+"$bin/robotweax_srt_udp_bridge" receive --srt-mode listener \
+  --srt-host 127.0.0.1 --srt-port 9000 --udp-port 5000 \
+  --peer-auth v2-p384-mlkem1024 --peer-auth-key-file listener.key \
+  --peer-auth-trusted-file caller.pub --peer-auth-grant-file listener.grant
+
+"$bin/robotweax_srt_udp_bridge" send --srt-mode caller --stream-id studio/main \
+  --srt-host 127.0.0.1 --srt-port 9000 --udp-port 5001 \
+  --peer-auth v2-p384-mlkem1024 --peer-auth-key-file caller.key \
+  --peer-auth-trusted-file listener.pub --peer-auth-grant-file caller.grant
+```
+
+The bridge sets `SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE`, `..._CREDENTIALS` and
+`..._TRUSTED` before listening or connecting. On each connected socket it
+checks the exact suite and verified `..._PEER_KEY_ID`. With a grant file it
+also compares the peer, operation and `SRTO_STREAMID` before opening the UDP
+relay or printing `CONNECTED`. A successful check prints `peer_authorized=true`
+and omits the key ID. Grant failure stops the bridge. Transient reconnects
+reuse the selected policy and repeat the checks. Restart to apply grant
+changes to active sessions. Omitting the grant flag retains the original
+pin-only behavior and key ID logging.
+
+To reproduce the T02 matrix with a Release build, enable tests, examples,
+tools and PQC with `BUILD_SHARED_LIBS=OFF`. Build the two targets above and run
+`ctest --test-dir "$bin" -V -R peer_auth_v2_grants`. Each JSON line records
+UDP input attempts and observed output datagrams. Matched cases require ten
+intact datagrams each. Every refusal requires zero output. The provider case
+loads only the OpenSSL null provider in one child and may fail as early as
+socket creation. These are local application checks. Mixed-release and
+release-candidate qualification remain separate.
+
 ## Optional experimental P-256 peer authentication
 
 In OpenSSL and Windows BCrypt builds (AES-GCM, ACP1, and peer authentication

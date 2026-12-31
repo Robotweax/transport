@@ -459,10 +459,12 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertFalse(harness.full)
 
     def test_udp_bridge_changes_remain_in_public_example_scope(self) -> None:
-        for path in ("examples/srt_udp_bridge.cpp", "examples/test_udp_bridge.py"):
+        for path in ("examples/srt_udp_bridge.cpp", "examples/test_udp_bridge.py",
+                     "examples/test_peer_auth_grants.py"):
             with self.subTest(path=path):
                 result = ci_changes.classify([path])
                 self.assertTrue(result.examples)
+                self.assertTrue(result.experimental)
                 self.assertTrue(result.portable)
                 self.assertFalse(result.core_tests)
                 self.assertFalse(result.interop)
