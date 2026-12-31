@@ -16,6 +16,8 @@ import tempfile
 import threading
 import time
 
+from test_udp_bridge import end_after_handshake
+
 
 def make_rtp_ts(ssrc: int, seq: int, ts: int, ts_pkts: int = 7) -> bytes:
     hdr = struct.pack("!BBHII", 0x80, 33, seq & 0xFFFF, ts & 0xFFFFFFFF, ssrc & 0xFFFFFFFF)
@@ -487,10 +489,60 @@ def run_tx_disconnect_snapshot(gateway: Path) -> None:
         tx.kill()
 
 
+def run_setup_drop(gateway: Path) -> None:
+    """A peer that leaves during setup is a lost connection, not a session."""
+    for mode, udp_opt, other, other_opt in (("tx", "--udp-in", "rx", "--udp-out"),
+                                            ("rx", "--udp-out", "tx", "--udp-in")):
+        used: set[int] = set()
+        udp_port = free_udp_port(socket.AF_INET, "127.0.0.1", used)
+        other_port = free_udp_port(socket.AF_INET, "127.0.0.1", used)
+        srt_port = free_udp_port(socket.AF_INET, "127.0.0.1", used)
+        listener = GatewayProc([str(gateway), mode, udp_opt, f"127.0.0.1:{udp_port}",
+                                "--leg-a", f"listener:127.0.0.1:{srt_port}",
+                                "--reconnect-delay-ms", "100", "--stats-interval-ms", "0"],
+                               os.environ.copy())
+        callers: list[GatewayProc] = []
+
+        def call(port: int) -> GatewayProc:
+            callers.append(GatewayProc(
+                [str(gateway), other, other_opt, f"127.0.0.1:{other_port}",
+                 "--leg-a", f"caller:127.0.0.1:{port}", "--stats-interval-ms", "0"],
+                os.environ.copy()))
+            return callers[-1]
+
+        def sessions(start: int = 0) -> list[dict]:
+            return [json.loads(line) for line in list(listener.stdout_lines)[start:]
+                    if '"event":"peer_session"' in line]
+
+        try:
+            listener.wait_event("leg_listening", leg=0)
+            for _ in range(3):
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as relay:
+                    relay.bind(("127.0.0.1", 0))
+                    leaver = call(relay.getsockname()[1])
+                    end_after_handshake(relay, ("127.0.0.1", srt_port))
+                leaver.kill()
+                time.sleep(0.3)
+            # Only a session that starts from here on is known to be live.
+            mark = len(listener.stdout_lines)
+            call(srt_port).wait_event("leg_connected", leg=0)
+            deadline = time.monotonic() + 10
+            while not any(s["state"] == "connected" for s in sessions(mark)):
+                assert time.monotonic() < deadline, (mode, "no live session", sessions())
+                time.sleep(0.01)
+            published = [s["connected_suite"] for s in sessions() if s["state"] == "connected"]
+            # Every published session must carry the live session's observation.
+            assert set(published) == {published[-1]}, (mode, published)
+        finally:
+            for proc in (*callers, listener):
+                proc.kill()
+
+
 def run_loopback_suite(gateway: Path) -> None:
     run_cli_validation_checks(gateway)
     run_dead_leg_checks(gateway)
     run_tx_disconnect_snapshot(gateway)
+    run_setup_drop(gateway)
 
     with tempfile.TemporaryDirectory() as tmp:
         prom = Path(tmp) / "rx.prom"

@@ -401,8 +401,8 @@ never by assuming that their counters match.
 
 Each attempt starts without verified state. Disconnect and refusal clear live
 observations. Configuration errors may produce a refusal before setup starts.
-A peer that leaves before the bridge observes the new connection is a `setup`
-refusal. The bridge never reports that connection as `connected`.
+A peer that leaves before the bridge or gateway observes the new connection is
+a `setup` refusal. Neither reports that connection as `connected`.
 A setup timeout does not identify a wrong pin or an unavailable provider.
 The listener can remain waiting when it silently ignores an invalid request.
 The grant check is local. One endpoint reporting a connection cannot establish
