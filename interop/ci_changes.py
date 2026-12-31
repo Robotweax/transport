@@ -1112,6 +1112,13 @@ def classify(
             change_set.code = True
             change_set.python = True
             continue
+        if path.startswith("tests/package_consumer/t07/"):
+            change_set.code = True
+            change_set.python = True
+            change_set.aead_platform = True
+            change_set.openssl_floor = True
+            change_set.format |= PurePosixPath(path).suffix.lower() in CPP_SUFFIXES
+            continue
         if path in PACKAGE_FILES or (
             path.startswith(ABI_BASELINE_PREFIX) and path.endswith(".txt")
         ):

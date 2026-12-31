@@ -104,6 +104,16 @@ class CiChangeClassifierTests(unittest.TestCase):
                     self.assertTrue(result.cpp)
         self.assertFalse(ci_changes.classify(["src/file.cpp"]).shared)
 
+    def test_t07_selects_installed_packages_and_openssl_floor(self) -> None:
+        for name in ("run.py", "probe.cpp", "CMakeLists.txt"):
+            with self.subTest(name=name):
+                result = ci_changes.classify(["tests/package_consumer/t07/" + name])
+                self.assertTrue(result.aead_platform)
+                self.assertTrue(result.openssl_floor)
+                self.assertTrue(result.python)
+                if name == "probe.cpp":
+                    self.assertTrue(result.format)
+
     def test_t06_runner_selects_linux_peer_matrix(self) -> None:
         selected = ci_changes.classify(["interop/run_t06_interop.py"])
         self.assertTrue(selected.python)
@@ -1673,7 +1683,13 @@ class CiChangeClassifierTests(unittest.TestCase):
 
         # Both macOS OBS jobs upload text diagnostics only; fuzz smoke,
         # ProVerif, and experimental qualification preserve JSON/text logs only.
-        self.assertEqual(workflow.count("uses: actions/upload-artifact@"), 16)
+        self.assertEqual(workflow.count("uses: actions/upload-artifact@"), 18)
+        for label, path in (("Transport", "t07.json"), ("OpenSSL 3.0.2", "t07-floor/t07.json")):
+            upload = workflow.split(f"      - name: Preserve installed {label} evidence\n", 1)[1]
+            upload = upload.split("\n\n", 1)[0]
+            self.assertEqual(re.findall(r"^          path: (.*)$", upload, re.MULTILINE),
+                             ["${{ runner.temp }}/" + path])
+            self.assertIn("if-no-files-found: error", upload)
         abi_upload = workflow.split(
             "      - name: Save Transport ABI and T01 evidence\n", 1
         )[1].split("      - name:", 1)[0]
