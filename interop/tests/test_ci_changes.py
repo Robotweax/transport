@@ -462,7 +462,7 @@ class CiChangeClassifierTests(unittest.TestCase):
         for path in ("examples/srt_udp_bridge.cpp", "examples/test_udp_bridge.py",
                      "examples/srt_rtp_gateway.cpp", "examples/test_rtp_gateway.py",
                      "examples/peer_session.hpp", "examples/peer_session.schema.json",
-                     "examples/test_peer_auth_grants.py"):
+                     "examples/test_peer_auth_grants.py", "examples/test_peer_auth_rotation.py"):
             with self.subTest(path=path):
                 result = ci_changes.classify([path])
                 self.assertTrue(result.examples)

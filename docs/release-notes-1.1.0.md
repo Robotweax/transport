@@ -35,6 +35,14 @@ not convert existing keys or change standard SRT passphrase handling.
 The [strict UDP bridge example](udp-srt-bridge.md#require-a-hybrid-peer-and-a-stream-grant)
 shows the two endpoint configurations and the T02 refusal tests.
 
+## Active grant revocation
+
+The UDP bridge now rechecks `--peer-auth-grant-file` on active sessions.
+Keep the grant available throughout the connection. Withdrawal or a failed
+read stops forwarding and exits without retry. See
+[rotation and revocation](udp-srt-bridge.md#rotate-and-revoke-access) before
+replacing a pin or grant file. Pin-only mode is unchanged.
+
 ## Session reporting changes
 
 The UDP bridge and RTP gateway no longer print peer public keys, fingerprints

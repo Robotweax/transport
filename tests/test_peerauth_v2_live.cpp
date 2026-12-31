@@ -163,6 +163,7 @@ sockaddr_in bind_ipv4_loopback(SRTSOCKET listener)
 
 struct CallbackKeyCtx {
     std::shared_ptr<const PeerCredentialsV2> inner;
+    bool unavailable = false;
     std::atomic<int> decaps_calls {0};
     std::atomic<int> release_calls {0};
 };
@@ -176,6 +177,9 @@ int live_decaps_cb(void* userdata, std::uint16_t suite_id,
         return -1;
     }
     ++ctx->decaps_calls;
+    if (ctx->unavailable) {
+        return -1;
+    }
     if (static_cast<SuiteId>(suite_id) != ctx->inner->suite_id()) {
         return -1;
     }
@@ -482,6 +486,60 @@ TEST(peerauth_v2_live_x25519_mlkem768_full_duplex_and_exporter)
     REQUIRE_EQ(srt_getsockstate(accepted), SRTS_BROKEN);
 }
 
+void install_callback_identity(SRTSOCKET sock, CallbackKeyCtx& ctx)
+{
+    ROBOTWEAX_SRT_PEERAUTH_V2_CREDENTIALS_V1 creds {};
+    creds.abi_version = ROBOTWEAX_SRT_PEERAUTH_V2_CRED_VERSION;
+    creds.struct_size = static_cast<std::uint32_t>(sizeof(creds));
+    creds.suite_id = static_cast<std::uint16_t>(ctx.inner->suite_id());
+    creds.kind = ROBOTWEAX_SRT_PEERAUTH_V2_CRED_KIND_CALLBACK;
+    const auto pk = ctx.inner->static_public_key_t();
+    const auto ek = ctx.inner->static_encapsulation_key_pq();
+    creds.static_pk_t = reinterpret_cast<const std::uint8_t*>(pk.data());
+    creds.static_pk_t_len = pk.size();
+    creds.static_ek_pq = reinterpret_cast<const std::uint8_t*>(ek.data());
+    creds.static_ek_pq_len = ek.size();
+    creds.decapsulate_combine = live_decaps_cb;
+    creds.release = live_release_cb;
+    creds.user_data = &ctx;
+    set_live_option(sock, SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS, creds);
+}
+
+TEST(peerauth_v2_live_callback_failure_never_falls_back_to_seeds)
+{
+    auto& provider = default_crypto_provider();
+    for (const auto suite :
+        {SuiteId::x25519_mlkem768_sha384, SuiteId::p384_mlkem1024_sha384}) {
+        const auto client = make_seed_identity(provider, suite);
+        const auto server = make_seed_identity(provider, suite);
+        CallbackKeyCtx hardware {};
+        hardware.inner = client.creds;
+        hardware.unavailable = true;
+        SrtSessionGuard guard;
+        auto listener = guard.make_socket();
+        auto caller = guard.make_socket();
+        configure_seed_endpoint(listener, server, *client.creds);
+        configure_seed_endpoint(caller, client, *server.creds);
+
+        // Replace a working software identity with its callback equivalent.
+        // Both would match the listener's pin. Only the callback may run.
+        install_callback_identity(caller, hardware);
+        set_live_option(caller, SRTO_CONNTIMEO, std::int32_t {1500});
+        set_live_option(listener, SRTO_RCVSYN, false);
+        const auto addr = bind_ipv4_loopback(listener);
+        REQUIRE_EQ(srt_listen(listener, 1), 0);
+        REQUIRE_EQ(srt_connect(caller, reinterpret_cast<const sockaddr*>(&addr),
+                       static_cast<int>(sizeof(addr))),
+            SRT_ERROR);
+        REQUIRE(hardware.decaps_calls.load() > 0);
+        REQUIRE(srt_getsockstate(caller) != SRTS_CONNECTED);
+        REQUIRE_EQ(srt_accept(listener, nullptr, nullptr), SRT_INVALID_SOCK);
+        REQUIRE_EQ(srt_getlasterror(nullptr), SRT_EASYNCRCV);
+        guard.close_now(caller);
+        REQUIRE_EQ(hardware.release_calls.load(), 1);
+    }
+}
+
 TEST(peerauth_v2_live_p384_mlkem1024_callback_psk_and_ipv6)
 {
     CryptoProvider& provider = default_crypto_provider();
@@ -516,24 +574,7 @@ TEST(peerauth_v2_live_p384_mlkem1024_callback_psk_and_ipv6)
                        static_cast<int>(pass.size())),
             0);
 
-        ROBOTWEAX_SRT_PEERAUTH_V2_CREDENTIALS_V1 creds {};
-        creds.abi_version = ROBOTWEAX_SRT_PEERAUTH_V2_CRED_VERSION;
-        creds.struct_size = static_cast<std::uint32_t>(sizeof(creds));
-        creds.suite_id = static_cast<std::uint16_t>(suite);
-        creds.kind = ROBOTWEAX_SRT_PEERAUTH_V2_CRED_KIND_CALLBACK;
-        creds.static_pk_t = reinterpret_cast<const std::uint8_t*>(
-            local_ctx.inner->static_public_key_t().data());
-        creds.static_pk_t_len = local_ctx.inner->static_public_key_t().size();
-        creds.static_ek_pq = reinterpret_cast<const std::uint8_t*>(
-            local_ctx.inner->static_encapsulation_key_pq().data());
-        creds.static_ek_pq_len =
-            local_ctx.inner->static_encapsulation_key_pq().size();
-        creds.decapsulate_combine = live_decaps_cb;
-        creds.release = live_release_cb;
-        creds.user_data = &local_ctx;
-        REQUIRE_EQ(srt_setsockflag(sock, SRTO_ROBOTWEAX_PEERAUTH_V2_CREDENTIALS,
-                       &creds, static_cast<int>(sizeof(creds))),
-            0);
+        install_callback_identity(sock, local_ctx);
 
         SimBindingSet2 bset {};
         bset.workspace_id = "ws-live-ipv6";

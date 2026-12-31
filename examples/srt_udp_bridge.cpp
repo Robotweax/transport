@@ -894,7 +894,8 @@ void configure_peer_auth_v2(SRTSOCKET socket, const Configuration& c)
     }
 }
 
-void verify_v2_peer(SRTSOCKET socket, const Configuration& c)
+[[nodiscard]] std::string verify_v2_peer(
+    SRTSOCKET socket, const Configuration& c)
 {
     std::int32_t suite = 0;
     int suite_size = sizeof(suite);
@@ -913,7 +914,7 @@ void verify_v2_peer(SRTSOCKET socket, const Configuration& c)
         throw std::runtime_error("cannot verify connected peer-auth v2 peer");
     }
     if (c.peer_auth_grant_file.empty()) {
-        return;
+        return {};
     }
 
     // SRTO_STREAMID is the caller's request on the accepted socket. Compare
@@ -928,9 +929,13 @@ void verify_v2_peer(SRTSOCKET socket, const Configuration& c)
         throw std::runtime_error("peer-auth v2 requires a valid Stream ID");
     }
     // One exact grant, expressed from the remote peer's perspective.
-    const auto expected = to_hex_lower(peer.data(), peer.size())
+    return to_hex_lower(peer.data(), peer.size())
         + (c.sender ? " subscribe " : " publish ")
         + std::string(stream.data(), static_cast<std::size_t>(size));
+}
+
+void require_grant(const Configuration& c, std::string_view expected)
+{
     const auto raw = read_credential_file(
         c.peer_auth_grant_file, 1024U, "peer-auth v2 grant");
     std::string grant(raw.begin(), raw.end());
@@ -1270,11 +1275,25 @@ void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
     std::optional<UdpSocket>& input_reservation)
 {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
-    // Check every connection before opening the relay or announcing readiness.
+    // Keep only this connection's expected grant. Never adopt a different
+    // identity, operation or stream from a replacement file.
+    std::string expected_grant;
     if (is_peer_auth_v2(c.peer_auth)) {
-        history.stage = "authorization";
-        verify_v2_peer(srt, c);
+        history.stage = "authentication";
+        expected_grant = verify_v2_peer(srt, c);
     }
+    auto next_check = Clock::now();
+    const auto refresh_grant = [&] {
+        if (!expected_grant.empty() && Clock::now() >= next_check) {
+            history.stage = "authorization";
+            require_grant(c, expected_grant);
+            history.stage = nullptr;
+            next_check = Clock::now() + std::chrono::seconds {1};
+        }
+    };
+    refresh_grant();
+#else
+    const auto refresh_grant = [] { };
 #endif
     history.stage = "configuration";
     const bool sender = c.sender;
@@ -1374,6 +1393,7 @@ void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
                 throw TransportFailure("SRT disconnected", SRT_ECONNLOST);
             }
             if (!udp_readable(udp)) {
+                refresh_grant();
                 continue;
             }
             const int count = static_cast<int>(
@@ -1385,6 +1405,7 @@ void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
                 udp_error("UDP receive");
             }
             validate_payload(buffer.data(), count, c);
+            refresh_grant();
             const int sent = srt_sendmsg(srt, buffer.data(), count, -1, 1);
             if (sent == SRT_ERROR) {
                 transport_error("SRT send (backpressure or connection failure; "
@@ -1399,11 +1420,13 @@ void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
                 srt, buffer.data(), static_cast<int>(buffer.size()));
             if (count == SRT_ERROR) {
                 if (srt_getlasterror(nullptr) == SRT_ETIMEOUT) {
+                    refresh_grant();
                     continue;
                 }
                 transport_error("SRT receive");
             }
             validate_payload(buffer.data(), count, c);
+            refresh_grant();
             const int sent = static_cast<int>(sendto(udp, buffer.data(), count,
                 0, reinterpret_cast<const sockaddr*>(&destination),
                 sizeof(destination)));

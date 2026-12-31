@@ -171,6 +171,8 @@ file. The bridge reports verification status without printing the peer ID.
 For new sensitive links, use the [strict bridge configuration](udp-srt-bridge.md#require-a-hybrid-peer-and-a-stream-grant)
 with an explicit suite and `--peer-auth-grant-file` at both endpoints. It
 checks the peer's operation and stream before forwarding and omits the key ID.
+See [rotation and revocation](udp-srt-bridge.md#rotate-and-revoke-access) for
+the difference between transport pin admission and live application grants.
 
 ## Verification, formal models, fuzzing, and benchmarks
 
