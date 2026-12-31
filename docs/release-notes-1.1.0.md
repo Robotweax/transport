@@ -270,3 +270,71 @@ offline signing of an isolated fixture, independent verification, rejection
 of an unapproved key and restoration of normal custody. Record the policy
 reference and sanitized results. A second signature alone cannot establish
 recovery readiness. This verifier never permits backup-only installation.
+
+## Rehearse rollback and prepare the T10 decision
+
+[T10](https://github.com/Robotweax/transport/issues/734) depends directly
+on T04 and T09. Review all nine gates for the same immutable candidate.
+An earlier branch check or a successful staging command cannot establish
+gate acceptance.
+
+### Two-maintainer rehearsal
+
+1. Use an isolated route and synthetic media. One maintainer operates the
+   cutover and another independently observes both endpoints. Record their
+   distinct aliases, UTC times, approved builds, policy and expected results.
+   Verify a separately qualified standby against current release, peer,
+   suite, revocation and stream-grant policy. If unavailable, keep the
+   route stopped. Never reinstall a superseded release.
+2. Follow the Caller/Listener migration above. Confirm authorized media,
+   then withdraw the test grant. Observe forwarding stop. Stop the
+   candidate and confirm no automatic retry or fallback. Record the
+   interruption and compare it with the support runbook's recovery target.
+3. Switch both ends to the standby using fresh sessions and current
+   policy. Keep withdrawn access revoked. Confirm the expected peer and
+   suite, rejection of the revoked grant and absence of unauthorized media.
+   Exercise an authorized stream and reconnect. If any check fails, stop
+   forwarding and escalate under the support runbook.
+4. Record commands, observations, elapsed time, failures and both reviews
+   in the rollback log. Retest corrections before publishing the tested
+   migration guide. Keep private details and findings in restricted records.
+
+### Prepare an unsigned record
+
+With Python 3.10+, copy the agreed T09 report unchanged to
+`review/staging.json` after independently checking both machine reports
+against the current approval record. Work outside the signed asset tree.
+
+```sh
+python3 tools/qualify_t10.py draft review > review/review.json
+# Complete the evidence review below before running the next command.
+python3 tools/qualify_t10.py review review > decision.json
+```
+
+Use regular, nonempty files in a frozen review directory. Hash exact
+file bytes with SHA-384 (lowercase hex, e.g. `openssl dgst -sha384 T01.md`).
+
+- Supply `T01.md` through `T09.md`. Each acceptance note must identify the
+  reviewed staging report digest, manifest digest, revision, profile,
+  steps, results, underlying evidence and reviewer. Enter its hash as
+  `evidence_sha384` and the independently reviewed staging report hash as
+  `candidate_sha384`. Set `accepted` only after review. T09 includes OS
+  signing, recovery and both independent verifications.
+- For each key in `documents`, provide the corresponding `<key>.md` and
+  enter its hash. Cover approved scope, exclusions, support runbook,
+  dependency versions, external review, shipping findings summary,
+  published migration guide, rollback log and decision notes.
+- Enter two distinct lowercase maintainer aliases and actual Boolean
+  observations. Record counts of unresolved shipping-path findings.
+  Any high or critical finding blocks review. Use `cleared` only for
+  completed external review of this scope. Pending review blocks signature
+  preparation under this conservative procedure. Restrict claims to
+  observed test results and withhold deployment.
+
+Exit 2 means invalid or missing evidence, 1 means blocked and 0 means
+ready for owner review. Hash checks cannot establish the truth of notes,
+maintainer identities or reviewer authority. Security and release owners
+must independently check the evidence and sign the same exact decision
+file under approved policy, binding the manifest digest and scope hash.
+Verify both signatures before sign-off. Reopen review after any change.
+Deployment always needs separate authorization.
