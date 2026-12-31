@@ -233,7 +233,8 @@ qualification requires accepted T03, T05 and T07 evidence.
 
 [T09](https://github.com/Robotweax/transport/issues/733) requires accepted
 T06, T07 and T08 evidence before sign-off. Stage only the qualified build.
-Complete platform signing first. Follow the [offline signing procedure](../keys/README.md)
+Complete platform signing first. Follow the
+[offline signing procedure](https://github.com/Robotweax/transport/blob/main/keys/README.md)
 with both signatures and the additive `SHA256SUMS-all` format. Keep private
 keys offline. Freeze the complete flat asset directory read-only.
 
