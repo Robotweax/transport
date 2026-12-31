@@ -163,3 +163,68 @@ The JSON records revision, provider version, build request, resolved support,
 binary SHA-256 digests and per-suite outcomes. Compare the consumer digest
 across the successful and wrong-library cases. Release qualification still
 requires the versioned 1.1 candidate and accepted T01 and T02 evidence.
+
+## Plan and score T08 network trials
+
+[T08](https://github.com/Robotweax/transport/issues/732) proposes limits
+for approval before measurements. The offline tool prepares an attempt
+schedule and scores recorded samples. It does not collect measurements or
+approve a release.
+
+Generate one plan per runner. Replace every null with a pinned value, including
+the numeric peak RSS ceiling in bytes, setup limit, impairment seed, reordering
+policy, admission workload and digests of the installed binaries. Use the same
+hardware, process limits, provider, build flags, payload and bitrate for both
+revisions. Keep hostnames, keys and private paths out of the plan.
+
+```sh
+python3 tools/qualify_t08.py draft > plan.json
+# Fill in the runner and artifact fields before computing the fingerprint.
+python3 tools/qualify_t08.py fingerprint --plan plan.json
+```
+
+Record the plan and fingerprint in the approval record. Set `T08_APPROVED`
+from that record. The digest check detects drift. Approval itself is external.
+Each change requires a new review before collection.
+
+```sh
+python3 tools/qualify_t08.py schedule --plan plan.json \
+  --approved-sha256 "$T08_APPROVED" > schedule.jsonl
+# Collect raw observations for the scheduled attempts before scoring.
+python3 tools/qualify_t08.py score --plan plan.json \
+  --approved-sha256 "$T08_APPROVED" --samples samples.jsonl > summary.json
+```
+
+Both suites run on IPv4 and IPv6 at 1,280 and 1,500 byte MTUs. Each of the
+24 combinations of suite, IP version, MTU and path has 1,000 paired attempts
+per build. Each pair uses the same seed and alternates which revision goes
+first. Keep all 48,000 rows, including failures.
+
+| Path | RTT | Random loss | Candidate completions required |
+| --- | --- | --- | --- |
+| Clean loopback | Local | 0% | 1,000 |
+| Loss | 50 ms | 1% | 990 |
+| Loss with reordering | 100 ms | 3% | 950 |
+
+Preserve each schedule row and append these fields from the collector.
+
+| Fields | Meaning |
+| --- | --- |
+| `status`, `elapsed_us` | `completed`, `refused`, `timed_out` or `failed`. Measure from connect to first verified media or terminal outcome. Enforce a 10 s deadline. |
+| `observed_suite`, `verified_media` | Actual connected suite or null before confirmation. True requires verified endpoints, authorization and matching media bytes. |
+| `cpu_us`, `peak_rss_bytes`, `peak_setups` | Combined endpoint CPU, maximum per-process RSS and peak concurrent listener setups. Exclude the impairment proxy. |
+| `setup_bytes` | Bidirectional wire bytes during the measured interval, including retries. The summary divides total bits by total measured seconds. |
+| `early_publication`, `unauthorized_media`, `downgrade`, `stale_key_reinstalled` | Boolean observations. Any true value blocks the cell. Never substitute false for a missing observation. |
+
+The network report includes Wilson 95% completion intervals, nearest-rank
+p50/p95/p99 latency and CPU per completion including failed attempt costs.
+Candidate p95 and CPU may each increase by at most 15% over the matching
+1.0.1 cell. No cross-suite averaging or automatic baseline substitution is
+permitted. Exit 1 identifies blocked cells. Exit 2 rejects invalid evidence.
+Retain failed runs and collect a fresh matrix for retest.
+
+Network results alone cannot satisfy T08. Admission measurements and a
+24-hour soak per suite still require separate evidence of both directions,
+at least 100 observed rotations and 20 reconnects, bounded setup state,
+stable memory and no unsafe publication or stale-key reinstalls. Final
+qualification requires accepted T03, T05 and T07 evidence.
