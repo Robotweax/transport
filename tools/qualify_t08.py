@@ -84,6 +84,10 @@ def fingerprint(plan):
         if set(item) != {"library_sha256", "executable_sha256"} or not all(
                 re.fullmatch("[0-9a-f]{64}", digest or "") for digest in item.values()):
             raise ValueError(f"pin installed {build} digests")
+    # One consumer may run against both libraries. One library cannot be both builds.
+    libraries = [plan["artifacts"][build]["library_sha256"] for build in BUILDS]
+    if libraries[0] == libraries[1]:
+        raise ValueError("pin a distinct candidate library digest")
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 

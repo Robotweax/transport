@@ -31,6 +31,10 @@ SUITES = {"x25519-mlkem768": "0x0002", "p384-mlkem1024": "0x0003"}
 STREAM = "fixture/live"
 
 
+class CheckFailed(RuntimeError):
+    """A matrix check of this runner failed. The message is fixed text and safe to log."""
+
+
 def git(repo, *args):
     return subprocess.check_output(["git", "-C", repo, *args])
 
@@ -170,36 +174,36 @@ def bridge(builds, caller, listener, suite, refuse):
                     if (sender.process.poll() is not None and attempt >= 5) or time.monotonic() >= deadline:
                         break
                 else:
-                    raise RuntimeError("unexpected media")
+                    raise CheckFailed("unexpected media")
             sender.reader.join(timeout=1)
             if (sender.process.poll() != 1 or any(l.startswith("CONNECTED") for l in sender.lines)
                     or not any(l.startswith("ERROR SRT connection setup failed") for l in sender.lines)):
-                raise RuntimeError("expected a strict handshake refusal")
+                raise CheckFailed("expected a strict handshake refusal")
             states = [json.loads(l[8:])["state"] for l in sender.lines if l.startswith("SESSION ")]
             if states != ["starting", "refused"]:
-                raise RuntimeError("expected refusal without publication")
+                raise CheckFailed("expected refusal without publication")
             return {"bytes": 0, "refused": True}
         for peer in peers:
             line = peer.wait_for("CONNECTED").split()
             if "peer_auth=" + mode not in line:
-                raise RuntimeError("profile mismatch")
+                raise CheckFailed("profile mismatch")
             if peer is candidate and suite in SUITES and "peer_authorized=true" not in line:
-                raise RuntimeError("missing grant")
+                raise CheckFailed("missing grant")
         events = [json.loads(l[8:]) for l in candidate.lines if l.startswith("SESSION ")]
         if [e["state"] for e in events] != ["starting", "connected"]:
-            raise RuntimeError("missing connected observation")
+            raise CheckFailed("missing connected observation")
         event = events[-1]
         if (event["connected_suite"] != SUITES.get(suite, "off")
                 or event["peer_verified"] is not True or event["acp1_active"] is not True
                 or event["required_profile"] != mode
                 or event["topology"] != ("caller" if caller == "new" else "listener")):
-            raise RuntimeError("unexpected peer observation")
+            raise CheckFailed("unexpected peer observation")
         sink.settimeout(5)
         for i in range(10):
             packet = (b"\x47" + bytes([i]) * 187) * 7
             source.sendto(packet, address)
             if sink.recv(65536) != packet:
-                raise RuntimeError("media mismatch")
+                raise CheckFailed("media mismatch")
         return {"bytes": 10 * len(packet), "verified": True, "acp1": True,
                 "observed_suite": event["connected_suite"]}
 
@@ -263,6 +267,8 @@ def main():
         evidence["legacy_wire_sha256"] = legacy_wire(work)
         try:
             evidence["rows"] = matrix(work)
+        except CheckFailed as error:
+            raise RuntimeError(f"T06 peer matrix failed: {error}") from None
         except Exception as error:
             # Child diagnostics can contain paths, identities and addresses.
             raise RuntimeError(f"T06 peer matrix failed ({type(error).__name__})") from None

@@ -74,7 +74,14 @@ inline PeerObservation observe_peer(SRTSOCKET socket)
     std::int32_t suite = 0;
 #if defined(ROBOTWEAX_SRT_PQC)                                                 \
     || defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
-    if (!read(SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, &suite, sizeof(suite))) {
+    int suite_size = static_cast<int>(sizeof(suite));
+    if (srt_getsockflag(
+            socket, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, &suite, &suite_size)
+        != 0) {
+        // A library built without PQC rejects this option, so v2 is off
+        // there. Any other failure leaves the suite unobserved.
+        suite = srt_getlasterror(nullptr) == SRT_EINVOP ? 0 : -1;
+    } else if (suite_size != static_cast<int>(sizeof(suite))) {
         suite = -1;
     }
     if (suite == ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_P384_MLKEM1024_SHA384

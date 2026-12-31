@@ -61,6 +61,13 @@ public:
     int code;
 };
 
+// A verified peer that the local grant does not name. A reconnecting listener
+// drops that connection and listens again. Every other endpoint stops.
+class PeerNotGranted : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 [[noreturn]] void transport_error(const char* operation)
 {
     const int code = srt_getlasterror(nullptr);
@@ -911,6 +918,11 @@ void configure_peer_auth_v2(SRTSOCKET socket, const Configuration& c)
                peer.data(), &peer_size)
             != 0
         || peer_size != static_cast<int>(peer.size())) {
+        // A peer that leaves right after the handshake is a lost connection.
+        // Only a live socket that cannot be verified is a local failure.
+        if (srt_getsockstate(socket) != SRTS_CONNECTED) {
+            throw TransportFailure("SRT disconnected", SRT_ECONNLOST);
+        }
         throw std::runtime_error("cannot verify connected peer-auth v2 peer");
     }
     if (c.peer_auth_grant_file.empty()) {
@@ -926,6 +938,13 @@ void configure_peer_auth_v2(SRTSOCKET socket, const Configuration& c)
         || !std::all_of(stream.begin(), stream.begin() + size, [](char ch) {
                return ch >= '!' && ch <= '~';
            })) {
+        if (srt_getsockstate(socket) != SRTS_CONNECTED) {
+            throw TransportFailure("SRT disconnected", SRT_ECONNLOST);
+        }
+        // On an accepted socket the Stream ID is the remote caller's request.
+        if (c.listener) {
+            throw PeerNotGranted("peer-auth v2 requires a valid Stream ID");
+        }
         throw std::runtime_error("peer-auth v2 requires a valid Stream ID");
     }
     // One exact grant, expressed from the remote peer's perspective.
@@ -934,7 +953,31 @@ void configure_peer_auth_v2(SRTSOCKET socket, const Configuration& c)
         + std::string(stream.data(), static_cast<std::size_t>(size));
 }
 
-void require_grant(const Configuration& c, std::string_view expected)
+// True for one well-formed grant line that carries this bridge's operation.
+[[nodiscard]] bool grants_operation(
+    std::string_view grant, std::string_view operation)
+{
+    const auto all = [](std::string_view text, bool (*accept)(char)) {
+        return std::all_of(text.begin(), text.end(), accept);
+    };
+    const std::size_t stream = 64U + operation.size();
+    return grant.size() > stream && grant.size() <= stream + 512U
+        && all(grant.substr(0U, 64U),
+            [](char ch) {
+                return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+            })
+        && grant.substr(64U, operation.size()) == operation
+        && all(grant.substr(stream), [](char ch) {
+               return ch >= '!' && ch <= '~';
+           });
+}
+
+// `admission` is the first check of a new connection. Only there can a valid
+// local grant for another peer or stream refuse the remote peer alone. A
+// missing, unreadable or malformed file, a grant for the wrong operation, and
+// any change under a live session remain terminal.
+void require_grant(
+    const Configuration& c, std::string_view expected, bool admission)
 {
     const auto raw = read_credential_file(
         c.peer_auth_grant_file, 1024U, "peer-auth v2 grant");
@@ -944,9 +987,14 @@ void require_grant(const Configuration& c, std::string_view expected)
     } else if (grant.ends_with('\n')) {
         grant.pop_back();
     }
-    if (grant != expected) {
-        throw std::runtime_error("peer-auth v2 grant denied");
+    if (grant == expected) {
+        return;
     }
+    if (admission
+        && grants_operation(grant, c.sender ? " subscribe " : " publish ")) {
+        throw PeerNotGranted("peer-auth v2 grant denied");
+    }
+    throw std::runtime_error("peer-auth v2 grant denied");
 }
 #endif
 #endif
@@ -1283,10 +1331,12 @@ void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
         expected_grant = verify_v2_peer(srt, c);
     }
     auto next_check = Clock::now();
+    bool admitted = false;
     const auto refresh_grant = [&] {
         if (!expected_grant.empty() && Clock::now() >= next_check) {
             history.stage = "authorization";
-            require_grant(c, expected_grant);
+            require_grant(c, expected_grant, !admitted);
+            admitted = true;
             history.stage = nullptr;
             next_check = Clock::now() + std::chrono::seconds {1};
         }
@@ -1326,6 +1376,12 @@ void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
             throw TransportFailure("SRT disconnected", SRT_ECONNLOST);
         }
         throw std::runtime_error("cannot confirm live peer-auth v2 session");
+    }
+    // The other profiles have no completeness rule. A peer that left before
+    // this snapshot was still never observed, so it is a lost connection.
+    if (srt_getsockstate(srt) != SRTS_CONNECTED) {
+        history.stage = "setup";
+        throw TransportFailure("SRT disconnected", SRT_ECONNLOST);
     }
     ++history.generation;
     history.stage = nullptr;
@@ -1569,6 +1625,15 @@ int run(const Configuration& c, ConnectionHistory& history)
             session(c, history);
             history.report(c, "disconnected", "none");
             break;
+        } catch (const PeerNotGranted& error) {
+            // The remote peer chose to connect. Do not let a pinned peer
+            // without the grant stop a listener that serves another one.
+            if (stopping || !c.listener || !c.reconnect) {
+                throw;
+            }
+            history.stage = "authorization";
+            std::cout << "REFUSED generation=" << history.generation
+                      << " reason=" << error.what() << std::endl;
         } catch (const TransportFailure& error) {
             if (stopping) {
                 history.report(c, "disconnected", "none");
@@ -1583,15 +1648,15 @@ int run(const Configuration& c, ConnectionHistory& history)
             if (!c.reconnect || !retryable(error.code)) {
                 throw;
             }
-            history.failed(c);
-            ++history.attempt;
-            std::cout << "RECONNECTING attempt=" << ++retries
-                      << " delay_ms=" << c.reconnect_delay_ms << std::endl;
-            const auto deadline =
-                Clock::now() + std::chrono::milliseconds {c.reconnect_delay_ms};
-            while (!stopping && Clock::now() < deadline) {
-                std::this_thread::sleep_for(std::chrono::milliseconds {50});
-            }
+        }
+        history.failed(c);
+        ++history.attempt;
+        std::cout << "RECONNECTING attempt=" << ++retries
+                  << " delay_ms=" << c.reconnect_delay_ms << std::endl;
+        const auto deadline =
+            Clock::now() + std::chrono::milliseconds {c.reconnect_delay_ms};
+        while (!stopping && Clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds {50});
         }
     }
     std::cout << "STOPPED connections=" << history.generation

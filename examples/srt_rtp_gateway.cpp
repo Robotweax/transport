@@ -1536,6 +1536,14 @@ void report_connect_failure(
     }
 }
 
+// A connection that ended before the leg could observe it is a lost setup.
+void report_setup_lost(const srt_demo::PeerSession& session)
+{
+    ConnectOutcome lost {};
+    lost.configured = true;
+    report_connect_failure(session, lost);
+}
+
 ConnectOutcome connect_caller_leg(const CommonSrtCfg& cfg, const LegSpec& leg,
     bool is_sender, const char* role_name, int leg_id, int& auth_backoff_ms)
 {
@@ -1698,6 +1706,11 @@ struct TxLegState {
             std::lock_guard lk(mu);
             s = last_snap;
             s.connected = connected;
+            if (!connected) {
+                // A send failure clears `connected` before the leg manager
+                // clears the last observation. Never report both.
+                s.peer = {};
+            }
             s.sessions = sessions;
             s.auth_rejects = auth_rejects;
             if (connected && sock != SRT_INVALID_SOCK) {
@@ -1832,19 +1845,34 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
             : 0;
         uint64_t sess_num = 0;
         SrtLegSnapshot init_snap {};
+        bool observed = false;
         {
             std::lock_guard lk(leg->mu);
-            leg->sock = active;
-            leg->connected = true;
-            leg->ready_after_ns = mono_ns() + warmup_ns;
-            ++leg->sessions;
-            leg->needs_close.store(false, std::memory_order_relaxed);
             capture_srt_snapshot(active, leg->last_snap);
-            leg->last_snap.connected = true;
-            leg->last_snap.sessions = leg->sessions;
-            leg->last_snap.auth_rejects = leg->auth_rejects;
-            sess_num = leg->sessions;
+            // A peer that left before this snapshot was never observed.
+            observed = srt_getsockstate(active) == SRTS_CONNECTED;
+            if (observed) {
+                leg->sock = active;
+                leg->connected = true;
+                leg->ready_after_ns = mono_ns() + warmup_ns;
+                ++leg->sessions;
+                leg->needs_close.store(false, std::memory_order_relaxed);
+                leg->last_snap.connected = true;
+                leg->last_snap.sessions = leg->sessions;
+                leg->last_snap.auth_rejects = leg->auth_rejects;
+                sess_num = leg->sessions;
+            } else {
+                leg->last_snap.peer = {};
+            }
             init_snap = leg->last_snap;
+        }
+        if (!observed) {
+            srt_close(active);
+            report_setup_lost(session);
+            if (cfg->reconnect && !g_stop.load(std::memory_order_relaxed)) {
+                sleep_interruptible_ms(cfg->reconnect_delay_ms);
+            }
+            continue;
         }
         emit_stdout_line(session.json("connected", "none", init_snap.peer));
         {
@@ -2378,13 +2406,28 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
             (void)set_opt(c, SRTO_RCVSYN, rcvsyn, "SRTO_RCVSYN");
             (void)set_opt(c, SRTO_RCVTIMEO, rto, "SRTO_RCVTIMEO");
             SrtLegSnapshot init_snap {};
+            bool observed = false;
             {
                 std::lock_guard lk(st->mu);
-                st->sock = c;
-                st->snap.connected = true;
-                ++st->snap.sessions;
                 capture_srt_snapshot(c, st->snap);
+                // A peer that left before this snapshot was never observed.
+                observed = srt_getsockstate(c) == SRTS_CONNECTED;
+                if (observed) {
+                    st->sock = c;
+                    st->snap.connected = true;
+                    ++st->snap.sessions;
+                } else {
+                    st->snap.peer = {};
+                }
                 init_snap = st->snap;
+            }
+            if (!observed) {
+                srt_close(c);
+                report_setup_lost(session);
+                if (cfg.reconnect && !g_stop.load(std::memory_order_relaxed)) {
+                    sleep_interruptible_ms(cfg.reconnect_delay_ms);
+                }
+                continue;
             }
             emit_stdout_line(session.json("connected", "none", init_snap.peer));
             {

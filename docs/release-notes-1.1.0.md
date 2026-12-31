@@ -47,7 +47,9 @@ bridge profile and wire format are unchanged.
 
 The UDP bridge now rechecks `--peer-auth-grant-file` on active sessions.
 Keep the grant available throughout the connection. Withdrawal or a failed
-read stops forwarding and exits without retry. See
+read stops forwarding and exits without retry. A Listener with
+`--reconnect on` refuses a newly connected peer that its valid grant does not
+name and keeps listening. See
 [rotation and revocation](udp-srt-bridge.md#rotate-and-revoke-access) before
 replacing a pin or grant file. Pin-only mode is unchanged.
 
@@ -175,7 +177,9 @@ Generate one plan per runner. Replace every null with a pinned value, including
 the numeric peak RSS ceiling in bytes, setup limit, impairment seed, reordering
 policy, admission workload and digests of the installed binaries. Use the same
 hardware, process limits, provider, build flags, payload and bitrate for both
-revisions. Keep hostnames, keys and private paths out of the plan.
+revisions. The candidate library digest must differ from the baseline's. One
+consumer executable may run against both libraries. Keep hostnames, keys and
+private paths out of the plan.
 
 ```sh
 python3 tools/qualify_t08.py draft > plan.json

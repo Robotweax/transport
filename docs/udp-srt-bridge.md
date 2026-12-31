@@ -254,7 +254,11 @@ The bridge sets `SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE`, `..._CREDENTIALS` and
 checks the exact suite and verified `..._PEER_KEY_ID`. With a grant file it
 also compares the peer, operation and `SRTO_STREAMID` before opening the UDP
 relay or printing `CONNECTED`. A successful check prints `peer_authorized=true`
-and omits the key ID. Grant failure stops the bridge. Transient reconnects
+and omits the key ID. Grant failure stops the bridge, with one exception.
+A Listener started with `--reconnect on` that holds a valid grant for its own
+operation refuses a newly connected peer or Stream ID that the grant does not
+name. It prints `REFUSED`, reports `refused` with `authorization`, closes that
+connection and listens again after the reconnect delay. Transient reconnects
 reload the pins and grant and repeat the checks. Omitting the grant flag
 selects pin-only behavior.
 
@@ -280,13 +284,18 @@ access. Updating a pin file alone does not close an established session.
    socket already waiting for a peer keeps its original pins.
 2. Stage a grant for the replacement's exact peer ID, operation and stream.
    Each bridge permits one grant. For simultaneous service use a separate
-   bridge instance and grant path for the replacement.
+   bridge instance and grant path for the replacement. During overlap a
+   Listener with `--reconnect on` refuses the pinned peer that the grant
+   does not name and keeps listening for the granted one. Without
+   `--reconnect on` that first connection ends the process.
 3. Remove the old grant or atomically replace it with a different grant to
    end the old route. The bridge rechecks the local file at one-second
-   intervals before forwarding and on idle polls. A missing, unreadable,
-   malformed or mismatched grant ends the process with an authorization
-   refusal, even with `--reconnect on`. It never transfers the live session
-   to a different identity. Allow for scheduling, file I/O and blocking
+   intervals before forwarding and on idle polls. Under a live session a
+   missing, unreadable, malformed or mismatched grant ends the process with
+   an authorization refusal, even with `--reconnect on`. It never transfers
+   the live session to a different identity. A missing, unreadable or
+   malformed file, or a grant for the wrong operation, also ends the process
+   when a new peer connects. Allow for scheduling, file I/O and blocking
    socket calls. Data already queued may still arrive.
 4. Publish the next bundle with the old pin removed and revoked. Restart
    any listener still using the previous bundle. Keep the current generation
@@ -392,6 +401,8 @@ never by assuming that their counters match.
 
 Each attempt starts without verified state. Disconnect and refusal clear live
 observations. Configuration errors may produce a refusal before setup starts.
+A peer that leaves before the bridge or gateway observes the new connection is
+a `setup` refusal. Neither reports that connection as `connected`.
 A setup timeout does not identify a wrong pin or an unavailable provider.
 The listener can remain waiting when it silently ignores an invalid request.
 The grant check is local. One endpoint reporting a connection cannot establish
@@ -445,15 +456,18 @@ Rendezvous peers must still overlap their connection attempts; use a
 sufficient `--connect-timeout-ms` window.
 
 States are `CONNECTING` (Caller/Rendezvous), `READY SRT listener` (waiting),
-`CONNECTED`, `DISCONNECTED`, `RECONNECTING`, and `STOPPED`. A recovered
-`CONNECTED` line contains an incremented `generation` and `recovery_ms`,
+`CONNECTED`, `DISCONNECTED`, `REFUSED`, `RECONNECTING`, and `STOPPED`. A
+recovered `CONNECTED` line contains an incremented `generation` and `recovery_ms`,
 measured from detected failure to the bridge being ready again. It does not
 include the unknown time before the failure was detected. Initial connection
 retries also report this interval, with generation 1 on first success.
 
-Transient no-server, timeout and disconnected errors can be retried.
-Authentication/connection rejection, invalid configuration or MPEG-TS,
-partial-message anomalies and local UDP errors remain fatal (exit 1).
+Transient no-server, timeout and disconnected errors can be retried. This
+includes a peer that leaves before a strict v2 session is verified. A
+reconnecting Listener also continues after it prints `REFUSED` for a verified
+peer that its [stream grant](#require-a-hybrid-peer-and-a-stream-grant) does
+not name. Authentication/connection rejection, invalid configuration or
+MPEG-TS, partial-message anomalies and local UDP errors remain fatal (exit 1).
 Logs include the SRT error code, not the passphrase. A cable interruption
 and a peer process restart are not reliably distinguishable from SRT error
 codes alone; `input=IDLE` while connected is reported separately.

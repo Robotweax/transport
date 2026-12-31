@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -27,6 +28,53 @@ class T06Tests(unittest.TestCase):
                     t06.subprocess, "check_output", side_effect=["-lcrypto", b"expected", b""]):
                 with self.assertRaisesRegex(RuntimeError, "new legacy handshake encoding changed"):
                     t06.legacy_wire(work)
+
+    def run_main(self, connected):
+        """Run main() with builds and peers replaced. `connected` answers a CONNECTED wait."""
+        class FakePeer:
+            lines = []
+
+            def __init__(self, command, environment):
+                pass
+
+            def wait_for(self, prefix, contains=""):
+                return "READY" if prefix == "READY" else connected()
+
+        def git(repo, *args):
+            if args[0] == "rev-parse":
+                return b"a" * 40
+            return (b"env:\n  REFERENCE_SRT_COMMIT: " + b"b" * 40
+                    + b"\n  REFERENCE_SRT_AEAD_COMMIT: " + b"c" * 40 + b"\n")
+
+        port = unittest.mock.MagicMock()
+        port.getsockname.return_value = ("127.0.0.1", 9)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                sys, "argv", ["run_t06_interop.py", "--haivision", tmp,
+                              "--output", str(Path(tmp) / "t06.json")]), patch.object(
+                t06, "git", side_effect=git), patch.object(
+                t06, "fixtures", return_value={}), patch.object(
+                t06, "build", return_value={}), patch.object(
+                t06, "legacy_wire", return_value={}), patch.object(
+                t06, "credentials", return_value={"tx": "1" * 64, "rx": "2" * 64}), patch.object(
+                t06, "reserve_port", return_value=port), patch.object(
+                t06, "close_peers"), patch.object(
+                t06, "Peer", FakePeer), patch("builtins.print"):
+            t06.main()
+
+    def test_runner_check_reports_its_reason(self):
+        with self.assertRaisesRegex(RuntimeError, "T06 peer matrix failed: profile mismatch"):
+            self.run_main(lambda: "CONNECTED peer_auth=another-profile")
+
+    def test_child_diagnostics_stay_redacted(self):
+        def missing():
+            raise AssertionError("missing CONNECTED: program=/private/build/bridge, pid=1\n"
+                                 "ERROR key /private/keys/tx.key")
+
+        with self.assertRaises(RuntimeError) as failure:
+            self.run_main(missing)
+        self.assertEqual(str(failure.exception), "T06 peer matrix failed (AssertionError)")
+        self.assertIsNone(failure.exception.__cause__)
+        self.assertTrue(failure.exception.__suppress_context__)
 
     def test_role_coverage(self):
         def transfer(case, options, work, env, minimum_packets):
