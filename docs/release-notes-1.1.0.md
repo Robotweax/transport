@@ -126,3 +126,40 @@ the existing passphrase derivation and packet encoding. Keep the native
 key derivation and packet layout tests in the qualification evidence.
 The matrix adds no protocol modes. Repeat it against the versioned 1.1
 candidate after T02 and T05 evidence is accepted.
+
+## Verify installed packages (T07)
+
+A PQC-capable library still starts with peer authentication off. Applications
+must explicitly request the suite and verify the peer before forwarding.
+The [T07 gate](https://github.com/Robotweax/transport/issues/731) builds and
+installs shared Release packages in isolated prefixes. A separate CMake
+project uses `find_package(RobotweaxTransport)` and the installed target to
+compile the UDP bridge. Each process checks the loaded library against the
+expected installed file before using it.
+
+| Provider | Build request | Expected behavior |
+| --- | --- | --- |
+| OpenSSL 3.5+ on Linux, macOS and Windows | ON | Default suite off. Explicitly select each v2 suite, verify the peer, ACP1 and stream grant, and compare the delivered datagram. |
+| Same OpenSSL | OFF | Compatible traffic works. Both v2 suite reads and writes return `SRT_EINVOP`. |
+| OpenSSL 3.0–3.4 | AUTO and ON | AUTO installs a compatibility library. ON must fail configuration. |
+| Windows BCrypt | AUTO and ON | AUTO installs a compatibility library. ON must fail configuration. |
+
+The same executable built against the ON package also runs with the OFF
+library and, on Windows, the BCrypt library. For both suites it must refuse
+configuration before connecting and deliver zero media. The test uses public
+T01 identities only on IPv4 loopback. Never deploy those identities.
+
+Run from the checkout with Python 3.10+, CMake, a C++20 compiler and a
+dynamic OpenSSL installation visible to both CMake and the platform loader.
+Use the second command in an environment with the older OpenSSL provider.
+Pass `-DOPENSSL_ROOT_DIR=/path/to/openssl` to select a nondefault prefix.
+
+```sh
+python3 tests/package_consumer/t07/run.py --output build-t07/installed.json
+python3 tests/package_consumer/t07/run.py --older --output build-t07/older.json
+```
+
+The JSON records revision, provider version, build request, resolved support,
+binary SHA-256 digests and per-suite outcomes. Compare the consumer digest
+across the successful and wrong-library cases. Release qualification still
+requires the versioned 1.1 candidate and accepted T01 and T02 evidence.
