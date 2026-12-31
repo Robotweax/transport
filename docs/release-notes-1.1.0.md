@@ -32,6 +32,9 @@ not convert existing keys or change standard SRT passphrase handling.
    Never retry that route with weaker settings. Preserve a separately
    qualified standby that meets the same policy.
 
+The [strict UDP bridge example](udp-srt-bridge.md#require-a-hybrid-peer-and-a-stream-grant)
+shows the two endpoint configurations and the T02 refusal tests.
+
 ## Reproduce the T01 baseline check
 
 Use a checkout containing the [1.0.1 commit](https://github.com/Robotweax/transport/commit/87144bd010f2f678ea4d9b5254e816c0e9e7f133)

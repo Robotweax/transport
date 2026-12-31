@@ -216,6 +216,7 @@ struct Configuration {
     std::string peer_auth_key_file;
     std::string peer_auth_key_env;
     std::string peer_auth_trusted_file;
+    std::string peer_auth_grant_file;
     std::string stream_id;
     std::string packet_filter;
 };
@@ -278,6 +279,8 @@ void usage()
            "or "
            "hex)\n"
         << "                           or canonical sim-binding-set-2 binary\n"
+        << "  --peer-auth-grant-file PATH  Require v2 peer ID, operation and "
+           "exact Stream ID before forwarding\n"
         << srt_demo::arq_first_help
         << "  --packet-filter CONFIG  Request/configure a FEC filter\n"
         << "  --payload-format FMT ts|rtp (default ts; rtp enables RFC 2250 "
@@ -423,6 +426,12 @@ void usage()
                     "--peer-auth-trusted-file requires a path");
             }
             c.peer_auth_trusted_file = value;
+        } else if (option == "--peer-auth-grant-file") {
+            if (value.empty() || !c.peer_auth_grant_file.empty()) {
+                throw std::runtime_error(
+                    "--peer-auth-grant-file requires a single path");
+            }
+            c.peer_auth_grant_file = value;
         } else if (option == "--stream-id") {
             c.stream_id = value;
         } else if (option == "--packet-filter") {
@@ -525,6 +534,12 @@ void usage()
             throw std::runtime_error(
                 "--peer-auth passwordless forbids --passphrase-env");
         }
+    }
+    if (!c.peer_auth_grant_file.empty()
+        && (!is_peer_auth_v2(c.peer_auth)
+            || (!c.listener && c.stream_id.empty()))) {
+        throw std::runtime_error(
+            "--peer-auth-grant-file requires v2 and a caller --stream-id");
     }
     return c;
 }
@@ -794,22 +809,30 @@ void load_peer_auth_v2_private_key(const Configuration& c,
     }
 }
 
+[[nodiscard]] std::int32_t required_v2_suite(PeerAuthMode mode)
+{
+    switch (mode) {
+    case PeerAuthMode::v2_p384_mlkem1024:
+        return ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_P384_MLKEM1024_SHA384;
+    case PeerAuthMode::v2_x25519_mlkem768:
+        return ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_X25519_MLKEM768_SHA384;
+    default:
+        throw std::runtime_error("explicit peer-auth v2 suite required");
+    }
+}
+
 void configure_peer_auth_v2(SRTSOCKET socket, const Configuration& c)
 {
     const bool is_p384 = c.peer_auth == PeerAuthMode::v2_p384_mlkem1024;
-    const std::uint32_t suite_id = is_p384
-        ? static_cast<std::uint32_t>(
-              ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_P384_MLKEM1024_SHA384)
-        : static_cast<std::uint32_t>(
-              ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_X25519_MLKEM768_SHA384);
+    const auto suite = required_v2_suite(c.peer_auth);
     const std::size_t classical_priv_len = is_p384 ? 48U : 32U;
     const std::size_t classical_pub_len = is_p384 ? 97U : 32U;
     const std::size_t pq_pub_len = is_p384 ? 1568U : 1184U;
     const std::size_t total_priv_len = classical_priv_len + 64U;
     const std::size_t total_pub_len = classical_pub_len + pq_pub_len;
 
-    const auto suite_opt = static_cast<std::int32_t>(suite_id);
-    option(socket, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, suite_opt);
+    option(socket, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, suite);
+    const auto suite_id = static_cast<std::uint32_t>(suite);
     const std::int32_t direction = ROBOTWEAX_SRT_PEERAUTH_V2_DIR_FULL_DUPLEX;
     option(socket, SRTO_ROBOTWEAX_PEERAUTH_V2_DIRECTION, direction);
 
@@ -890,6 +913,58 @@ void configure_peer_auth_v2(SRTSOCKET socket, const Configuration& c)
         srt_error("peer-auth v2 trusted key");
     }
 }
+
+[[nodiscard]] std::string verify_v2_peer(
+    SRTSOCKET socket, const Configuration& c)
+{
+    std::int32_t suite = 0;
+    int suite_size = sizeof(suite);
+    std::array<unsigned char, 32> peer {};
+    int peer_size = static_cast<int>(peer.size());
+    if (srt_getsockstate(socket) != SRTS_CONNECTED
+        || srt_getsockflag(
+               socket, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, &suite, &suite_size)
+            != 0
+        || suite_size != static_cast<int>(sizeof(suite))
+        || suite != required_v2_suite(c.peer_auth)
+        || srt_getsockflag(socket, SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID,
+               peer.data(), &peer_size)
+            != 0
+        || peer_size != static_cast<int>(peer.size())) {
+        throw std::runtime_error("cannot verify connected peer-auth v2 peer");
+    }
+    const auto id = to_hex_lower(peer.data(), peer.size());
+    if (c.peer_auth_grant_file.empty()) {
+        return id;
+    }
+
+    // SRTO_STREAMID is the caller's request on the accepted socket. Compare
+    // the full returned length, including any embedded NUL, never a prefix.
+    std::array<char, 513> stream {};
+    int size = static_cast<int>(stream.size());
+    if (srt_getsockflag(socket, SRTO_STREAMID, stream.data(), &size) != 0
+        || size <= 0 || size >= static_cast<int>(stream.size())
+        || !std::all_of(stream.begin(), stream.begin() + size, [](char ch) {
+               return ch >= '!' && ch <= '~';
+           })) {
+        throw std::runtime_error("peer-auth v2 requires a valid Stream ID");
+    }
+    // One exact grant, expressed from the remote peer's perspective.
+    const auto expected = id + (c.sender ? " subscribe " : " publish ")
+        + std::string(stream.data(), static_cast<std::size_t>(size));
+    const auto raw = read_credential_file(
+        c.peer_auth_grant_file, 1024U, "peer-auth v2 grant");
+    std::string grant(raw.begin(), raw.end());
+    if (grant.ends_with("\r\n")) {
+        grant.resize(grant.size() - 2U);
+    } else if (grant.ends_with('\n')) {
+        grant.pop_back();
+    }
+    if (grant != expected) {
+        throw std::runtime_error("peer-auth v2 grant denied");
+    }
+    return {};
+}
 #endif
 #endif
 
@@ -949,9 +1024,8 @@ void configure(SRTSOCKET socket, const Configuration& c)
     }
     if (is_peer_auth_v2(c.peer_auth)) {
 #ifndef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
-        throw std::runtime_error(
-            "--peer-auth v2-* requires a build with "
-            "ROBOTWEAX_SRT_ENABLE_EXPERIMENTAL_PEERAUTH_V2=ON");
+        throw std::runtime_error("--peer-auth v2-* requires a build with "
+                                 "ROBOTWEAX_SRT_ENABLE_PQC=ON");
 #else
         configure_peer_auth_v2(socket, c);
 #endif
@@ -1193,6 +1267,13 @@ struct ConnectionHistory {
 void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
     std::optional<UdpSocket>& input_reservation)
 {
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
+    // Check every connection before opening the relay or announcing readiness.
+    std::string verified_id;
+    if (is_peer_auth_v2(c.peer_auth)) {
+        verified_id = verify_v2_peer(srt, c);
+    }
+#endif
     const bool sender = c.sender;
     const auto destination = endpoint(c.udp_host, c.udp_port, sender, true);
     // Do not buffer live input while disconnected. Rejoining/binding only after
@@ -1218,15 +1299,10 @@ void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
         std::cout << " peer_auth=" << peer_auth_mode_name(c.peer_auth);
         if (is_peer_auth_v2(c.peer_auth)) {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
-            std::array<unsigned char, 32> peer_key_id {};
-            int peer_key_id_size = static_cast<int>(peer_key_id.size());
-            if (srt_getsockflag(srt, SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID,
-                    peer_key_id.data(), &peer_key_id_size)
-                    == 0
-                && peer_key_id_size == static_cast<int>(peer_key_id.size())) {
-                std::cout << " peer_key_id="
-                          << to_hex_lower(
-                                 peer_key_id.data(), peer_key_id.size());
+            if (c.peer_auth_grant_file.empty()) {
+                std::cout << " peer_key_id=" << verified_id;
+            } else {
+                std::cout << " peer_authorized=true";
             }
 #endif
         } else {

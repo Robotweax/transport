@@ -167,8 +167,10 @@ for general options.
 
 `--peer-auth-trusted-file` accepts one `static_pk_t || static_ek_pq` pin
 as raw bytes or a single hex string, or a canonical `sim-binding-set-2` binary
-file. Once authenticated, the `CONNECTED` status line includes the verified
-64-hex-character `peer_key_id=`.
+file. The pin-only example prints the verified 64-hex-character `peer_key_id=`.
+For new sensitive links, use the [strict bridge configuration](udp-srt-bridge.md#require-a-hybrid-peer-and-a-stream-grant)
+with an explicit suite and `--peer-auth-grant-file` at both endpoints. It
+checks the peer's operation and stream before forwarding and omits the key ID.
 
 ## Verification, formal models, fuzzing, and benchmarks
 
