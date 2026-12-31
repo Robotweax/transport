@@ -8,6 +8,8 @@ on:
       - 'keys/**'
       - 'tools/sign_release_manifest.py'
       - 'tools/sign_github_release.py'
+      - 'tools/qualify_t09.py'
+      - 'interop/tests/test_t09_release.py'
       - 'interop/tests/test_sign_release_manifest.py'
       - 'interop/tests/test_sign_github_release.py'
       - 'SECURITY.md'
@@ -53,6 +55,7 @@ jobs:
           python3 -m unittest
           interop/tests/test_sign_release_manifest.py
           interop/tests/test_sign_github_release.py
+          interop/tests/test_t09_release.py
 
   verify_release:
     name: Verify published release PQC signatures

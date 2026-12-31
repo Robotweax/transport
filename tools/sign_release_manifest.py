@@ -331,6 +331,26 @@ def cmd_keygen(
         )
 
 
+def manifest_metadata(
+    s256: str,
+    s384: str,
+    artifact_count: int,
+    sha256sums_name: str,
+    algorithms: list[str],
+) -> bytes:
+    """Encode the current canonical release sidecar."""
+    meta = {
+        "schema": MANIFEST_SCHEMA,
+        "domain_header": DOMAIN_HEADER.decode("ascii").strip(),
+        "artifact_count": artifact_count,
+        "sha256sums_file": sha256sums_name,
+        "sha256sums_sha384": hashlib.sha384(s256.encode("utf-8")).hexdigest(),
+        "sha384sums_sha384": hashlib.sha384(s384.encode("utf-8")).hexdigest(),
+        "algorithms": algorithms,
+    }
+    return (json.dumps(meta, indent=2) + "\n").encode("utf-8")
+
+
 def cmd_sign(
     openssl_bin: str,
     release_dir: pathlib.Path,
@@ -361,18 +381,9 @@ def cmd_sign(
             )
             algorithms.append("SLH-DSA-SHA2-256f")
 
-        meta = {
-            "schema": MANIFEST_SCHEMA,
-            "domain_header": DOMAIN_HEADER.decode("ascii").strip(),
-            "artifact_count": len(rel_names),
-            "sha256sums_file": sha256sums_name,
-            "sha256sums_sha384": hashlib.sha384(s256.encode("utf-8")).hexdigest(),
-            "sha384sums_sha384": hashlib.sha384(s384.encode("utf-8")).hexdigest(),
-            "algorithms": algorithms,
-        }
         _atomic_write_bytes(
             stage / "RELEASE_SIGNATURE_MANIFEST.json",
-            (json.dumps(meta, indent=2) + "\n").encode("utf-8"),
+            manifest_metadata(s256, s384, len(rel_names), sha256sums_name, algorithms),
         )
 
         for name in meta_files_for(sha256sums_name):
@@ -397,6 +408,8 @@ def cmd_verify(
     mldsa_pub: pathlib.Path,
     slhdsa_pub: pathlib.Path | None,
     sha256sums_name: str | None = None,
+    *,
+    pinned_manifest_sha384: str | None = None,
 ) -> bool:
     """Verify SHA-256/SHA-384 manifests, manifest metadata, and PQC signature(s)."""
     s384_path = release_dir / "SHA384SUMS"
@@ -435,6 +448,21 @@ def cmd_verify(
     ):
         return False
 
+    signed_manifest = s384_path.read_bytes()
+    if pinned_manifest_sha384 is not None and (
+        hashlib.sha384(signed_manifest).hexdigest() != pinned_manifest_sha384
+    ):
+        return False
+    payload = DOMAIN_HEADER + signed_manifest
+    if not _pkeyutl_verify(
+        openssl_bin, mldsa_pub, payload, release_dir / "SHA384SUMS.mldsa87.sig"
+    ):
+        return False
+    if slhdsa_pub is not None and not _pkeyutl_verify(
+        openssl_bin, slhdsa_pub, payload, release_dir / "SHA384SUMS.slhdsa256f.sig"
+    ):
+        return False
+
     try:
         calc_s256, calc_s384, rel_names = compute_manifests(
             release_dir, sha256sums_name=effective_s256_name
@@ -443,10 +471,18 @@ def cmd_verify(
         return False
 
     if (
-        s256_path.read_text(encoding="utf-8") != calc_s256
-        or s384_path.read_text(encoding="utf-8") != calc_s384
+        s256_path.read_bytes() != calc_s256.encode("utf-8")
+        or signed_manifest != calc_s384.encode("utf-8")
     ):
         return False
+
+    if pinned_manifest_sha384 is not None:
+        algorithms = ["ML-DSA-87"]
+        if slhdsa_pub is not None:
+            algorithms.append("SLH-DSA-SHA2-256f")
+        return meta is not None and meta_path.read_bytes() == manifest_metadata(
+            calc_s256, calc_s384, len(rel_names), effective_s256_name, algorithms
+        )
 
     if meta is not None:
         expected_s256_digest = hashlib.sha384(calc_s256.encode("utf-8")).hexdigest()
@@ -472,16 +508,6 @@ def cmd_verify(
         if slhdsa_pub is not None and "SLH-DSA-SHA2-256f" not in algs:
             return False
 
-    payload = DOMAIN_HEADER + calc_s384.encode("utf-8")
-    if not _pkeyutl_verify(
-        openssl_bin, mldsa_pub, payload, release_dir / "SHA384SUMS.mldsa87.sig"
-    ):
-        return False
-    if slhdsa_pub is not None:
-        if not _pkeyutl_verify(
-            openssl_bin, slhdsa_pub, payload, release_dir / "SHA384SUMS.slhdsa256f.sig"
-        ):
-            return False
     return True
 
 

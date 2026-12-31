@@ -228,3 +228,45 @@ Network results alone cannot satisfy T08. Admission measurements and a
 at least 100 observed rotations and 20 reconnects, bounded setup state,
 stable memory and no unsafe publication or stale-key reinstalls. Final
 qualification requires accepted T03, T05 and T07 evidence.
+
+## Verify a staged T09 candidate
+
+[T09](https://github.com/Robotweax/transport/issues/733) requires accepted
+T06, T07 and T08 evidence before sign-off. Stage only the qualified build.
+Complete platform signing first. Follow the
+[offline signing procedure](https://github.com/Robotweax/transport/blob/main/keys/README.md)
+with both signatures and the additive `SHA256SUMS-all` format. Keep private
+keys offline. Freeze the complete flat asset directory read-only.
+
+On each of two clean machines use a trusted checkout, Python 3.10+ and
+OpenSSL 3.5+. Provision the two public PEMs separately from the assets.
+Obtain the current approved tag, commit, tag object, public build profile,
+SHA-384 of the exact `SHA384SUMS` bytes and both SPKI DER SHA-256 pins
+from an independently authenticated release record. Use lowercase hex.
+Refuse stale or unavailable records. Never derive expected values from
+the download. Revoke the previous record when replacing a candidate,
+including rebuilds of the same revision.
+
+```sh
+python3 tools/qualify_t09.py --release-dir "$STAGE" --keys-dir "$PUBLIC_KEYS" \
+  --tag "$TAG" --commit "$COMMIT" --tag-object "$TAG_OBJECT" --profile "$PROFILE" \
+  --manifest-sha384 "$APPROVED_SHA384" --mldsa-spki "$ML_PIN" \
+  --slhdsa-spki "$SLH_PIN" > staging.json
+```
+
+Save output outside the stage. Block installation on any nonzero exit.
+The verifier checks ML-DSA-87 then SLH-DSA-SHA2-256f before hashing assets,
+recomputes both inventories, checks the canonical metadata and compares
+signed tag provenance. The profile is an operator label. Match it against
+build evidence separately. Compare the two JSON reports and retain both
+with signed checksums, verifier revisions and OpenSSL versions. Verify
+native OS signatures and signer identities under platform policy before
+installing from the same immutable snapshot.
+
+Run `python3 -m unittest interop/tests/test_t09_release.py` for synthetic
+acceptance and rejection cases. These tests use disposable keys. A separate
+approved recovery exercise must document authorization, backup key custody,
+offline signing of an isolated fixture, independent verification, rejection
+of an unapproved key and restoration of normal custody. Record the policy
+reference and sanitized results. A second signature alone cannot establish
+recovery readiness. This verifier never permits backup-only installation.
