@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""T02 loopback matrix. Only case names, suites and datagram counts are public."""
+"""T02 loopback matrix. Include only bounded, validated session observations with packet counts."""
 
 from __future__ import annotations
 
@@ -22,8 +22,45 @@ STREAM = "studio/main"
 HOST = "127.0.0.1"
 
 
+SCHEMA = json.loads(Path(__file__).with_name("peer_session.schema.json").read_text())
+
+
+def session_records(peer: Peer, role: str) -> list[dict]:
+    records = [json.loads(line[8:]) for line in peer.lines if line.startswith("SESSION ")]
+    if not records:
+        raise AssertionError("missing session evidence")
+    for record in records:
+        # Validate the closed vocabulary before including any output in evidence.
+        if set(record) != set(SCHEMA["required"]):
+            raise AssertionError("unexpected session fields")
+        for field, rule in SCHEMA["properties"].items():
+            value = record[field]
+            if ("const" in rule and value != rule["const"]
+                    or "enum" in rule and value not in rule["enum"]):
+                raise AssertionError(f"unexpected session field value: {field}")
+        assert record["role"] == role and record["leg"] == 0
+        assert type(record["attempt"]) is int and record["attempt"] >= 1
+        assert type(record["psk_required"]) is bool
+        assert (record["state"] == "refused") == (record["refusal"] != "none")
+        if record["state"] != "connected":
+            assert record["connected_suite"] == "unknown"
+            assert record["peer_verified"] is record["acp1_active"] is None
+            assert record["pqc_provider"] != "available"
+        elif record["required_profile"] == "off":
+            # The legacy fixture can accept locally before the strict caller
+            # refuses setup. It has no authenticated peer and no ACP1.
+            assert role == "rx" and record["connected_suite"] == "off"
+            assert record["peer_verified"] is False and record["acp1_active"] is False
+            assert record["pqc_provider"] == "unknown"
+        else:
+            assert record["peer_verified"] is True and record["acp1_active"] is True
+            assert record["pqc_provider"] == "available"
+    return records
+
+
 def matrix(demo: Path, keygen: Path, root: Path) -> None:
     ids = {}
+    sensitive = {STREAM, "a" * 32, "b" * 32}
     for suite in (P384, X25519):
         for role in ("tx", "rx", "other"):
             name = f"{role}-{suite}"
@@ -33,6 +70,7 @@ def matrix(demo: Path, keygen: Path, root: Path) -> None:
                  "--json"], capture_output=True, check=True, timeout=10,
             )
             ids[name] = json.loads(result.stdout)["key_id"]
+            sensitive.update((ids[name], (root / f"{name}.key").read_bytes().hex()))
 
     def run(case: str, suite: str) -> None:
         tx = f"tx-{suite}"
@@ -64,7 +102,7 @@ def matrix(demo: Path, keygen: Path, root: Path) -> None:
             incoming = reserve_port(stack)
             address = incoming.getsockname()
             srt = reserve_port(stack)
-            common = ["--srt-host", HOST, "--srt-port", str(srt.getsockname()[1]),
+            common = ["--session-report", "--srt-host", HOST, "--srt-port", str(srt.getsockname()[1]),
                       "--latency-ms", "40", "--connect-timeout-ms", "2000"]
             if case == "psk":
                 common += ["--passphrase-env", "BRIDGE_TEST_PSK"]
@@ -82,8 +120,9 @@ def matrix(demo: Path, keygen: Path, root: Path) -> None:
                 caller += ["--srt-mode", "rendezvous", "--srt-local-port", "9001"]
             elif case != "empty-stream":
                 caller += ["--stream-id", STREAM]
-            if case == "subscriber":
-                caller += ["--reconnect", "on"]
+            if case in ("subscriber", "reconnect"):
+                caller += ["--reconnect", "on", "--reconnect-delay-ms", "300",
+                           "--peer-idle-timeout-ms", "1000"]
             listener = [str(demo), "receive", "--udp-port", str(sink.getsockname()[1]),
                         *common]
             if case != "legacy":
@@ -103,7 +142,7 @@ def matrix(demo: Path, keygen: Path, root: Path) -> None:
             sender = Peer(caller, tx_env)
             peers.append(sender)
             sent = received = 0
-            if case == "matched":
+            if case in ("matched", "reconnect"):
                 for peer in peers:
                     line = peer.wait_for("CONNECTED")
                     if ("peer_authorized=true" not in line.split()
@@ -117,6 +156,18 @@ def matrix(demo: Path, keygen: Path, root: Path) -> None:
                     if sink.recv(65536) != packet:
                         raise AssertionError("payload mismatch")
                     received += 1
+                if case == "reconnect":
+                    # Retain the sending process, replace its peer and revoke
+                    # the local grant. The next attempt must prove itself anew.
+                    receiver.close()
+                    sender.wait_for("RECONNECTING")
+                    tx_grant.write_text(f"{ids[other]} subscribe {STREAM}\n", encoding="ascii")
+                    replacement = Peer(listener, rx_env)
+                    peers.append(replacement)
+                    replacement.wait_for("READY")
+                    sender.wait_for("ERROR peer-auth v2 grant denied")
+                    if sender.process.wait(timeout=5) != 1:
+                        raise AssertionError("reconnect did not stop on grant denial")
             else:
                 # Exercise the actual UDP sink through setup and refusal, even
                 # when the other endpoint has already authenticated its peer.
@@ -158,12 +209,37 @@ def matrix(demo: Path, keygen: Path, root: Path) -> None:
                 if any(line.startswith("CONNECTED") for line in denied.lines):
                     raise AssertionError(f"{case}: denied endpoint announced readiness")
         for peer in peers:
-            if any("peer_key_id=" in line or line.startswith("RECONNECTING")
-                   or any(key in line for key in ids.values()) for line in peer.lines):
+            if any("peer_key" in line or (case != "reconnect" and line.startswith("RECONNECTING"))
+                   or any(value in line for value in sensitive) for line in peer.lines):
                 raise AssertionError(f"{case}: unexpected identity disclosure or retry")
-        print(json.dumps(dict(case=case, suite=suite, sent=sent, received=received)),
-              flush=True)
+        tx_events = session_records(sender, "tx")
+        rx_events = session_records(receiver, "rx")
+        if case in ("matched", "reconnect"):
+            for events in (tx_events, rx_events):
+                live = [r for r in events if r["state"] == "connected"]
+                assert len(live) == 1 and live[0]["attempt"] == 1
+                assert live[0]["required_profile"] == f"v2-{suite}"
+                assert live[0]["connected_suite"] == ("0x0003" if suite == P384 else "0x0002")
+                assert live[0]["topology"] == ("caller" if events is tx_events else "listener")
+            if case == "reconnect":
+                assert any(r["state"] == "disconnected" and r["attempt"] == 1 for r in tx_events)
+                assert tx_events[-1]["attempt"] >= 2 and tx_events[-1]["refusal"] == "authorization"
+        else:
+            failed = (tx_events if denied is sender else rx_events)[-1]
+            assert failed["state"] == "refused" and failed["attempt"] == 1
+            if case in ("subscriber", "publisher", "stream", "operation", "extra-line"):
+                assert failed["refusal"] == "authorization"
+            if case == "rendezvous":
+                assert failed["topology"] == "rendezvous"
+            if case == "psk":
+                assert failed["psk_required"] is True
+        outcome = dict(case=case, suite=suite, sent=sent, received=received,
+                       tx=tx_events, rx=rx_events)
+        if case == "reconnect":
+            outcome["replacement_rx"] = session_records(replacement, "rx")
+        print(json.dumps(outcome), flush=True)
 
+    run("reconnect", P384)
     for suite in (P384, X25519):
         for case in ("matched", "subscriber", "publisher", "stream", "operation",
                      "extra-line", "empty-stream", "no-suite", "rendezvous", "self",

@@ -256,13 +256,13 @@ also compares the peer, operation and `SRTO_STREAMID` before opening the UDP
 relay or printing `CONNECTED`. A successful check prints `peer_authorized=true`
 and omits the key ID. Grant failure stops the bridge. Transient reconnects
 reuse the selected policy and repeat the checks. Restart to apply grant
-changes to active sessions. Omitting the grant flag retains the original
-pin-only behavior and key ID logging.
+changes to active sessions. Omitting the grant flag selects pin-only behavior.
 
 To reproduce the T02 matrix with a Release build, enable tests, examples,
 tools and PQC with `BUILD_SHARED_LIBS=OFF`. Build the two targets above and run
 `ctest --test-dir "$bin" -V -R peer_auth_v2_grants`. Each JSON line records
-UDP input attempts and observed output datagrams. Matched cases require ten
+UDP input attempts, observed output datagrams and local session records.
+Matched cases require ten
 intact datagrams each. Every refusal requires zero output. The provider case
 loads only the OpenSSL null provider in one child and may fail as early as
 socket creation. These are local application checks. Mixed-release and
@@ -290,7 +290,7 @@ Caller/Listener sessions (Rendezvous is unsupported):
   with blank lines and `#` comments ignored). Passwordless listeners require
   exactly one pinned key. Passwordless callers can use up to 16 pins for rollover.
 - On establishment, `CONNECTED` reports `peer_auth=hybrid-psk|passwordless` and
-  `peer_key=<128 lowercase hex>` read from `SRTO_ROBOTWEAX_PEERAUTH_PEER`.
+  `peer_verified=true` after a successful `SRTO_ROBOTWEAX_PEERAUTH_PEER` read.
 
 Use `robotweax_srt_peer_auth_keygen` (built with `ROBOTWEAX_SRT_BUILD_TOOLS=ON`)
 to generate key pairs and derive SHA-256 key identifiers; see
@@ -329,6 +329,41 @@ output. Routers, IGMP snooping, firewalls and group membership must permit the
 traffic. Source-Specific Multicast (SSM), interface names, IPv6 multicast and
 RTP depacketization are not implemented. The application joins any-source
 multicast; do not treat group membership as sender authentication.
+
+## Per-leg session reports
+
+Add `--session-report` to each bridge command to emit one `SESSION ` line
+followed by a JSON object at each transition. The RTP gateway emits the same
+`peer_session` event as JSON for each leg. Use the version 1 schema in
+`examples/peer_session.schema.json` in the source tree. Scope each record to
+one local process, role (`tx` or `rx`), leg (0 or 1) and attempt (starting at 1).
+Counters restart with the process. Correlate endpoints using the test case,
+never by assuming that their counters match.
+
+| Field | Meaning |
+| --- | --- |
+| `topology` | Caller, Listener or Rendezvous, independent of media direction |
+| `required_profile`, `psk_required` | Local peer-auth selection and whether a passphrase is required |
+| `state` | `starting`, `connected`, `refused` or `disconnected` |
+| `pqc_provider` | `available` after observing a verified v2 connection, `unavailable` for a build without PQC, otherwise `unknown` |
+| `connected_suite` | Verified v2 `0x0002` or `0x0003`, `off` when v2 is disabled on a connected socket, otherwise `unknown` |
+| `peer_verified`, `acp1_active` | Boolean observations of peer authentication and active control protection. JSON `null` means unobserved. |
+| `refusal` | `configuration`, `setup`, `authentication`, `authorization` or `none` |
+
+Each attempt starts without verified state. Disconnect and refusal clear live
+observations. Configuration errors may produce a refusal before setup starts.
+A setup timeout does not identify a wrong pin or an unavailable provider.
+The listener can remain waiting when it silently ignores an invalid request.
+The grant check is local. One endpoint reporting a connection cannot establish
+that the other endpoint authorized delivery.
+
+For T03 evidence, run the T02 matrix above. Its `tx` and `rx` arrays group
+local events with the datagram counts. The reconnect case keeps the sender
+running, replaces the receiver and revokes the sender's grant. Its first
+attempt transfers ten datagrams. The next connection must fail authorization
+without inheriting verification. The new receiver has its own `replacement_rx`
+array. For support bundles, export only schema-validated session objects.
+Other output can contain local paths, addresses and diagnostic details.
 
 ## Live status and statistics
 

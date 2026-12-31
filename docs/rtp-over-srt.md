@@ -362,11 +362,11 @@ independent SRT legs for bandwidth pooling without duplicating wire traffic:
   trusted file on `ROBOTWEAX_SRT_ENABLE_PQC=ON` OpenSSL `>= 3.5` builds) with
   `--peer-auth-key-file` or `--peer-auth-key-env`, plus
   `--peer-auth-trusted-file` or per-leg `--peer-auth-trusted-a/b`. On
-  connect, the gateway reads back `SRTO_CRYPTOMODE`,
-  `SRTO_ROBOTWEAX_ACP1_ACTIVE`, `SRTO_ROBOTWEAX_PEERAUTH_PEER` (8-byte hex
-  `peer_key_fp` for P-256), and `SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID`
-  (64-hex `peer_key_id` plus 16-hex `peer_key_fp` for v2-KEM) into JSON
-  telemetry and Prometheus metrics (`--prom-file`).
+  connect, the gateway checks the public peer and ACP1 socket options and
+  emits [per-leg session reports](udp-srt-bridge.md#per-leg-session-reports).
+  JSON uses `peer_verified` in place of `peer_key_fp` and `peer_key_id`.
+  Disconnected legs clear verification and ACP1 readings. Missing ACP1
+  observations are JSON `null` and Prometheus `NaN` (`--prom-file`).
 - **Auth-rejection resilience:** If one leg receives a hard authentication or
   policy rejection (`SRT_REJ_BADSECRET`, `SRT_REJ_UNSECURE`, `SRT_REJ_CRYPTO`,
   `SRT_REJ_FILTER`, `SRT_REJ_PEER`, or signer rejection), the gateway keeps

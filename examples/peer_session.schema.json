@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Transport peer session event v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event",
+    "version",
+    "role",
+    "leg",
+    "attempt",
+    "topology",
+    "required_profile",
+    "psk_required",
+    "state",
+    "pqc_provider",
+    "connected_suite",
+    "peer_verified",
+    "acp1_active",
+    "refusal"
+  ],
+  "properties": {
+    "event": {
+      "const": "peer_session"
+    },
+    "version": {
+      "const": 1
+    },
+    "role": {
+      "enum": [
+        "tx",
+        "rx"
+      ]
+    },
+    "leg": {
+      "enum": [
+        0,
+        1
+      ]
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "topology": {
+      "enum": [
+        "caller",
+        "listener",
+        "rendezvous"
+      ]
+    },
+    "required_profile": {
+      "enum": [
+        "off",
+        "hybrid-psk",
+        "passwordless",
+        "v2-x25519-mlkem768",
+        "v2-p384-mlkem1024"
+      ]
+    },
+    "psk_required": {
+      "type": "boolean"
+    },
+    "state": {
+      "enum": [
+        "starting",
+        "connected",
+        "refused",
+        "disconnected"
+      ]
+    },
+    "pqc_provider": {
+      "enum": [
+        "available",
+        "unavailable",
+        "unknown"
+      ]
+    },
+    "connected_suite": {
+      "enum": [
+        "unknown",
+        "off",
+        "0x0002",
+        "0x0003"
+      ]
+    },
+    "peer_verified": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "acp1_active": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "refusal": {
+      "enum": [
+        "none",
+        "configuration",
+        "setup",
+        "authentication",
+        "authorization"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "connected"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "connected_suite": {
+            "const": "unknown"
+          },
+          "peer_verified": {
+            "type": "null"
+          },
+          "acp1_active": {
+            "type": "null"
+          },
+          "pqc_provider": {
+            "enum": [
+              "unknown",
+              "unavailable"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "refused"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "refusal": {
+            "not": {
+              "const": "none"
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "refusal": {
+            "const": "none"
+          }
+        }
+      }
+    }
+  ]
+}

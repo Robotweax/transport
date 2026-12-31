@@ -35,6 +35,14 @@ not convert existing keys or change standard SRT passphrase handling.
 The [strict UDP bridge example](udp-srt-bridge.md#require-a-hybrid-peer-and-a-stream-grant)
 shows the two endpoint configurations and the T02 refusal tests.
 
+## Session reporting changes
+
+The UDP bridge and RTP gateway no longer print peer public keys, fingerprints
+or key IDs. Update consumers to use `peer_verified` for verification status.
+Use [per-leg session reports](udp-srt-bridge.md#per-leg-session-reports) to
+distinguish the requested profile from the connected suite. Missing readings
+are distinct from disabled protection. The public socket API is unchanged.
+
 ## Reproduce the T01 baseline check
 
 Use a checkout containing the [1.0.1 commit](https://github.com/Robotweax/transport/commit/87144bd010f2f678ea4d9b5254e816c0e9e7f133)

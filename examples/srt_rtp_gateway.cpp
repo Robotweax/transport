@@ -18,6 +18,7 @@
 #include "rtp_merge_engine.hpp"
 
 #include <srt/srt.h>
+#include "peer_session.hpp"
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -192,23 +193,6 @@ struct ScopedSecretString {
     out.push_back('"');
     return out;
 }
-
-#if (defined(ENABLE_AEAD_API_PREVIEW)                                          \
-    && defined(ROBOTWEAX_SRT_PEERAUTH_MODE_HYBRID_PSK))                        \
-    || defined(ROBOTWEAX_SRT_PQC)                                              \
-    || defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
-[[nodiscard]] std::string to_hex_lower(const unsigned char* bytes, size_t size)
-{
-    static constexpr char kDigits[] = "0123456789abcdef";
-    std::string out;
-    out.resize(size * 2U);
-    for (size_t i = 0; i < size; ++i) {
-        out[i * 2U] = kDigits[(bytes[i] >> 4U) & 0x0FU];
-        out[i * 2U + 1U] = kDigits[bytes[i] & 0x0FU];
-    }
-    return out;
-}
-#endif
 
 [[nodiscard]] std::optional<unsigned char> parse_hex_nibble(char ch) noexcept
 {
@@ -474,36 +458,9 @@ enum class TxMode { duplicate, weighted_split };
     }
     return "duplicate";
 }
-enum class PeerAuthMode {
-    off,
-    hybrid_psk,
-    passwordless,
-    v2_x25519_mlkem768,
-    v2_p384_mlkem1024,
-};
-
-[[nodiscard]] bool is_peer_auth_v2(PeerAuthMode m) noexcept
-{
-    return m == PeerAuthMode::v2_x25519_mlkem768
-        || m == PeerAuthMode::v2_p384_mlkem1024;
-}
-
-[[nodiscard]] const char* peer_auth_mode_name(PeerAuthMode m) noexcept
-{
-    switch (m) {
-    case PeerAuthMode::off:
-        return "off";
-    case PeerAuthMode::hybrid_psk:
-        return "hybrid-psk";
-    case PeerAuthMode::passwordless:
-        return "passwordless";
-    case PeerAuthMode::v2_x25519_mlkem768:
-        return "v2-x25519-mlkem768";
-    case PeerAuthMode::v2_p384_mlkem1024:
-        return "v2-p384-mlkem1024";
-    }
-    return "off";
-}
+using srt_demo::PeerAuthMode;
+using srt_demo::is_peer_auth_v2;
+using srt_demo::peer_auth_mode_name;
 
 [[nodiscard]] const char* crypto_mode_name(CryptoMode m) noexcept
 {
@@ -1243,9 +1200,7 @@ struct SrtLegSnapshot {
     int32_t eff_snd_latency_ms = -1;
     bool eff_tsbpd_mode = true;
     int32_t eff_crypto_mode = 0;
-    bool acp1_active = false;
-    std::string peer_key_fp;
-    std::string peer_key_id;
+    srt_demo::PeerObservation peer;
     double rtt_ms = 0.0;
     int64_t pkt_sent = 0;
     int64_t pkt_recv = 0;
@@ -1265,18 +1220,13 @@ struct SrtLegSnapshot {
     bool has_telemetry = false;
 };
 
-void capture_srt_snapshot(
-    SRTSOCKET s, SrtLegSnapshot& dst, bool on_connect = false)
+void capture_srt_snapshot(SRTSOCKET s, SrtLegSnapshot& dst)
 {
+    dst.peer = {};
     if (s == SRT_INVALID_SOCK) {
         return;
     }
-    const bool is_live = on_connect || (srt_getsockstate(s) == SRTS_CONNECTED);
-    if (on_connect) {
-        dst.acp1_active = false;
-        dst.peer_key_fp.clear();
-        dst.peer_key_id.clear();
-    }
+    dst.peer = srt_demo::observe_peer(s);
     int sz = static_cast<int>(sizeof(int32_t));
     (void)srt_getsockflag(s, SRTO_PAYLOADSIZE, &dst.eff_payload, &sz);
     sz = static_cast<int>(sizeof(int32_t));
@@ -1288,41 +1238,6 @@ void capture_srt_snapshot(
 #ifdef ENABLE_AEAD_API_PREVIEW
     sz = static_cast<int>(sizeof(int32_t));
     (void)srt_getsockflag(s, SRTO_CRYPTOMODE, &dst.eff_crypto_mode, &sz);
-#endif
-#if defined(ENABLE_AEAD_API_PREVIEW)                                           \
-    && defined(ROBOTWEAX_SRT_PEERAUTH_MODE_HYBRID_PSK)
-    if (is_live) {
-        bool acp1 = false;
-        int asz = static_cast<int>(sizeof(acp1));
-        if (srt_getsockflag(s, SRTO_ROBOTWEAX_ACP1_ACTIVE, &acp1, &asz) == 0) {
-            dst.acp1_active = acp1;
-        }
-        std::array<unsigned char, 64> peer_pk {};
-        int pksz = static_cast<int>(peer_pk.size());
-        if (srt_getsockflag(
-                s, SRTO_ROBOTWEAX_PEERAUTH_PEER, peer_pk.data(), &pksz)
-                == 0
-            && pksz == 64) {
-            // Expose a non-secret 8-byte (16-hex) prefix of the authenticated peer key.
-            dst.peer_key_fp = to_hex_lower(peer_pk.data(), 8U);
-        }
-#if defined(ROBOTWEAX_SRT_PQC)                                                 \
-    || defined(ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2)
-        std::array<unsigned char, 32> peer_kid {};
-        int kidsz = static_cast<int>(peer_kid.size());
-        if (srt_getsockflag(s, SRTO_ROBOTWEAX_PEERAUTH_V2_PEER_KEY_ID,
-                peer_kid.data(), &kidsz)
-                == 0
-            && kidsz == static_cast<int>(peer_kid.size())) {
-            dst.peer_key_id = to_hex_lower(peer_kid.data(), peer_kid.size());
-            if (dst.peer_key_fp.empty()) {
-                dst.peer_key_fp = to_hex_lower(peer_kid.data(), 8U);
-            }
-        }
-#endif
-    }
-#else
-    (void)is_live;
 #endif
     SRT_TRACEBSTATS bs {};
     if (srt_bistats(s, &bs, 0, 1) == 0) {
@@ -1371,9 +1286,8 @@ std::string snap_json(const SrtLegSnapshot& s)
       << ",\"snd_latency_ms\":" << s.eff_snd_latency_ms
       << ",\"tsbpd_mode\":" << (s.eff_tsbpd_mode ? "true" : "false")
       << ",\"crypto_mode\":" << s.eff_crypto_mode
-      << ",\"acp1_active\":" << (s.acp1_active ? "true" : "false")
-      << ",\"peer_key_fp\":" << json_escape(s.peer_key_fp)
-      << ",\"peer_key_id\":" << json_escape(s.peer_key_id)
+      << ",\"acp1_active\":" << srt_demo::json_bool(s.peer.acp1)
+      << ",\"peer_verified\":" << srt_demo::json_bool(s.peer.verified)
       << ",\"dontfrag_active\":" << s.dontfrag_active
       << ",\"oversize_send_drops\":" << s.oversize_send_drops
       << ",\"stats_available\":" << (s.has_bstats ? "true" : "false")
@@ -1592,12 +1506,35 @@ void print_usage()
 // Shared caller connect helper with auth-rejection classification & backoff
 // ============================================================================
 
+srt_demo::PeerSession peer_session(
+    const CommonSrtCfg& cfg, const LegSpec& spec, bool sender, int id)
+{
+    const auto& passphrase =
+        spec.passphrase_env ? *spec.passphrase_env : cfg.passphrase_env;
+    return {
+        cfg.peer_auth, !passphrase.empty(), sender, spec.listener, false, id};
+}
+
 struct ConnectOutcome {
     SRTSOCKET sock = SRT_INVALID_SOCK;
     bool auth_rejected = false;
+    bool configured = false;
     int err_code = 0;
     int reject_reason = 0;
 };
+
+void report_connect_failure(
+    const srt_demo::PeerSession& session, const ConnectOutcome& outcome)
+{
+    if (outcome.auth_rejected) {
+        emit_stdout_line(session.json("refused", "authentication"));
+    } else if (g_stop.load(std::memory_order_relaxed)) {
+        emit_stdout_line(session.json("disconnected", "none"));
+    } else {
+        emit_stdout_line(session.json(
+            "refused", outcome.configured ? "setup" : "configuration"));
+    }
+}
 
 ConnectOutcome connect_caller_leg(const CommonSrtCfg& cfg, const LegSpec& leg,
     bool is_sender, const char* role_name, int leg_id, int& auth_backoff_ms)
@@ -1630,6 +1567,7 @@ ConnectOutcome connect_caller_leg(const CommonSrtCfg& cfg, const LegSpec& leg,
         (void)set_opt(s, SRTO_SNDSYN, syn, "SRTO_SNDSYN");
     }
 
+    out.configured = true;
     if (srt_connect(s, reinterpret_cast<const sockaddr*>(&leg.remote.sa),
             static_cast<int>(leg.remote.sa_len))
         == SRT_ERROR) {
@@ -1798,6 +1736,7 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
         }
     };
 
+    auto session = peer_session(*cfg, leg->spec, true, leg->id);
     if (leg->spec.listener) {
         listener_sock = srt_create_socket();
         if (listener_sock == SRT_INVALID_SOCK
@@ -1806,6 +1745,7 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
             emit_stderr_line("{\"event\":\"leg_setup_error\",\"leg\":"
                 + std::to_string(leg->id) + "}");
             close_listener();
+            emit_stdout_line(session.json("refused", "configuration"));
             fail_setup();
             return;
         }
@@ -1821,6 +1761,7 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
               << ",\"message\":" << json_escape(srt_getlasterror_str()) << "}";
             emit_stderr_line(o.str());
             close_listener();
+            emit_stdout_line(session.json("refused", "configuration"));
             fail_setup();
             return;
         }
@@ -1834,12 +1775,13 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
     }
 
     int auth_backoff_ms = 1000;
-    bool first_attempt = true;
+    session.attempt = 0;
     while (!g_stop.load(std::memory_order_relaxed)) {
-        if (!first_attempt && !cfg->reconnect) {
+        if (session.attempt != 0 && !cfg->reconnect) {
             break;
         }
-        first_attempt = false;
+        ++session.attempt;
+        emit_stdout_line(session.json("starting", "none"));
 
         SRTSOCKET active = SRT_INVALID_SOCK;
         if (leg->spec.listener) {
@@ -1859,6 +1801,7 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
                 }
             }
             if (active == SRT_INVALID_SOCK) {
+                emit_stdout_line(session.json("disconnected", "none"));
                 break;
             }
         } else {
@@ -1866,6 +1809,7 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
             const ConnectOutcome co = connect_caller_leg(
                 *cfg, leg->spec, true, "tx", leg->id, auth_backoff_ms);
             if (co.sock == SRT_INVALID_SOCK) {
+                report_connect_failure(session, co);
                 if (co.auth_rejected) {
                     std::lock_guard lk(leg->mu);
                     ++leg->auth_rejects;
@@ -1895,13 +1839,14 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
             leg->ready_after_ns = mono_ns() + warmup_ns;
             ++leg->sessions;
             leg->needs_close.store(false, std::memory_order_relaxed);
-            capture_srt_snapshot(active, leg->last_snap, true);
+            capture_srt_snapshot(active, leg->last_snap);
             leg->last_snap.connected = true;
             leg->last_snap.sessions = leg->sessions;
             leg->last_snap.auth_rejects = leg->auth_rejects;
             sess_num = leg->sessions;
             init_snap = leg->last_snap;
         }
+        emit_stdout_line(session.json("connected", "none", init_snap.peer));
         {
             std::ostringstream o;
             o << "{\"event\":\"leg_connected\",\"role\":\"tx\",\"leg\":"
@@ -1910,11 +1855,9 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
               << ",\"tsbpd_mode\":"
               << (init_snap.eff_tsbpd_mode ? "true" : "false")
               << ",\"crypto_mode\":" << init_snap.eff_crypto_mode
-              << ",\"acp1_active\":"
-              << (init_snap.acp1_active ? "true" : "false")
-              << ",\"peer_key_fp\":" << json_escape(init_snap.peer_key_fp)
-              << ",\"peer_key_id\":" << json_escape(init_snap.peer_key_id)
-              << "}";
+              << ",\"acp1_active\":" << srt_demo::json_bool(init_snap.peer.acp1)
+              << ",\"peer_verified\":"
+              << srt_demo::json_bool(init_snap.peer.verified) << "}";
             emit_stdout_line(o.str());
         }
 
@@ -1938,8 +1881,10 @@ void tx_leg_manager(TxLegState* leg, const CommonSrtCfg* cfg)
             leg->connected = false;
             leg->sock = SRT_INVALID_SOCK;
             leg->last_snap.connected = false;
+            leg->last_snap.peer = {};
         }
         srt_close(active);
+        emit_stdout_line(session.json("disconnected", "none"));
         if (!g_stop.load(std::memory_order_relaxed)) {
             emit_stdout_line(
                 "{\"event\":\"leg_disconnected\",\"role\":\"tx\",\"leg\":"
@@ -2122,7 +2067,9 @@ int run_tx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
                   << "rtp_srt_gw_tx_leg_connected{leg=\"" << lbl << "\"} "
                   << (sn.connected ? 1 : 0) << "\n"
                   << "rtp_srt_gw_tx_leg_acp1_active{leg=\"" << lbl << "\"} "
-                  << ((sn.connected && sn.acp1_active) ? 1 : 0) << "\n"
+                  << (sn.connected && sn.peer.acp1 ? (*sn.peer.acp1 ? "1" : "0")
+                                                   : "NaN")
+                  << "\n"
                   << "rtp_srt_gw_tx_leg_auth_rejects_total{leg=\"" << lbl
                   << "\"} " << sn.auth_rejects << "\n"
                   << "rtp_srt_gw_tx_leg_srt_retrans_total{leg=\"" << lbl
@@ -2342,6 +2289,7 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
             }
         };
 
+        auto session = peer_session(cfg, st->spec, false, st->id);
         if (st->spec.listener) {
             ls = srt_create_socket();
             if (ls == SRT_INVALID_SOCK
@@ -2349,6 +2297,7 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
                 emit_stderr_line("{\"event\":\"leg_setup_error\",\"leg\":"
                     + std::to_string(st->id) + "}");
                 close_ls();
+                emit_stdout_line(session.json("refused", "configuration"));
                 fail_setup();
                 return;
             }
@@ -2365,6 +2314,7 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
                   << "}";
                 emit_stderr_line(o.str());
                 close_ls();
+                emit_stdout_line(session.json("refused", "configuration"));
                 fail_setup();
                 return;
             }
@@ -2379,12 +2329,13 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
         }
 
         int auth_backoff_ms = 1000;
-        bool first = true;
+        session.attempt = 0;
         while (!g_stop.load(std::memory_order_relaxed)) {
-            if (!first && !cfg.reconnect) {
+            if (session.attempt != 0 && !cfg.reconnect) {
                 break;
             }
-            first = false;
+            ++session.attempt;
+            emit_stdout_line(session.json("starting", "none"));
 
             SRTSOCKET c = SRT_INVALID_SOCK;
             if (st->spec.listener) {
@@ -2399,6 +2350,7 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 }
                 if (c == SRT_INVALID_SOCK) {
+                    emit_stdout_line(session.json("disconnected", "none"));
                     break;
                 }
             } else {
@@ -2406,6 +2358,7 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
                 const ConnectOutcome co = connect_caller_leg(
                     cfg, st->spec, false, "rx", st->id, auth_backoff_ms);
                 if (co.sock == SRT_INVALID_SOCK) {
+                    report_connect_failure(session, co);
                     if (co.auth_rejected) {
                         std::lock_guard lk(st->mu);
                         ++st->snap.auth_rejects;
@@ -2430,9 +2383,10 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
                 st->sock = c;
                 st->snap.connected = true;
                 ++st->snap.sessions;
-                capture_srt_snapshot(c, st->snap, true);
+                capture_srt_snapshot(c, st->snap);
                 init_snap = st->snap;
             }
+            emit_stdout_line(session.json("connected", "none", init_snap.peer));
             {
                 std::ostringstream o;
                 o << "{\"event\":\"leg_connected\",\"role\":\"rx\",\"leg\":"
@@ -2442,10 +2396,9 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
                   << (init_snap.eff_tsbpd_mode ? "true" : "false")
                   << ",\"crypto_mode\":" << init_snap.eff_crypto_mode
                   << ",\"acp1_active\":"
-                  << (init_snap.acp1_active ? "true" : "false")
-                  << ",\"peer_key_fp\":" << json_escape(init_snap.peer_key_fp)
-                  << ",\"peer_key_id\":" << json_escape(init_snap.peer_key_id)
-                  << "}";
+                  << srt_demo::json_bool(init_snap.peer.acp1)
+                  << ",\"peer_verified\":"
+                  << srt_demo::json_bool(init_snap.peer.verified) << "}";
                 emit_stdout_line(o.str());
             }
 
@@ -2501,9 +2454,11 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
                 std::lock_guard lk(st->mu);
                 capture_srt_snapshot(c, st->snap);
                 st->snap.connected = false;
+                st->snap.peer = {};
                 st->sock = SRT_INVALID_SOCK;
             }
             srt_close(c);
+            emit_stdout_line(session.json("disconnected", "none"));
             if (!g_stop.load(std::memory_order_relaxed)) {
                 emit_stdout_line(
                     "{\"event\":\"leg_disconnected\",\"role\":\"rx\",\"leg\":"
@@ -2611,7 +2566,9 @@ int run_rx(const CommonSrtCfg& cfg, const LegSpec& leg_a, const LegSpec& leg_b,
                 p << "rtp_srt_gw_rx_leg_connected{leg=\"" << lbl << "\"} "
                   << (sn.connected ? 1 : 0) << "\n"
                   << "rtp_srt_gw_rx_leg_acp1_active{leg=\"" << lbl << "\"} "
-                  << ((sn.connected && sn.acp1_active) ? 1 : 0) << "\n"
+                  << (sn.connected && sn.peer.acp1 ? (*sn.peer.acp1 ? "1" : "0")
+                                                   : "NaN")
+                  << "\n"
                   << "rtp_srt_gw_rx_leg_auth_rejects_total{leg=\"" << lbl
                   << "\"} " << sn.auth_rejects << "\n"
                   << "rtp_srt_gw_rx_leg_srt_rcv_drop_total{leg=\"" << lbl

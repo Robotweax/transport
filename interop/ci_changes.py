@@ -1207,10 +1207,15 @@ def classify(
             change_set.code = True
             change_set.examples = True
             change_set.portable = True
-            # The v2 bridge matrix also needs the PQC key generator.
+            # The bridge and gateway session tests need the PQC key generator.
             if path in ("examples/srt_udp_bridge.cpp", "examples/test_udp_bridge.py",
+                        "examples/srt_rtp_gateway.cpp", "examples/test_rtp_gateway.py",
+                        "examples/peer_session.hpp", "examples/peer_session.schema.json",
                         "examples/test_peer_auth_grants.py"):
                 change_set.experimental = True
+            if path == "examples/peer_session.schema.json":
+                change_set.python = True
+                continue
             if "multicast" in path.lower():
                 change_set.multicast = True
             if suffix in CPP_SUFFIXES:

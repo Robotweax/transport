@@ -3,6 +3,7 @@
 // A deliberately small public-API live bridge. No private wire framing is added:
 // one complete UDP datagram is one SRT Message and one output UDP datagram.
 #include <srt/srt.h>
+#include "peer_session.hpp"
 #include "demo_fec.hpp"
 
 #include <algorithm>
@@ -157,36 +158,9 @@ private:
     SYSSOCKET value_;
 };
 
-enum class PeerAuthMode {
-    off,
-    hybrid_psk,
-    passwordless,
-    v2_x25519_mlkem768,
-    v2_p384_mlkem1024
-};
-
-[[nodiscard]] bool is_peer_auth_v2(PeerAuthMode mode) noexcept
-{
-    return mode == PeerAuthMode::v2_x25519_mlkem768
-        || mode == PeerAuthMode::v2_p384_mlkem1024;
-}
-
-[[nodiscard]] const char* peer_auth_mode_name(PeerAuthMode mode) noexcept
-{
-    switch (mode) {
-    case PeerAuthMode::hybrid_psk:
-        return "hybrid-psk";
-    case PeerAuthMode::passwordless:
-        return "passwordless";
-    case PeerAuthMode::v2_x25519_mlkem768:
-        return "v2-x25519-mlkem768";
-    case PeerAuthMode::v2_p384_mlkem1024:
-        return "v2-p384-mlkem1024";
-    case PeerAuthMode::off:
-        return "off";
-    }
-    return "off";
-}
+using srt_demo::PeerAuthMode;
+using srt_demo::is_peer_auth_v2;
+using srt_demo::peer_auth_mode_name;
 
 struct Configuration {
     bool sender = false;
@@ -207,6 +181,7 @@ struct Configuration {
     std::string udp_interface = "0.0.0.0";
     int udp_ttl = 1;
     bool reconnect = false;
+    bool session_report = false;
     int reconnect_delay_ms = 1000;
     int peer_idle_timeout_ms = 5000;
     int stats_interval_ms = 1000;
@@ -249,6 +224,7 @@ void usage()
         << "  --connect-timeout-ms MS  Caller/rendezvous timeout (default "
            "10000)\n"
         << "  --stream-id ID       Caller Stream ID (optional)\n"
+        << "  --session-report     Emit sanitized SESSION JSON per attempt\n"
         << "  --reconnect on|off   Retry transient SRT failures (default off)\n"
         << "  --reconnect-delay-ms MS Retry delay, 100..60000 (default 1000)\n"
         << "  --peer-idle-timeout-ms MS SRT peer timeout, 1000..60000 (default "
@@ -314,7 +290,7 @@ void usage()
     return value;
 }
 
-[[nodiscard]] Configuration parse(int argc, char** argv)
+void parse(int argc, char** argv, Configuration& c)
 {
     if (argc < 2
         || (std::string_view {argv[1]} != "send"
@@ -322,13 +298,16 @@ void usage()
         throw std::runtime_error(
             "choose send or receive; use --help for options");
     }
-    Configuration c;
     c.sender = std::string_view {argv[1]} == "send";
     c.listener = !c.sender;
     bool ttl_explicit = false;
     bool payload_size_explicit = false;
     for (int i = 2; i < argc; ++i) {
         const std::string_view option {argv[i]};
+        if (option == "--session-report") {
+            c.session_report = true;
+            continue;
+        }
         if (option == "--arq-first") {
             c.arq_first = true;
             continue;
@@ -541,7 +520,6 @@ void usage()
         throw std::runtime_error(
             "--peer-auth-grant-file requires v2 and a caller --stream-id");
     }
-    return c;
 }
 
 [[nodiscard]] sockaddr_in endpoint(const std::string& host, int port,
@@ -570,6 +548,7 @@ void option(SRTSOCKET socket, SRT_SOCKOPT name, const T& value)
     }
 }
 
+#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
 [[nodiscard]] std::string to_hex_lower(
     const unsigned char* bytes, std::size_t size)
 {
@@ -582,6 +561,7 @@ void option(SRTSOCKET socket, SRT_SOCKOPT name, const T& value)
     }
     return out;
 }
+#endif
 
 #ifdef ENABLE_AEAD_API_PREVIEW
 void wipe_memory(void* data, std::size_t size) noexcept
@@ -914,8 +894,7 @@ void configure_peer_auth_v2(SRTSOCKET socket, const Configuration& c)
     }
 }
 
-[[nodiscard]] std::string verify_v2_peer(
-    SRTSOCKET socket, const Configuration& c)
+void verify_v2_peer(SRTSOCKET socket, const Configuration& c)
 {
     std::int32_t suite = 0;
     int suite_size = sizeof(suite);
@@ -933,9 +912,8 @@ void configure_peer_auth_v2(SRTSOCKET socket, const Configuration& c)
         || peer_size != static_cast<int>(peer.size())) {
         throw std::runtime_error("cannot verify connected peer-auth v2 peer");
     }
-    const auto id = to_hex_lower(peer.data(), peer.size());
     if (c.peer_auth_grant_file.empty()) {
-        return id;
+        return;
     }
 
     // SRTO_STREAMID is the caller's request on the accepted socket. Compare
@@ -950,7 +928,8 @@ void configure_peer_auth_v2(SRTSOCKET socket, const Configuration& c)
         throw std::runtime_error("peer-auth v2 requires a valid Stream ID");
     }
     // One exact grant, expressed from the remote peer's perspective.
-    const auto expected = id + (c.sender ? " subscribe " : " publish ")
+    const auto expected = to_hex_lower(peer.data(), peer.size())
+        + (c.sender ? " subscribe " : " publish ")
         + std::string(stream.data(), static_cast<std::size_t>(size));
     const auto raw = read_credential_file(
         c.peer_auth_grant_file, 1024U, "peer-auth v2 grant");
@@ -963,7 +942,6 @@ void configure_peer_auth_v2(SRTSOCKET socket, const Configuration& c)
     if (grant != expected) {
         throw std::runtime_error("peer-auth v2 grant denied");
     }
-    return {};
 }
 #endif
 #endif
@@ -1261,6 +1239,30 @@ using Clock = std::chrono::steady_clock;
 
 struct ConnectionHistory {
     unsigned generation = 0;
+    std::uint64_t attempt = 1;
+    // A null stage marks a published connection. Later failures are disconnects.
+    const char* stage = "configuration";
+
+    void report(const Configuration& c, const char* state, const char* refusal,
+        const srt_demo::PeerObservation& peer = {}) const
+    {
+        if (c.session_report) {
+            const srt_demo::PeerSession record {c.peer_auth,
+                !c.passphrase_env.empty(), c.sender, c.listener, c.rendezvous,
+                0, attempt};
+            std::cout << "SESSION " << record.json(state, refusal, peer)
+                      << std::endl;
+        }
+    }
+
+    void failed(const Configuration& c) const
+    {
+        if (stage == nullptr) {
+            report(c, "disconnected", "none");
+        } else {
+            report(c, "refused", stage);
+        }
+    }
     std::optional<Clock::time_point> disconnected;
 };
 
@@ -1269,11 +1271,12 @@ void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
 {
 #ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
     // Check every connection before opening the relay or announcing readiness.
-    std::string verified_id;
     if (is_peer_auth_v2(c.peer_auth)) {
-        verified_id = verify_v2_peer(srt, c);
+        history.stage = "authorization";
+        verify_v2_peer(srt, c);
     }
 #endif
+    history.stage = "configuration";
     const bool sender = c.sender;
     const auto destination = endpoint(c.udp_host, c.udp_port, sender, true);
     // Do not buffer live input while disconnected. Rejoining/binding only after
@@ -1292,29 +1295,17 @@ void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
     std::uint64_t previous_bytes = 0;
     bool received_input = false;
     ++history.generation;
+    history.stage = nullptr;
+    const auto peer = srt_demo::observe_peer(srt);
+    history.report(c, "connected", "none", peer);
     std::cout << "CONNECTED direction=" << (sender ? "UDP->SRT" : "SRT->UDP")
               << " generation=" << history.generation
               << " arq_first=" << (c.arq_first ? "on" : "off");
     if (c.peer_auth != PeerAuthMode::off) {
         std::cout << " peer_auth=" << peer_auth_mode_name(c.peer_auth);
-        if (is_peer_auth_v2(c.peer_auth)) {
-#ifdef ROBOTWEAX_SRT_EXPERIMENTAL_PEERAUTH_V2
-            if (c.peer_auth_grant_file.empty()) {
-                std::cout << " peer_key_id=" << verified_id;
-            } else {
-                std::cout << " peer_authorized=true";
-            }
-#endif
-        } else {
-            std::array<unsigned char, 64> peer_key {};
-            int peer_key_size = static_cast<int>(peer_key.size());
-            if (srt_getsockflag(srt, SRTO_ROBOTWEAX_PEERAUTH_PEER,
-                    peer_key.data(), &peer_key_size)
-                    == 0
-                && peer_key_size == static_cast<int>(peer_key.size())) {
-                std::cout << " peer_key="
-                          << to_hex_lower(peer_key.data(), peer_key.size());
-            }
+        std::cout << " peer_verified=" << srt_demo::json_bool(peer.verified);
+        if (!c.peer_auth_grant_file.empty()) {
+            std::cout << " peer_authorized=true";
         }
     }
     if (history.disconnected) {
@@ -1477,6 +1468,7 @@ void session(const Configuration& c, ConnectionHistory& history)
         srt_error("srt_create_socket");
     }
     configure(socket.get(), c);
+    history.stage = "setup";
     if (c.rendezvous) {
         const auto local = endpoint(c.srt_bind_host, c.srt_local_port, true);
         option(socket.get(), SRTO_RENDEZVOUS, true);
@@ -1527,20 +1519,23 @@ void session(const Configuration& c, ConnectionHistory& history)
     }
 }
 
-int run(const Configuration& c)
+int run(const Configuration& c, ConnectionHistory& history)
 {
     Runtime runtime;
     // Fail invalid addresses before entering the reconnect loop.
     (void)endpoint(c.udp_host, c.udp_port, c.sender, true);
     (void)endpoint(c.udp_interface, 0, true);
-    ConnectionHistory history;
     unsigned retries = 0;
     while (!stopping) {
+        history.stage = "configuration";
+        history.report(c, "starting", "none");
         try {
             session(c, history);
+            history.report(c, "disconnected", "none");
             break;
         } catch (const TransportFailure& error) {
             if (stopping) {
+                history.report(c, "disconnected", "none");
                 break;
             }
             if (!history.disconnected) {
@@ -1552,6 +1547,8 @@ int run(const Configuration& c)
             if (!c.reconnect || !retryable(error.code)) {
                 throw;
             }
+            history.failed(c);
+            ++history.attempt;
             std::cout << "RECONNECTING attempt=" << ++retries
                       << " delay_ms=" << c.reconnect_delay_ms << std::endl;
             const auto deadline =
@@ -1581,9 +1578,13 @@ int main(int argc, char** argv)
     // Ctrl+C; Ctrl+Break is the stop request a supervisor can send there.
     std::signal(SIGBREAK, stop);
 #endif
+    Configuration config;
+    ConnectionHistory history;
     try {
-        return run(parse(argc, argv));
+        parse(argc, argv, config);
+        return run(config, history);
     } catch (const std::exception& error) {
+        history.failed(config);
         std::cerr << "ERROR " << error.what() << '\n';
         return 1;
     }
