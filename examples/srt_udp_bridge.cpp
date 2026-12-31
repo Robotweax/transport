@@ -1313,9 +1313,22 @@ void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
     auto last_input = last_report;
     std::uint64_t previous_bytes = 0;
     bool received_input = false;
+    // The remote endpoint can deny its own grant and close while we check
+    // ours. Never publish a new generation from an incomplete live snapshot.
+    const auto peer = srt_demo::observe_peer(srt);
+    const auto expected_suite =
+        c.peer_auth == PeerAuthMode::v2_p384_mlkem1024 ? "0x0003" : "0x0002";
+    if (is_peer_auth_v2(c.peer_auth)
+        && (peer.suite != expected_suite || !peer.verified.value_or(false)
+            || !peer.acp1.value_or(false))) {
+        history.stage = "authentication";
+        if (srt_getsockstate(srt) != SRTS_CONNECTED) {
+            throw TransportFailure("SRT disconnected", SRT_ECONNLOST);
+        }
+        throw std::runtime_error("cannot confirm live peer-auth v2 session");
+    }
     ++history.generation;
     history.stage = nullptr;
-    const auto peer = srt_demo::observe_peer(srt);
     history.report(c, "connected", "none", peer);
     std::cout << "CONNECTED direction=" << (sender ? "UDP->SRT" : "SRT->UDP")
               << " generation=" << history.generation
