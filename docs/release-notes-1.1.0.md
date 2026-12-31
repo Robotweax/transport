@@ -35,6 +35,14 @@ not convert existing keys or change standard SRT passphrase handling.
 The [strict UDP bridge example](udp-srt-bridge.md#require-a-hybrid-peer-and-a-stream-grant)
 shows the two endpoint configurations and the T02 refusal tests.
 
+## Handshake and media under loss
+
+The [T05 test matrix](experimental-peerauth-v2.md#transport-11-publication-and-loss-checks-t05)
+covers both hybrid suites, one-way and duplex live traffic, File/Stream
+duplex, reconnects and delayed key updates. It distinguishes public API
+refusals from combinations still awaiting release qualification. The strict
+bridge profile and wire format are unchanged.
+
 ## Active grant revocation
 
 The UDP bridge now rechecks `--peer-auth-grant-file` on active sessions.
