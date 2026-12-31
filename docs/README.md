@@ -7,6 +7,9 @@ developers and transport integrators using the installed public API.
 
 ## Start here
 
+- [Transport 1.1 migration notes](release-notes-1.1.0.md) (unreleased)
+  cover the classical PEERAUTH v1 deprecation and the 1.0.1 baseline.
+
 - [Experimental compiled controllers](experimental-controllers.md): default-off
   controller providers, strict selection and runtime qualification boundary.
 

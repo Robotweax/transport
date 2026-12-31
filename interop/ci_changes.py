@@ -68,6 +68,7 @@ HYBRID_TOOLING_FILES = {
 }
 PEERAUTH_COMPAT_FILES = {
     "interop/run_peer_authentication_compat.py",
+    "tests/vectors/peerauth_v2_test_vectors.json",
 }
 # The Linux experimental job runs the ACP1 session peers with this runner.
 SESSION_PEER_FILES = {

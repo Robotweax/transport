@@ -1,9 +1,7 @@
-/* abi_v050_dropin_probe.c -- Pure C11 binary ABI 0.5 drop-in compatibility probe.
+/* Pure C11 binary drop-in compatibility probe.
  *
- * Compiled strictly against Robotweax Transport v0.5.0 public C headers and
- * shared library, then executed unmodified against the PR-built
- * librobotweax-srt.0.5.* shared library to prove binary drop-in compatibility
- * across the full 10-stage SRT lifecycle.
+ * Compile against the reference installation and run the same binary against
+ * both libraries across the full 10-stage SRT lifecycle.
  */
 #if !defined(_WIN32)
 #define _DEFAULT_SOURCE
@@ -212,6 +210,30 @@ static void print_json_escaped(const char* s)
     putchar('"');
 }
 
+static int authentication_defaults(SRTSOCKET sock)
+{
+    const SRT_SOCKOPT options[] = {SRTO_CRYPTOMODE,
+        SRTO_ROBOTWEAX_PEERAUTH_POLICY, SRTO_ROBOTWEAX_PEERAUTH_MODE};
+    for (size_t i = 0; i < sizeof(options) / sizeof(options[0]); ++i) {
+        int32_t value = -1;
+        int len = (int)sizeof(value);
+        if (srt_getsockflag(sock, options[i], &value, &len) != 0
+            || len != (int)sizeof(value) || value != 0)
+            return 0;
+    }
+#ifdef ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF
+    int32_t suite = -1;
+    int len = (int)sizeof(suite);
+    if (srt_getsockflag(sock, SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE, &suite, &len)
+        != 0)
+        return srt_getlasterror(NULL) == SRT_EINVOP;
+    return len == (int)sizeof(suite)
+        && suite == ROBOTWEAX_SRT_PEERAUTH_V2_SUITE_OFF;
+#else
+    return 1;
+#endif
+}
+
 int main(void)
 {
     const char* pass = "abi-dropin-v050-lifecycle-pass";
@@ -228,7 +250,9 @@ int main(void)
     SRTSOCKET probe = srt_create_socket();
     int32_t runtime_rw_version = 0;
     int32_t crypto_backend = 0;
+    int defaults_ok = 0;
     if (probe != SRT_INVALID_SOCK) {
+        defaults_ok = authentication_defaults(probe);
         int vlen = (int)sizeof(runtime_rw_version);
         srt_getsockflag(
             probe, SRTO_ROBOTWEAX_VERSION, &runtime_rw_version, &vlen);
@@ -427,7 +451,7 @@ int main(void)
     /* Stage 9-10: cleanup */
     int cleanup_rc = srt_cleanup();
 
-    int ok = (rc == 0 && cleanup_rc == 0 && ver == 0x010507u
+    int ok = (rc == 0 && cleanup_rc == 0 && ver == 0x010507u && defaults_ok
         && runtime_rw_version >= 0x000500 && crypto_backend > 0
         && caller_cycles_ok == 2 && uctx.cycles_ok == 2
         && uctx.total_pkts_recv == 40
@@ -442,6 +466,8 @@ int main(void)
     printf("  \"runtime_rw_version_hex\": \"0x%06x\",\n",
         (unsigned)runtime_rw_version);
     printf("  \"crypto_backend\": %d,\n", (int)crypto_backend);
+    printf("  \"authentication_defaults_ok\": %s,\n",
+        defaults_ok ? "true" : "false");
     printf("  \"loaded_shared_lib\": ");
     print_json_escaped(loaded_lib);
     printf(",\n");

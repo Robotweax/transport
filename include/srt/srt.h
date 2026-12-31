@@ -287,7 +287,11 @@ typedef enum SRT_SOCKOPT {
      * from group sending; inspect group data. No automatic fallback. The
      * fixed-source wire format and receiver configuration are unchanged. */
     SRTO_ROBOTWEAX_MCAST_COORDINATED = 0x0100001a,
-    /** Pinned-key caller/listener peer authentication (PRE options, runtime
+    /** Classical P-256 PEERAUTH v1 is deprecated as of Transport 1.1 for new
+     * sensitive links, including HYBRID_PSK and PASSWORDLESS. It remains
+     * supported in 1.x. For capable Caller/Listener peers, configure
+     * SRTO_ROBOTWEAX_PEERAUTH_V2_SUITE on both endpoints instead.
+     * Pinned-key caller/listener peer authentication (PRE options, runtime
      * opt-in, default OFF). POLICY is OFF or REQUIRED, KEY is a write-only
      * 32-byte P-256 scalar, TRUSTED is one to sixteen 64-byte public keys.
      * POLICY is order-free with SRTO_ENFORCEDENCRYPTION, SRTO_CRYPTOMODE,

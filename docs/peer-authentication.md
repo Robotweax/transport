@@ -1,5 +1,10 @@
 # Peer authentication
 
+**Transport 1.1 migration (unreleased).** Classical P-256 PEERAUTH v1 is
+deprecated for new sensitive links. Both v1 modes remain supported in 1.x.
+For capable Caller/Listener endpoints, see the
+[1.1 migration notes](release-notes-1.1.0.md) before provisioning new keys.
+
 **Status: released opt-in implementation since 0.5.0 (Stage B Phase 2 maintenance items closed in 0.5.1; external P-256 signer, flood fairness, and order-free policy added in 0.5.2); project-owner Stage B audit completed, independent external cryptographic audit planned for a later release.**
 Peer authentication is compiled by default on OpenSSL and Windows BCrypt builds
 (see [build option](#build-option)), while the runtime socket policy

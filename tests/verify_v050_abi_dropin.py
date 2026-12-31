@@ -13,6 +13,8 @@ PR-built shared libraries.
 from __future__ import annotations
 
 import argparse
+import difflib
+import hashlib
 import io
 import json
 import os
@@ -24,6 +26,19 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+
+
+T01_BASELINE = "87144bd010f2f678ea4d9b5254e816c0e9e7f133"  # v1.0.1
+T01_HEADERS = (
+    "robotweax_srt.h", "srt.h", "srt/srt.h", "srt/version.h",
+    "srt/access_control.h", "srt/logging_api.h",
+)
+T01_FIXTURES = (
+    "cmake/public-symbols.txt",
+    "compat/robotweax-0.2-aead-fixtures.json",
+    "tests/peer_authentication_peer/legacy-wire.sha256",
+    "tests/vectors/peerauth_v2_test_vectors.json",
+)
 
 
 def run(
@@ -87,6 +102,50 @@ def find_include_dir(install_dir: Path) -> Path:
     if (legacy / "srt" / "srt.h").is_file():
         return legacy
     raise FileNotFoundError(f"public srt/srt.h not found under {install_dir}")
+
+
+def public_declarations(cc: str, include: Path, header: str, flags: list[str]) -> list[str]:
+    # Keep macro definitions as well as declarations. Only the implementation
+    # release may differ, never the compatible SRT version or the ABI major.
+    output = run(
+        [cc, "-std=c11", "-E", "-P", "-dD", "-x", "c", "-I.", *flags, header],
+        cwd=include,
+    ).stdout
+    return [
+        line for line in output.splitlines()
+        if line.strip() and not re.match(
+            r"^#define ROBOTWEAX_SRT_VERSION_(MINOR|PATCH|STRING)\s", line
+        )
+    ]
+
+
+def verify_t01_contract(
+    cc: str, baseline: Path, candidate: Path, frozen_source: Path, repo_root: Path
+) -> dict:
+    old, new = find_include_dir(baseline), find_include_dir(candidate)
+    headers = {}
+    for header in T01_HEADERS:
+        profiles = [[], ["-DENABLE_MAXREXMITBW"]] if header == "srt/srt.h" else [[]]
+        for flags in profiles:
+            before = public_declarations(cc, old, header, flags)
+            after = public_declarations(cc, new, header, flags)
+            if before != after:
+                diff = "\n".join(difflib.unified_diff(
+                    before, after, f"v1.0.1/{header}", f"candidate/{header}", lineterm=""
+                ))
+                raise RuntimeError(f"T01 installed header drift {flags}:\n{diff}")
+        headers[header] = {
+            "baseline": hashlib.sha256((old / header).read_bytes()).hexdigest(),
+            "candidate": hashlib.sha256((new / header).read_bytes()).hexdigest(),
+        }
+
+    fixtures = {}
+    for name in T01_FIXTURES:
+        expected = (frozen_source / name).read_bytes()
+        if expected != (repo_root / name).read_bytes():
+            raise RuntimeError(f"T01 fixture differs from v1.0.1: {name}")
+        fixtures[name] = hashlib.sha256(expected).hexdigest()
+    return {"installed_header_sha256": headers, "fixture_sha256": fixtures}
 
 
 def compile_probe(
@@ -232,13 +291,20 @@ def main() -> int:
         required=True,
         help="Install prefix containing the PR-built shared librobotweax-srt",
     )
-    parser.add_argument("--baseline-ref", default="v1.0.0")
+    baseline = parser.add_mutually_exclusive_group()
+    baseline.add_argument("--baseline-ref", default="v1.0.0")
+    baseline.add_argument(
+        "--t01", action="store_true",
+        help="Use pinned v1.0.1 and compare installed C declarations and stable fixtures",
+    )
     parser.add_argument("--work-dir", type=Path, default=None)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--cc", default=None)
     parser.add_argument("--cmake", default=None)
     parser.add_argument("--output-json", type=Path, default=None)
     args = parser.parse_args()
+    if args.t01:
+        args.baseline_ref = T01_BASELINE
 
     repo_root = args.repo_root.resolve()
     pr_install = args.pr_install_dir.resolve()
@@ -305,12 +371,17 @@ def main() -> int:
         res_baseline_on_pr: dict | None = None
         loaded_pr: Path | None = None
         dropin_mode = "binary_dropin"
+        contract = {}
 
         if git_ref_exists(repo_root, args.baseline_ref):
             baseline_install, baseline_version = build_and_install_baseline(
                 repo_root, args.baseline_ref, work_dir, args.jobs, cmake_bin
             )
             baseline_lib = find_shared_library(baseline_install)
+            if args.t01:
+                contract = verify_t01_contract(
+                    cc, baseline_install, pr_install, work_dir / "src-baseline", repo_root
+                )
             baseline_lib_dir = baseline_lib.parent
             baseline_soname = read_soname(baseline_lib)
             if baseline_soname != pr_soname:
@@ -349,6 +420,8 @@ def main() -> int:
                 )
             if res_baseline_on_pr.get("compiled_rw_version") != baseline_version:
                 raise RuntimeError("binary unexpectedly changed compiled_rw_version")
+            if res_baseline_on_pr.get("runtime_rw_version_hex") != expected_runtime_hex:
+                raise RuntimeError("baseline binary did not report the candidate runtime version")
         elif major >= 1 and (minor, patch) == (0, 0) and args.baseline_ref == f"v{major}.0.0":
             # Initial .0.0 release of a new major ABI line before its tag exists.
             dropin_mode = "initial_major_abi_bootstrap"
@@ -383,6 +456,7 @@ def main() -> int:
             )
 
         summary = {
+            **contract,
             "mode": dropin_mode,
             "project_version": project_version,
             "baseline_ref": args.baseline_ref,
