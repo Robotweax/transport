@@ -1377,6 +1377,12 @@ void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
         }
         throw std::runtime_error("cannot confirm live peer-auth v2 session");
     }
+    // The other profiles have no completeness rule. A peer that left before
+    // this snapshot was still never observed, so it is a lost connection.
+    if (srt_getsockstate(srt) != SRTS_CONNECTED) {
+        history.stage = "setup";
+        throw TransportFailure("SRT disconnected", SRT_ECONNLOST);
+    }
     ++history.generation;
     history.stage = nullptr;
     history.report(c, "connected", "none", peer);

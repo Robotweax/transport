@@ -1698,6 +1698,11 @@ struct TxLegState {
             std::lock_guard lk(mu);
             s = last_snap;
             s.connected = connected;
+            if (!connected) {
+                // A send failure clears `connected` before the leg manager
+                // clears the last observation. Never report both.
+                s.peer = {};
+            }
             s.sessions = sessions;
             s.auth_rejects = auth_rejects;
             if (connected && sock != SRT_INVALID_SOCK) {

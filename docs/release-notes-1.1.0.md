@@ -177,7 +177,9 @@ Generate one plan per runner. Replace every null with a pinned value, including
 the numeric peak RSS ceiling in bytes, setup limit, impairment seed, reordering
 policy, admission workload and digests of the installed binaries. Use the same
 hardware, process limits, provider, build flags, payload and bitrate for both
-revisions. Keep hostnames, keys and private paths out of the plan.
+revisions. The candidate library digest must differ from the baseline's. One
+consumer executable may run against both libraries. Keep hostnames, keys and
+private paths out of the plan.
 
 ```sh
 python3 tools/qualify_t08.py draft > plan.json

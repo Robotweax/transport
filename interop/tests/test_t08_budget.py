@@ -42,6 +42,17 @@ class BudgetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate.fingerprint(dict(inputs(), attempts=1))
 
+    def test_candidate_library_must_differ_from_baseline(self):
+        artifacts = self.plan["artifacts"]
+        artifacts["candidate"]["library_sha256"] = artifacts["baseline"]["library_sha256"]
+        with self.assertRaisesRegex(ValueError, "distinct candidate library"):
+            gate.fingerprint(self.plan)
+
+    def test_one_consumer_may_run_against_both_libraries(self):
+        artifacts = self.plan["artifacts"]
+        artifacts["candidate"]["executable_sha256"] = artifacts["baseline"]["executable_sha256"]
+        self.assertRegex(gate.fingerprint(self.plan), "^[0-9a-f]{64}$")
+
     def test_changed_runner_cannot_use_previous_approval(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "plan.json"

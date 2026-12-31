@@ -169,13 +169,16 @@ def exercise(consumer, runtime, vector=None, *, reject=False):
             raise RuntimeError("unexpected delivery with wrong library")
         for peer in peers:
             line = peer.wait_for("CONNECTED")
-            if vector:
-                events = [json.loads(line[8:]) for line in peer.lines if line.startswith("SESSION ")]
-                live = events[-1]
-                if (live["state"] != "connected" or live["peer_verified"] is not True
-                        or live["acp1_active"] is not True or "peer_authorized=true" not in line.split()
-                        or live["connected_suite"] != f"0x{vector['suite_id']:04x}"):
-                    raise RuntimeError("missing strict session evidence")
+            events = [json.loads(line[8:]) for line in peer.lines if line.startswith("SESSION ")]
+            live = events[-1]
+            if not vector:
+                # A library without PQC support still observes a plain session.
+                if live["state"] != "connected" or live["connected_suite"] != "off":
+                    raise RuntimeError("missing plain session evidence")
+            elif (live["state"] != "connected" or live["peer_verified"] is not True
+                    or live["acp1_active"] is not True or "peer_authorized=true" not in line.split()
+                    or live["connected_suite"] != f"0x{vector['suite_id']:04x}"):
+                raise RuntimeError("missing strict session evidence")
         source.sendto(packet, address)
         sink.settimeout(5)
         if sink.recv(65536) != packet:
@@ -215,6 +218,8 @@ def qualify(args, work):
             continue
         if not package.enabled:
             package.probe(consumer)
+            # The ON executable must also report a plain session on this library.
+            exercise(consumer, package)
         for vector in vectors:
             delivered = exercise(consumer, package, vector, reject=not package.enabled)
             row = dict(suite=SUITES[vector["suite_id"]], caller_backend=backend,

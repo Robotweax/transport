@@ -452,6 +452,96 @@ def run_failure_policy(demo: Path) -> None:
             close_peers(peers)
 
 
+def end_after_handshake(relay: socket.socket, listener: tuple[str, int]) -> None:
+    """Relay one caller's SRT handshake, then end the connection for the listener.
+
+    The listener names its new socket in the conclusion response. A SHUTDOWN
+    for that socket arrives before the listener's 50 ms accept poll can run.
+    """
+    caller = None
+    relay.settimeout(0.05)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            packet, source = relay.recvfrom(2048)
+        except OSError:
+            continue  # Timeout, or a Windows reset report for a closed port.
+        if source != listener:
+            caller = source
+            relay.sendto(packet, listener)
+            continue
+        if caller is not None:
+            relay.sendto(packet, caller)
+        # Control type 0 is a handshake. Type -1 at offset 36 is a conclusion.
+        if len(packet) >= 64 and packet[:2] == b"\x80\x00" and packet[36:40] == b"\xff" * 4:
+            relay.sendto(b"\x80\x05" + bytes(10) + packet[40:44] + bytes(4), listener)
+            return
+    raise AssertionError("no SRT handshake to end")
+
+
+def run_setup_drop(demo: Path) -> None:
+    """A peer that leaves during setup is a lost connection, not a session."""
+    input_port = free_port(set())
+    output_port = free_port({input_port})
+    srt_port = free_port({input_port, output_port})
+    peers: list[Peer] = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sink, \
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as source:
+        sink.bind(("127.0.0.1", output_port))
+        sink.settimeout(0.1)
+        try:
+            listener = Peer([str(demo), "send", "--srt-mode", "listener",
+                             "--udp-port", str(input_port), "--srt-host", "127.0.0.1",
+                             "--srt-port", str(srt_port), "--reconnect", "on",
+                             "--reconnect-delay-ms", "100", "--session-report"],
+                            os.environ.copy())
+            peers.append(listener)
+            listener.wait_for("READY")
+            for _ in range(3):
+                ready = sum(line.startswith("READY") for line in list(listener.lines))
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as relay:
+                    relay.bind(("127.0.0.1", 0))
+                    leaver = Peer([str(demo), "receive", "--srt-mode", "caller",
+                                   "--udp-port", str(output_port), "--srt-host", "127.0.0.1",
+                                   "--srt-port", str(relay.getsockname()[1])], os.environ.copy())
+                    peers.append(leaver)
+                    end_after_handshake(relay, ("127.0.0.1", srt_port))
+                    leaver.close()
+                    peers.remove(leaver)
+                # The listener drops the dead connection and listens again.
+                deadline = time.monotonic() + 3
+                while (sum(line.startswith("READY") for line in list(listener.lines)) == ready
+                       and time.monotonic() < deadline):
+                    time.sleep(0.01)
+            assert listener.process.poll() is None, "listener stopped after a setup drop"
+            receiver = Peer([str(demo), "receive", "--srt-mode", "caller",
+                             "--udp-port", str(output_port), "--srt-host", "127.0.0.1",
+                             "--srt-port", str(srt_port)], os.environ.copy())
+            peers.append(receiver)
+            receiver.wait_for("CONNECTED")
+            packet = (b"\x47" + bytes(range(187))) * 7
+            for _ in range(50):
+                source.sendto(packet, ("127.0.0.1", input_port))
+                try:
+                    assert sink.recv(65536) == packet
+                    break
+                except socket.timeout:
+                    continue
+            else:
+                raise AssertionError("no media after setup drops")
+            sessions = [json.loads(line[8:]) for line in listener.lines
+                        if line.startswith("SESSION ")]
+            published = [s["connected_suite"] for s in sessions if s["state"] == "connected"]
+            # Only the last session is known to be live. Every published
+            # session must carry the same observation as that one.
+            assert published and set(published) == {published[-1]}, published
+        except Exception as error:
+            raise AssertionError(f"setup-drop: {error}\n"
+                                 + "\n".join("".join(p.lines) for p in peers)) from error
+        finally:
+            close_peers(peers)
+
+
 def run_rtp_bridge(demo: Path, ts_pkts: int, payload_size: int,
                    dont_fragment: bool = False,
                    invalid: bytes | None = None) -> None:
@@ -986,6 +1076,7 @@ def main() -> None:
     for restart_sender in (False, True):
         run_bridge(demo, rendezvous=True, restart_sender=restart_sender)
     run_failure_policy(demo)
+    run_setup_drop(demo)
     run_rtp_bridge(demo, ts_pkts=7, payload_size=1328, dont_fragment=True)
     run_rtp_bridge(demo, ts_pkts=6, payload_size=1140, dont_fragment=False)
     for bad_rtp in (
