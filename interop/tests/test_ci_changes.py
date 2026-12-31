@@ -458,8 +458,10 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertFalse(harness.interop)
         self.assertFalse(harness.full)
 
-    def test_udp_bridge_changes_remain_in_public_example_scope(self) -> None:
+    def test_peer_session_examples_select_pqc_qualification(self) -> None:
         for path in ("examples/srt_udp_bridge.cpp", "examples/test_udp_bridge.py",
+                     "examples/srt_rtp_gateway.cpp", "examples/test_rtp_gateway.py",
+                     "examples/peer_session.hpp", "examples/peer_session.schema.json",
                      "examples/test_peer_auth_grants.py"):
             with self.subTest(path=path):
                 result = ci_changes.classify([path])

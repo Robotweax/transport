@@ -137,7 +137,7 @@ def run_bridge(demo: Path, reverse: bool = False, encrypted: bool = False,
         srt_reservation = reserve_port(reservations)
         input_port = input_reservation.getsockname()[1]
         srt_port = srt_reservation.getsockname()[1]
-        common = ["--srt-host", "127.0.0.1",
+        common = ["--session-report", "--srt-host", "127.0.0.1",
                   "--latency-ms", "40", "--stats-interval-ms", "200",
                   "--input-idle-ms", "400"]
         if restart_sender is not None or invalid is not None:
@@ -266,6 +266,18 @@ def run_bridge(demo: Path, reverse: bool = False, encrypted: bool = False,
                     peers.append(replacement)
                     recovered = survivor.wait_for("CONNECTED", "generation=2")
                     assert "recovery_ms=" in recovered, recovered
+                    records = [json.loads(line[8:]) for line in survivor.lines
+                               if line.startswith("SESSION ")]
+                    live = [r for r in records if r["state"] == "connected"]
+                    assert len(live) == 2 and live[1]["attempt"] > live[0]["attempt"]
+                    for record in records:
+                        if record["state"] == "connected":
+                            assert record["connected_suite"] == "off"
+                            assert record["peer_verified"] is False
+                            assert record["acp1_active"] is False
+                        else:
+                            assert record["connected_suite"] == "unknown"
+                            assert record["peer_verified"] is record["acp1_active"] is None
                     replacement.wait_for("CONNECTED")
                     payload = (b"\x47" + b"\xab" * 187) * 7
                     source.sendto(payload, (input_host, input_port))
@@ -677,8 +689,10 @@ def run_peer_auth_bridge(demo: Path, keygen: Path) -> None:
                     r_conn = receiver.wait_for("CONNECTED")
                     assert f"peer_auth={mode}" in s_conn.split(), s_conn
                     assert f"peer_auth={mode}" in r_conn.split(), r_conn
-                    assert f"peer_key={recv_meta['public_key']}" in s_conn.split(), s_conn
-                    assert f"peer_key={sender_pub_hex}" in r_conn.split(), r_conn
+                    for line in (s_conn, r_conn):
+                        assert "peer_verified=true" in line.split()
+                        assert "peer_key" not in line and sender_pub_hex not in line
+                        assert recv_meta["public_key"] not in line
                     for index in range(12):
                         pkt = (b"\x47" + bytes([index]) * 187) * 7
                         source.sendto(pkt, ("127.0.0.1", input_port))
@@ -863,10 +877,10 @@ def run_peer_auth_v2_bridge(demo: Path, keygen: Path) -> None:
                             raise AssertionError(f"missing peer_auth in sender: {s_conn}")
                         if f"peer_auth={bridge_mode}" not in r_conn.split():
                             raise AssertionError(f"missing peer_auth in receiver: {r_conn}")
-                        if f"peer_key_id={r_meta['key_id']}" not in s_conn.split():
-                            raise AssertionError(f"missing peer_key_id in sender: {s_conn}")
-                        if f"peer_key_id={s_meta['key_id']}" not in r_conn.split():
-                            raise AssertionError(f"missing peer_key_id in receiver: {r_conn}")
+                        for line in (s_conn, r_conn):
+                            if ("peer_verified=true" not in line.split() or "peer_key" in line
+                                    or any(m["key_id"] in line for m in (r_meta, s_meta))):
+                                raise AssertionError("missing verification or exposed peer ID")
                         for index in range(10):
                             pkt = (b"\x47" + bytes([index]) * 187) * 7
                             source.sendto(pkt, ("127.0.0.1", input_port))

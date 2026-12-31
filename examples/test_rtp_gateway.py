@@ -299,6 +299,33 @@ def run_dual_transfer(
         rx_rc, rx_done = rx.stop_and_complete()
         assert tx_rc == 0, (tx_rc, tx_done)
         assert rx_rc == 0, (rx_rc, rx_done)
+        for proc, cmd, role, done in ((tx, tx_cmd, "tx", tx_done), (rx, rx_cmd, "rx", rx_done)):
+            if "--peer-auth" not in cmd:
+                continue
+            profile = cmd[cmd.index("--peer-auth") + 1]
+            suite = {"v2-p384-mlkem1024": "0x0003",
+                     "v2-x25519-mlkem768": "0x0002"}.get(profile, "off")
+            sessions = []
+            for line in proc.stdout_lines:
+                if "peer_key" in line:
+                    raise AssertionError("identity present in gateway output")
+                event = json.loads(line)
+                if event["event"] == "peer_session":
+                    sessions.append(event)
+            connected = [r for r in sessions if r["state"] == "connected"]
+            assert {r["leg"] for r in connected} == ({0, 1} if expect_both_connected else {0})
+            for record in sessions:
+                assert record["role"] == role and record["required_profile"] == profile
+                if record["state"] == "connected":
+                    assert record["connected_suite"] == suite
+                    assert record["peer_verified"] is True and record["acp1_active"] is True
+                else:
+                    assert record["connected_suite"] == "unknown"
+                    assert record["peer_verified"] is record["acp1_active"] is None
+            for name in ("leg_a", "leg_b"):
+                snap = done[name]["srt"] if role == "tx" else done[name]
+                if not snap["connected"]:
+                    assert snap["peer_verified"] is snap["acp1_active"] is None
         assert len(received) == pkt_count, (
             f"expected {pkt_count} pkts, got {len(received)}; rx_done={rx_done}"
         )
@@ -540,10 +567,7 @@ def run_peer_auth_suite(gateway: Path, keygen: Path) -> None:
                 "--dont-fragment",
             ],
         )
-        assert rx_done["leg_a"]["acp1_active"] is True, rx_done
-        assert rx_done["leg_b"]["acp1_active"] is True, rx_done
         assert rx_done["leg_a"]["crypto_mode"] == 2, rx_done
-        assert len(rx_done["leg_a"]["peer_key_fp"]) == 16, rx_done
         assert tx_done["leg_a"]["srt"]["telemetry_available"] is True, tx_done
         assert tx_done["leg_a"]["srt"]["wire_bytes_sent"] > 0, tx_done
 
@@ -569,7 +593,6 @@ def run_peer_auth_suite(gateway: Path, keygen: Path) -> None:
             ],
             env_tx=env, env_rx=env,
         )
-        assert rx_h["leg_a"]["acp1_active"] is True and rx_h["leg_b"]["acp1_active"] is True
 
         # 3. Single-bad-leg auth resilience: Leg A valid, Leg B untrusted key!
         # Gateway must stay alive, alarm_auth_rejected on Leg B, and deliver 100% via Leg A.
@@ -699,13 +722,7 @@ def run_peer_auth_v2_suite(gateway: Path, keygen: Path) -> None:
                 "--dont-fragment",
             ],
         )
-        assert rx_done["leg_a"]["acp1_active"] is True, rx_done
-        assert rx_done["leg_b"]["acp1_active"] is True, rx_done
         assert rx_done["leg_a"]["crypto_mode"] == 2, rx_done
-        assert rx_done["leg_a"]["peer_key_id"] == tx_m768["key_id"], rx_done
-        assert rx_done["leg_b"]["peer_key_id"] == tx_m768["key_id"], rx_done
-        assert tx_done["leg_a"]["srt"]["peer_key_id"] == rx_m768["key_id"], tx_done
-        assert tx_done["leg_a"]["srt"]["peer_key_fp"] == rx_m768["key_id"][:16], tx_done
 
         # 2. Dual-leg v2-p384-mlkem1024 + optional PSK + hex key from env + 6-TS 1140 B
         env = os.environ.copy()
@@ -729,10 +746,6 @@ def run_peer_auth_v2_suite(gateway: Path, keygen: Path) -> None:
             ],
             env_tx=env, env_rx=env,
         )
-        assert rx_1024["leg_a"]["acp1_active"] is True, rx_1024
-        assert rx_1024["leg_b"]["acp1_active"] is True, rx_1024
-        assert rx_1024["leg_a"]["peer_key_id"] == tx_m1024["key_id"], rx_1024
-        assert tx_1024["leg_a"]["srt"]["peer_key_id"] == rx_m1024["key_id"], tx_1024
 
         # 3. Single-bad-leg v2-KEM resilience: Leg A valid, Leg B untrusted pin.
         # Listener silently discards invalid v2 setup; Leg A must deliver 100%.
