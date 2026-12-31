@@ -87,3 +87,42 @@ The JSON records the actual candidate version. A development run must be
 repeated on the versioned 1.1 candidate before [T01](https://github.com/Robotweax/transport/issues/725)
 can close. Mixed-version network interoperability is tracked separately in
 [T06](https://github.com/Robotweax/transport/issues/730).
+
+## Reproduce the T06 peer matrix
+
+The Linux experimental interoperability job runs the following checks on
+IPv4 loopback and saves `t06.json` with its experimental evidence. Each row
+names a Caller and Listener. Resolve those names in `peers` for the actual
+project versions and Git revisions. The development build can still report
+1.0.1. Use the revision to distinguish it from the frozen release.
+
+| Pair | Coverage | Expected result |
+| --- | --- | --- |
+| 1.0.1 ↔ development | X25519 + ML-KEM-768 and P-384 + ML-KEM-1024, each in both roles | Ten exact UDP datagrams per case, verified peer, ACP1 and a stream grant on the development side |
+| 1.0.1 ↔ development | v1 hybrid PSK and passwordless, each in both roles | Ten exact datagrams per case and verified ACP1 sessions |
+| 1.0.1 ↔ development | Compatible AES-128 CTR and GCM | Both directions match the expected digest |
+| Haivision 1.5.7 ↔ development | Compatible AES-128 CTR | Both directions match the expected digest |
+| Haivision AEAD preview ↔ development | Explicit AES-128 GCM | Both directions match the expected digest |
+| Strict development Caller → standard 1.0.1 Listener | Each v2 suite, peer authentication off on the Listener | Caller refuses setup without publishing a connection. No output datagrams. |
+
+Use Linux or macOS with Git, tar, Python 3.10+, CMake, C++20 and OpenSSL
+3.5+ available to CMake and pkg-config. Run from a checkout containing
+the T01 baseline. The runner builds archived `HEAD` and the pinned peers
+as static Release builds. Commit transport changes before collecting release
+evidence. The two upstream pins below come from the CI workflow.
+
+```sh
+ref=$(mktemp -d)
+git init -q "$ref"
+git -C "$ref" fetch --no-tags --depth=1 https://github.com/Haivision/srt.git \
+  899348d8318eb9a3c5a5b6ec43c4a1114288773a d99d2e1a3b1a213b03c7dfbea5133898935fdeea
+python3 interop/run_t06_interop.py --haivision "$ref" --output build-t06/t06.json
+```
+
+The runner compares T01 fixtures and compiles the frozen legacy encoder
+probe against each Transport library. Compatible transfers use 191 packets
+of 1,200 bytes before key preannouncement. The standard peers exercise
+the existing passphrase derivation and packet encoding. Keep the native
+key derivation and packet layout tests in the qualification evidence.
+The matrix adds no protocol modes. Repeat it against the versioned 1.1
+candidate after T02 and T05 evidence is accepted.

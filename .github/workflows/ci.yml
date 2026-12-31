@@ -3005,6 +3005,21 @@ jobs:
             --v040-revision 31c0293bb99a0a25e6ff5ee3a71ed259913b56ab \
             --kek-probe "$RUNNER_TEMP/exp-peer/peer_authentication_kek_probe" \
             --output "$RUNNER_TEMP/experimental-evidence/peerauth-v040-compat.json"
+      - name: Check T06 mixed-version and standard SRT peers (Linux)
+        if: >-
+          runner.os == 'Linux'
+          && (needs.changes.outputs.experimental_interop == 'true'
+          || needs.changes.outputs.full == 'true')
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 https://github.com/Robotweax/transport.git refs/tags/v1.0.1
+          ref="$RUNNER_TEMP/t06-reference"
+          git init -q "$ref"
+          git -C "$ref" fetch --no-tags --depth=1 https://github.com/Haivision/srt.git \
+            "$REFERENCE_SRT_COMMIT" "$REFERENCE_SRT_AEAD_COMMIT"
+          python3 interop/run_t06_interop.py --haivision "$ref" --jobs 4 \
+            --output "$RUNNER_TEMP/experimental-evidence/t06.json"
       - name: Qualify host-managed timer and Hybrid control gates (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

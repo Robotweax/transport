@@ -104,6 +104,14 @@ class CiChangeClassifierTests(unittest.TestCase):
                     self.assertTrue(result.cpp)
         self.assertFalse(ci_changes.classify(["src/file.cpp"]).shared)
 
+    def test_t06_runner_selects_linux_peer_matrix(self) -> None:
+        selected = ci_changes.classify(["interop/run_t06_interop.py"])
+        self.assertTrue(selected.python)
+        self.assertTrue(selected.experimental)
+        self.assertTrue(selected.experimental_interop)
+        self.assertIn("ubuntu-26.04", dict(line.split("=", 1) for line in
+                                           selected.output_lines())["experimental_platforms"])
+
     def test_t01_inputs_select_binary_compatibility(self) -> None:
         for path in (
             "cmake/public-symbols.txt",

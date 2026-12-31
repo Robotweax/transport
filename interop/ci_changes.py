@@ -67,6 +67,7 @@ HYBRID_TOOLING_FILES = {
     "interop/tests/test_hybrid_soak_qualification.py",
 }
 PEERAUTH_COMPAT_FILES = {
+    "interop/run_t06_interop.py",
     "interop/run_peer_authentication_compat.py",
     "tests/vectors/peerauth_v2_test_vectors.json",
 }
