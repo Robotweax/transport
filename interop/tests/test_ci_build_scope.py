@@ -251,6 +251,9 @@ class CiBuildScopeTests(unittest.TestCase):
         self.assertIn("cmake --install build-aead-shared", step)
         self.assertIn("python3 tests/verify_v050_abi_dropin.py", step)
         self.assertIn("--baseline-ref v1.0.0", step)
+        self.assertIn("--t01", step)
+        self.assertIn("abi-dropin-t01.json", step)
+        self.assertIn("name: abi-dropin-${{ matrix.os }}", body)
 
     def test_windows_bcrypt_exercises_peerauth_public_api_interop(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()

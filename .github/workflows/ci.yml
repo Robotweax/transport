@@ -1290,6 +1290,21 @@ jobs:
             --baseline-ref v1.0.0 \
             --jobs "${{ runner.os == 'macOS' && '3' || '4' }}" \
             --output-json "$RUNNER_TEMP/abi-dropin-summary.json"
+          python3 tests/verify_v050_abi_dropin.py \
+            --repo-root "$PWD" \
+            --pr-install-dir "$RUNNER_TEMP/abi-dropin-pr-stage" \
+            --t01 \
+            --jobs "${{ runner.os == 'macOS' && '3' || '4' }}" \
+            --output-json "$RUNNER_TEMP/abi-dropin-t01.json"
+      - name: Save Transport ABI and T01 evidence
+        if: runner.os != 'Windows' && (needs.changes.outputs.aead_platform == 'true' || needs.changes.outputs.shared == 'true')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: abi-dropin-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/abi-dropin-summary.json
+            ${{ runner.temp }}/abi-dropin-t01.json
+          if-no-files-found: error
       - name: Configure legacy packaging
         if: needs.changes.outputs.aead_platform == 'true' || needs.changes.outputs.shared == 'true'
         run: cmake -S . -B build-aead-shared -DROBOTWEAX_SRT_INSTALL_LAYOUT=legacy

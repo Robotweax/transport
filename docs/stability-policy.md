@@ -224,7 +224,7 @@ scope and is authoritative where it differs from prose.
 | Promise | Check |
 | --- | --- |
 | Exported symbols do not change within an ABI version | `cmake/abi/robotweax-srt-<version>.txt` and `tests/verify_shared_library_exports.py` |
-| A newer library loads in place of an older one | `tests/verify_v050_abi_dropin.py` |
+| A newer library loads in place of an older one | `tests/verify_v050_abi_dropin.py` against 1.0.0 plus [T01 against 1.0.1](release-notes-1.1.0.md#reproduce-the-t01-baseline-check) |
 | Values and layouts in the installed headers | `tests/test_srt_header.c` and the static assertions in `tests/test_srt_compat.cpp` |
 | Scope of the compatible API | `compat/srt-1.5.7-api.json` |
 | The pinned AES-GCM wire profile | `compat/robotweax-0.2-aead.json` and `compat/robotweax-0.2-aead-fixtures.json` |

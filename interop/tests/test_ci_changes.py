@@ -104,6 +104,17 @@ class CiChangeClassifierTests(unittest.TestCase):
                     self.assertTrue(result.cpp)
         self.assertFalse(ci_changes.classify(["src/file.cpp"]).shared)
 
+    def test_t01_inputs_select_binary_compatibility(self) -> None:
+        for path in (
+            "cmake/public-symbols.txt",
+            "compat/robotweax-0.2-aead-fixtures.json",
+            "tests/peer_authentication_peer/legacy-wire.sha256",
+            "tests/vectors/peerauth_v2_test_vectors.json",
+        ):
+            with self.subTest(path=path):
+                result = ci_changes.classify([path])
+                self.assertTrue(result.shared or result.aead_platform)
+
     def test_group_send_and_readiness_select_thread_sanitizer(self) -> None:
         for path in (
             "src/compat/group_api.cpp",
@@ -1650,7 +1661,18 @@ class CiChangeClassifierTests(unittest.TestCase):
 
         # Both macOS OBS jobs upload text diagnostics only; fuzz smoke,
         # ProVerif, and experimental qualification preserve JSON/text logs only.
-        self.assertEqual(workflow.count("uses: actions/upload-artifact@"), 15)
+        self.assertEqual(workflow.count("uses: actions/upload-artifact@"), 16)
+        abi_upload = workflow.split(
+            "      - name: Save Transport ABI and T01 evidence\n", 1
+        )[1].split("      - name:", 1)[0]
+        paths = abi_upload.split("          path: |\n", 1)[1].split(
+            "          if-no-files-found:", 1
+        )[0]
+        self.assertEqual(
+            [line.strip() for line in paths.splitlines()],
+            ["${{ runner.temp }}/abi-dropin-summary.json",
+             "${{ runner.temp }}/abi-dropin-t01.json"],
+        )
         timing_evidence = workflow.split(
             "      - name: Preserve AES-GCM timing failure diagnostics\n", 1
         )[1].split("      - name:", 1)[0]

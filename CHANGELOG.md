@@ -15,6 +15,13 @@ version returned by `srt_getversion()`.
   `find_package(RobotweaxTransport CONFIG REQUIRED COMPONENTS srt)`. Existing
   `RobotweaxSRT` package and target names remain supported.
 
+### Deprecated
+
+- Transport 1.1 deprecates classical P-256 PEERAUTH v1 for new sensitive
+  links, including HYBRID_PSK and PASSWORDLESS. Existing 1.x callers retain
+  their ABI, wire format and defaults. See the [1.1 migration notes](docs/release-notes-1.1.0.md)
+  for explicit PEERAUTH v2-KEM configuration and compatibility limits.
+
 ## 1.0.1
 
 ### Fixed
