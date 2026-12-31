@@ -47,7 +47,9 @@ bridge profile and wire format are unchanged.
 
 The UDP bridge now rechecks `--peer-auth-grant-file` on active sessions.
 Keep the grant available throughout the connection. Withdrawal or a failed
-read stops forwarding and exits without retry. See
+read stops forwarding and exits without retry. A Listener with
+`--reconnect on` refuses a newly connected peer that its valid grant does not
+name and keeps listening. See
 [rotation and revocation](udp-srt-bridge.md#rotate-and-revoke-access) before
 replacing a pin or grant file. Pin-only mode is unchanged.
 

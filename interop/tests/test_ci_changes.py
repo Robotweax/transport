@@ -122,6 +122,26 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertIn("ubuntu-26.04", dict(line.split("=", 1) for line in
                                            selected.output_lines())["experimental_platforms"])
 
+    def test_bridge_sources_select_t06_and_t07(self) -> None:
+        # T06 and T07 both build the bridge example and parse its output.
+        for path in ("examples/srt_udp_bridge.cpp", "examples/peer_session.hpp",
+                     "examples/demo_fec.hpp", "examples/test_udp_bridge.py"):
+            with self.subTest(path=path):
+                result = ci_changes.classify([path])
+                self.assertTrue(result.experimental_interop)
+                self.assertTrue(result.aead_platform)
+                self.assertTrue(result.openssl_floor)
+
+    def test_release_gate_tools_select_python_tests(self) -> None:
+        for path in ("tools/qualify_t09.py", "interop/tests/test_t09_release.py",
+                     "tools/qualify_t10.py", "interop/tests/test_t10_review.py"):
+            with self.subTest(path=path):
+                result = ci_changes.classify([path])
+                self.assertTrue(result.python)
+                self.assertFalse(result.cpp)
+                self.assertFalse(result.core_tests)
+                self.assertFalse(result.interop)
+
     def test_t01_inputs_select_binary_compatibility(self) -> None:
         for path in (
             "cmake/public-symbols.txt",

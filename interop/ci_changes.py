@@ -31,6 +31,10 @@ PROVERIF_TOOLING_FILES = {
 PYTHON_TOOLING_FILES = {
     "tools/qualify_t08.py",
     "interop/tests/test_t08_budget.py",
+    "tools/qualify_t09.py",
+    "interop/tests/test_t09_release.py",
+    "tools/qualify_t10.py",
+    "interop/tests/test_t10_review.py",
     "tools/mobile_configure.py",
     "interop/tests/test_mobile_configure.py",
     "tools/check_dco.py",
@@ -54,6 +58,14 @@ PYTHON_TOOLING_FILES = {
     "interop/tests/test_sign_github_release.py",
     "interop/tests/test_monotonic_clock_contract.py",
     "tools/tests/test_action_pins.py",
+}
+# interop/run_t06_interop.py and tests/package_consumer/t07 compile the bridge
+# example and drive it through the helpers in its Python test.
+BRIDGE_QUALIFICATION_FILES = {
+    "examples/srt_udp_bridge.cpp",
+    "examples/peer_session.hpp",
+    "examples/demo_fec.hpp",
+    "examples/test_udp_bridge.py",
 }
 # The macOS batch driver is only executed by the macOS Release and Debug test
 # steps. Its unit tests mock ctest, so a change must also run those jobs.
@@ -1223,6 +1235,12 @@ def classify(
                         "examples/peer_session.hpp", "examples/peer_session.schema.json",
                         "examples/test_peer_auth_grants.py", "examples/test_peer_auth_rotation.py"):
                 change_set.experimental = True
+            # T06 and T07 build the bridge from these files and parse its output.
+            if path in BRIDGE_QUALIFICATION_FILES:
+                change_set.experimental = True
+                change_set.experimental_interop = True
+                change_set.aead_platform = True
+                change_set.openssl_floor = True
             if path == "examples/peer_session.schema.json":
                 change_set.python = True
                 continue
