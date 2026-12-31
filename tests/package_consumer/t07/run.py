@@ -36,11 +36,18 @@ class Package:
     app: Path
     library: Path
     enabled: bool
+    provider_bin: Path | None = None
 
     def env(self):
         env = os.environ.copy()
         variable = {"darwin": "DYLD_LIBRARY_PATH", "win32": "PATH"}.get(sys.platform, "LD_LIBRARY_PATH")
-        env[variable] = os.pathsep.join(filter(None, (str(self.library.parent), env.get(variable))))
+        # Windows runners can also have libcrypto on PATH via Git or other tools.
+        search = [str(self.library.parent)]
+        if self.provider_bin:
+            search.append(str(self.provider_bin))
+        if env.get(variable):
+            search.append(env[variable])
+        env[variable] = os.pathsep.join(search)
         env["T07_LIBRARY"] = str(self.library)
         return env
 
@@ -85,12 +92,19 @@ def install(work, mode, backend, args, *, reject=False):
     app, library = map(Path, (consumer / "paths-Release.txt").read_text().splitlines())
     if not library.resolve().is_relative_to(prefix.resolve()):
         raise RuntimeError("consumer selected a library outside the installation")
-    package = Package(app, library, enabled)
+    provider_bin = None
+    if sys.platform == "win32" and backend == "openssl":
+        include = re.search(r"^OPENSSL_INCLUDE_DIR:PATH=(.+)$", cache, re.MULTILINE)
+        if not include:
+            raise RuntimeError("missing configured OpenSSL include directory")
+        provider_bin = Path(include[1]).parent / "bin"
+    package = Package(app, library, enabled, provider_bin)
     provider = package.probe(package)
     if backend == "openssl":
-        configured = re.search(r'Found OpenSSL: .*?version "([0-9.]+)"', result.stdout)
+        configured = re.search(r'Found OpenSSL: .*?version "([0-9.]+)"', " ".join(result.stdout.split()))
         if not configured or not provider.startswith("OpenSSL " + configured[1] + " "):
-            raise RuntimeError("loaded OpenSSL version does not match configuration")
+            expected = configured[1] if configured else "unknown"
+            raise RuntimeError(f"OpenSSL mismatch: configured {expected}, loaded {provider or 'unknown'}")
     elif provider:
         raise RuntimeError("unexpected OpenSSL runtime in BCrypt package")
     return package, dict(backend=backend, provider=provider or "Windows BCrypt " + platform.version(),
