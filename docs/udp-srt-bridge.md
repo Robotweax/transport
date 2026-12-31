@@ -255,18 +255,58 @@ checks the exact suite and verified `..._PEER_KEY_ID`. With a grant file it
 also compares the peer, operation and `SRTO_STREAMID` before opening the UDP
 relay or printing `CONNECTED`. A successful check prints `peer_authorized=true`
 and omits the key ID. Grant failure stops the bridge. Transient reconnects
-reuse the selected policy and repeat the checks. Restart to apply grant
-changes to active sessions. Omitting the grant flag selects pin-only behavior.
+reload the pins and grant and repeat the checks. Omitting the grant flag
+selects pin-only behavior.
 
 To reproduce the T02 matrix with a Release build, enable tests, examples,
 tools and PQC with `BUILD_SHARED_LIBS=OFF`. Build the two targets above and run
 `ctest --test-dir "$bin" -V -R peer_auth_v2_grants`. Each JSON line records
 UDP input attempts, observed output datagrams and local session records.
-Matched cases require ten
-intact datagrams each. Every refusal requires zero output. The provider case
+Matched cases require ten intact datagrams each. Every refusal requires zero output. The provider case
 loads only the OpenSSL null provider in one child and may fail as early as
 socket creation. These are local application checks. Mixed-release and
 release-candidate qualification remain separate.
+
+### Rotate and revoke access
+
+The transport checks pins during setup. The bridge enforces the application
+grant for the life of each strict connection. Take both steps when withdrawing
+access. Updating a pin file alone does not close an established session.
+
+1. Authenticate a new `sim-binding-set-2` bundle through your provisioning
+   channel. During overlap include both pins. Publish the bundle by atomic
+   replacement, then start a new listener or allow the bridge to reconnect.
+   The bridge reads trust files when configuring a new socket. A listening
+   socket already waiting for a peer keeps its original pins.
+2. Stage a grant for the replacement's exact peer ID, operation and stream.
+   Each bridge permits one grant. For simultaneous service use a separate
+   bridge instance and grant path for the replacement.
+3. Remove the old grant or atomically replace it with a different grant to
+   end the old route. The bridge rechecks the local file at one-second
+   intervals before forwarding and on idle polls. A missing, unreadable,
+   malformed or mismatched grant ends the process with an authorization
+   refusal, even with `--reconnect on`. It never transfers the live session
+   to a different identity. Allow for scheduling, file I/O and blocking
+   socket calls. Data already queued may still arrive.
+4. Publish the next bundle with the old pin removed and revoked. Restart
+   any listener still using the previous bundle. Keep the current generation
+   in trusted persistent storage. The bridge does not remember earlier
+   generations across restarts. Enforce rollback protection and withdraw
+   grants at policy expiry in the provisioning service.
+
+Use protected local regular files. Each grant read is limited to 1 KiB
+and runs synchronously. A slow filesystem can stall forwarding.
+
+To reproduce T04, enable PQC, examples, tools and tests in a static Release
+build. Build `robotweax_srt_udp_bridge`, `robotweax_srt_peer_auth_keygen`,
+`robotweax_srt_peer_auth_v2_runtime_tests` and
+`robotweax_srt_peer_auth_v2_live_tests`, then run
+`ctest --test-dir "$bin" -V -R 'peer_auth_v2_(rotation|runtime_tests|live_tests)'`.
+The rotation fixture uses temporary synthetic identities for both suites.
+It logs UTC timestamps, outcomes and datagram counts without key material.
+The native live test simulates an unavailable hardware callback after
+replacing a valid software credential. Physical device qualification is
+separate.
 
 ## Optional experimental P-256 peer authentication
 
