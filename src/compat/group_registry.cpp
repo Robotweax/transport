@@ -1889,8 +1889,8 @@ void GroupRegistry::note_io_result(SRTSOCKET group,
         *record, group_generation, socket, member_generation, state, result);
 }
 
-bool GroupRegistry::has_existing_mirror(
-    SRTSOCKET listener, SRTSOCKET peer_group, SRT_GROUP_TYPE type,
+bool GroupRegistry::has_existing_mirror(SRTSOCKET listener,
+    SRTSOCKET peer_group, SRT_GROUP_TYPE type,
     handshake_detail::PeerInstance instance) noexcept
 {
     if (listener < 0 || is_group_handle(listener)
@@ -1909,8 +1909,7 @@ bool GroupRegistry::has_existing_mirror(
         if (!record->closed && record->opened
             && record->category == GroupCategory::bonding
             && record->type == type && record->peer_group == peer_group
-            && record->mirror_instance == instance
-            && !record->members.empty()
+            && record->mirror_instance == instance && !record->members.empty()
             && ((scope != 0U && record->mirror_bond_scope == scope)
                 || (scope == 0U && record->mirror_bond_scope == 0U
                     && record->mirror_listener == listener)))
@@ -1988,7 +1987,8 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
         }
         const bool peer_auth_group_bound =
             extensions.has_value() && extensions->peer_auth_group_bound;
-        const auto instance = extensions ? extensions->peer_instance : std::nullopt;
+        const auto instance =
+            extensions ? extensions->peer_instance : std::nullopt;
         const auto same_mirror_scope = [&](const GroupRecord& record) {
             return !record.closed
                 && ((bond_scope != 0U && record.mirror_bond_scope == bond_scope)
@@ -2091,8 +2091,7 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
                     || is_authoritative_mirror(*record)) {
                     continue;
                 }
-                if (record->mirror_instance != instance
-                    || record->type != type
+                if (record->mirror_instance != instance || record->type != type
                     || record->member_native_options.experimental_acp1()
                         != listener_native_options.experimental_acp1()
                     || record->admission_domain != admission_domain

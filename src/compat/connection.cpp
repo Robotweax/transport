@@ -6849,8 +6849,7 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                         static_cast<SRTSOCKET>(listener_socket_id),
                         static_cast<SRTSOCKET>(
                             conclusion.group_membership.group_id),
-                        type,
-                        admission.conclusion.peer_instance);
+                        type, admission.conclusion.peer_instance);
                 if (!dispatch_candidate && !existing_bonding) {
                     reject_full_backlog();
                     return fail_accept(SRT_EASYNCRCV);
@@ -6902,8 +6901,7 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                     static_cast<SRTSOCKET>(listener_socket_id),
                     static_cast<SRTSOCKET>(
                         conclusion.group_membership.group_id),
-                    type,
-                    admission.conclusion.peer_instance)) {
+                    type, admission.conclusion.peer_instance)) {
                 reject_full_backlog();
                 return fail_accept(SRT_EASYNCRCV);
             }

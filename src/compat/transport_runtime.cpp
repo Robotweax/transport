@@ -1594,7 +1594,8 @@ void DatagramChannel::dispatch(const PacketView& packet,
     if (packet.kind == PacketKind::control
         && packet.control.type == ControlType::handshake) {
         handshake_detail::PeerInstance instance;
-        const auto decoded = handshake_detail::decode_listener_datagram(datagram, instance);
+        const auto decoded =
+            handshake_detail::decode_listener_datagram(datagram, instance);
         if (!decoded) {
             return;
         }

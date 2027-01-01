@@ -650,8 +650,8 @@ public:
     // Non-authorizing, allocation-free preflight for a full listener. Only
     // existing live bonding mirrors in this listener/bond qualify; callback
     // domain and extension checks still apply during prepare_mirror.
-    [[nodiscard]] bool has_existing_mirror(
-        SRTSOCKET listener, SRTSOCKET peer_group, SRT_GROUP_TYPE type,
+    [[nodiscard]] bool has_existing_mirror(SRTSOCKET listener,
+        SRTSOCKET peer_group, SRT_GROUP_TYPE type,
         handshake_detail::PeerInstance instance = std::nullopt) noexcept;
     [[nodiscard]] bool prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
         SRT_GROUP_TYPE type, std::uint32_t initial_sequence,

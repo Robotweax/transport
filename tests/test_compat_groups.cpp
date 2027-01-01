@@ -10734,8 +10734,8 @@ TEST(compat_group_registry_peer_instance_isolation)
         second.peer_instance->back() = std::byte {1};
         const GroupRegistry::MirrorExtensions legacy;
         const auto prepare = [&](const auto& ext, auto& result) {
-            return registry.prepare_mirror(listener, SRTGROUP_MASK | 77,
-                type, 91U, result, 0U, ext);
+            return registry.prepare_mirror(
+                listener, SRTGROUP_MASK | 77, type, 91U, result, 0U, ext);
         };
         GroupRegistry::MirrorDescription original, joined;
         REQUIRE(prepare(first, original));

@@ -157,7 +157,8 @@ HandshakeDatagramDecodeResult handshake_detail::decode_listener_datagram(
             message.extension_parameters = parameters.parameters;
             // Keep the installed handshake structures and outbound encoding
             // unchanged. Only the listener needs the two appended HSREQ words.
-            if (message.extension_type == HandshakeExtensionType::handshake_request
+            if (message.extension_type
+                    == HandshakeExtensionType::handshake_request
                 && decoded.extension.content.size()
                     >= handshake_extension_content_size + instance_size) {
                 auto& bytes = instance.emplace();
