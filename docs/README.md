@@ -1,7 +1,7 @@
 # Robotweax Transport documentation
 
 This directory contains the public documentation for building, integrating,
-operating, and evaluating Robotweax Transport 1.0.1.
+operating, and evaluating Robotweax Transport 1.1.0.
 It is written for application
 developers and transport integrators using the installed public API.
 
@@ -212,7 +212,7 @@ releases.
 - [Project changelog](../CHANGELOG.md)
 
 Robotweax release numbers, the shared-library ABI, the compatible SRT API
-value, and the wire handshake generation are independent. For 1.0.1, the ABI
+value, and the wire handshake generation are independent. For 1.1.0, the ABI
 line is 1, the default public API and `srt_getversion()` value are 1.5.7,
 and supported connection establishment uses HSv5.
 

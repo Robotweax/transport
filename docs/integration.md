@@ -1,6 +1,6 @@
 # Integration guide
 
-This guide describes the stable integration API of Robotweax Transport 1.0.1.
+This guide describes the stable integration API of Robotweax Transport 1.1.0.
 It assumes the library has been installed or provided through a package built
 as described in [Building and installing](building.md).
 
@@ -35,7 +35,7 @@ native packet/options boundary, not a replacement for the socket API.
 
 These values describe different things:
 
-- Robotweax release: 1.0.1;
+- Robotweax development version: 1.1.0;
 - shared-library ABI: 1;
 - default compatible API and `srt_getversion()`: 1.5.7;
 - connection establishment: HSv5.

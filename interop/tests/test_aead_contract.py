@@ -20,7 +20,7 @@ HISTORICAL_ABI_PATH = ROOT / "cmake" / "abi" / "robotweax-srt-0.1.0.txt"
 FROZEN_0_2_0_ABI_PATH = (
     ROOT / "cmake" / "abi" / "robotweax-srt-0.2.0.txt"
 )
-CURRENT_PROJECT_VERSION = "1.0.1"
+CURRENT_PROJECT_VERSION = "1.1.0"
 FROZEN_0_3_0_ABI_PATH = ROOT / "cmake/abi/robotweax-srt-0.3.0.txt"
 PREVIOUS_ABI_PATH = ROOT / "cmake" / "abi" / "robotweax-srt-0.2.8.txt"
 CURRENT_ABI_PATH = (
@@ -228,7 +228,7 @@ class AeadContractTests(unittest.TestCase):
             (ROOT / "cmake/abi/robotweax-srt-1.0.0.txt").read_bytes(), symbols
         )
 
-    def test_release_1_0_1_preserves_the_1_0_0_exports(self):
+    def test_1_x_snapshots_preserve_the_1_0_0_exports(self):
         symbols = (ROOT / "cmake/abi/robotweax-srt-1.0.0.txt").read_bytes()
         self.assertEqual(
             (ROOT / "cmake/abi/robotweax-srt-1.0.1.txt").read_bytes(), symbols

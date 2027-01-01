@@ -1,6 +1,7 @@
 """Release docs must match the installed product before costly qualification."""
 import importlib.util
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -26,5 +27,12 @@ class ReleaseDocumentationTests(unittest.TestCase):
             notes.unlink()
             self.assertTrue(checker.validate_release(root, "0.3.1"))
 
-    def test_current_source_documentation_is_finished_and_version_matched(self):
-        self.assertEqual(checker.validate_release(ROOT, "1.0.1"), [])
+    def test_source_documentation_and_header_match_cmake(self):
+        project = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        version = re.search(r"project\(robotweax_srt VERSION ([0-9.]+)", project).group(1)
+        self.assertEqual(checker.validate_release(ROOT, version), [])
+        header = (ROOT / "include/srt/version.h").read_text(encoding="utf-8").splitlines()
+        self.assertIn(f'#define ROBOTWEAX_SRT_VERSION_STRING "{version}"', header)
+        for field, number in zip(("MAJOR", "MINOR", "PATCH"), version.split(".")):
+            self.assertIn(f"#define ROBOTWEAX_SRT_VERSION_{field} {number}", header)
+        self.assertIn('#define SRT_VERSION_STRING "1.5.7"', header)

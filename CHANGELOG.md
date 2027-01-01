@@ -6,7 +6,17 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+The 1.1.0 development build retains shared-library ABI 1, all 97 public
+C exports and SRT API 1.5.7. See the [migration notes](docs/release-notes-1.1.0.md)
+for qualification requirements.
+
 ### Added
+
+- The UDP bridge can enforce per-stream grants and recheck them during
+  active v2 sessions. A reconnecting listener with a valid local grant
+  can refuse an ungranted peer and resume listening.
+- Bridge and RTP gateway session reports distinguish the requested profile
+  from observed peer verification and control protection.
 
 - Added `ROBOTWEAX_SRT_INSTALL_DOCS` (default `ON`). FreeBSD's `DOCS` option
   now controls whether CMake installs guides, examples and compatibility
