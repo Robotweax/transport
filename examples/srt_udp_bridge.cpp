@@ -901,7 +901,7 @@ void configure_peer_auth_v2(SRTSOCKET socket, const Configuration& c)
     }
 }
 
-[[nodiscard]] std::string verify_v2_peer(
+[[nodiscard]] std::array<unsigned char, 32> verify_v2_peer(
     SRTSOCKET socket, const Configuration& c)
 {
     std::int32_t suite = 0;
@@ -925,32 +925,7 @@ void configure_peer_auth_v2(SRTSOCKET socket, const Configuration& c)
         }
         throw std::runtime_error("cannot verify connected peer-auth v2 peer");
     }
-    if (c.peer_auth_grant_file.empty()) {
-        return {};
-    }
-
-    // SRTO_STREAMID is the caller's request on the accepted socket. Compare
-    // the full returned length, including any embedded NUL, never a prefix.
-    std::array<char, 513> stream {};
-    int size = static_cast<int>(stream.size());
-    if (srt_getsockflag(socket, SRTO_STREAMID, stream.data(), &size) != 0
-        || size <= 0 || size >= static_cast<int>(stream.size())
-        || !std::all_of(stream.begin(), stream.begin() + size, [](char ch) {
-               return ch >= '!' && ch <= '~';
-           })) {
-        if (srt_getsockstate(socket) != SRTS_CONNECTED) {
-            throw TransportFailure("SRT disconnected", SRT_ECONNLOST);
-        }
-        // On an accepted socket the Stream ID is the remote caller's request.
-        if (c.listener) {
-            throw PeerNotGranted("peer-auth v2 requires a valid Stream ID");
-        }
-        throw std::runtime_error("peer-auth v2 requires a valid Stream ID");
-    }
-    // One exact grant, expressed from the remote peer's perspective.
-    return to_hex_lower(peer.data(), peer.size())
-        + (c.sender ? " subscribe " : " publish ")
-        + std::string(stream.data(), static_cast<std::size_t>(size));
+    return peer;
 }
 
 // True for one well-formed grant line that carries this bridge's operation.
@@ -972,12 +947,7 @@ void configure_peer_auth_v2(SRTSOCKET socket, const Configuration& c)
            });
 }
 
-// `admission` is the first check of a new connection. Only there can a valid
-// local grant for another peer or stream refuse the remote peer alone. A
-// missing, unreadable or malformed file, a grant for the wrong operation, and
-// any change under a live session remain terminal.
-void require_grant(
-    const Configuration& c, std::string_view expected, bool admission)
+[[nodiscard]] std::string read_grant(const Configuration& c)
 {
     const auto raw = read_credential_file(
         c.peer_auth_grant_file, 1024U, "peer-auth v2 grant");
@@ -987,15 +957,46 @@ void require_grant(
     } else if (grant.ends_with('\n')) {
         grant.pop_back();
     }
-    if (grant == expected) {
-        return;
+    if (!grants_operation(grant, c.sender ? " subscribe " : " publish ")) {
+        throw std::runtime_error("peer-auth v2 grant denied");
     }
-    if (admission
-        && grants_operation(grant, c.sender ? " subscribe " : " publish ")) {
+    return grant;
+}
+
+[[nodiscard]] std::string admit_peer(SRTSOCKET socket, const Configuration& c,
+    const std::array<unsigned char, 32>& peer)
+{
+    // Only a valid local grant permits a listener to retry a remote refusal.
+    // Check it even when the caller supplied no usable Stream ID.
+    const auto grant = read_grant(c);
+    // SRTO_STREAMID is the caller's request on the accepted socket. Compare
+    // the full returned length, including any embedded NUL, never a prefix.
+    std::array<char, 513> stream {};
+    int size = static_cast<int>(stream.size());
+    if (srt_getsockflag(socket, SRTO_STREAMID, stream.data(), &size) != 0
+        || size <= 0 || size >= static_cast<int>(stream.size())
+        || !std::all_of(stream.begin(), stream.begin() + size, [](char ch) {
+               return ch >= '!' && ch <= '~';
+           })) {
+        if (srt_getsockstate(socket) != SRTS_CONNECTED) {
+            throw TransportFailure("SRT disconnected", SRT_ECONNLOST);
+        }
+        // On an accepted socket the Stream ID is the remote caller's request.
+        if (c.listener) {
+            throw PeerNotGranted("peer-auth v2 requires a valid Stream ID");
+        }
+        throw std::runtime_error("peer-auth v2 requires a valid Stream ID");
+    }
+    // One exact grant, expressed from the remote peer's perspective.
+    const auto expected = to_hex_lower(peer.data(), peer.size())
+        + (c.sender ? " subscribe " : " publish ")
+        + std::string(stream.data(), static_cast<std::size_t>(size));
+    if (grant != expected) {
         throw PeerNotGranted("peer-auth v2 grant denied");
     }
-    throw std::runtime_error("peer-auth v2 grant denied");
+    return expected;
 }
+
 #endif
 #endif
 
@@ -1328,20 +1329,24 @@ void relay(SRTSOCKET srt, const Configuration& c, ConnectionHistory& history,
     std::string expected_grant;
     if (is_peer_auth_v2(c.peer_auth)) {
         history.stage = "authentication";
-        expected_grant = verify_v2_peer(srt, c);
+        const auto identity = verify_v2_peer(srt, c);
+        if (!c.peer_auth_grant_file.empty()) {
+            history.stage = "authorization";
+            expected_grant = admit_peer(srt, c, identity);
+        }
     }
-    auto next_check = Clock::now();
-    bool admitted = false;
+    auto next_check = Clock::now() + std::chrono::seconds {1};
     const auto refresh_grant = [&] {
         if (!expected_grant.empty() && Clock::now() >= next_check) {
             history.stage = "authorization";
-            require_grant(c, expected_grant, !admitted);
-            admitted = true;
+            if (read_grant(c) != expected_grant) {
+                // Withdrawal under a live session is always terminal.
+                throw std::runtime_error("peer-auth v2 grant denied");
+            }
             history.stage = nullptr;
             next_check = Clock::now() + std::chrono::seconds {1};
         }
     };
-    refresh_grant();
 #else
     const auto refresh_grant = [] { };
 #endif
@@ -1638,6 +1643,11 @@ int run(const Configuration& c, ConnectionHistory& history)
             if (stopping) {
                 history.report(c, "disconnected", "none");
                 break;
+            }
+            // Loss before publication is a setup failure, even if noticed
+            // during identity or grant checks. Keep live disconnects intact.
+            if (history.stage != nullptr && error.code == SRT_ECONNLOST) {
+                history.stage = "setup";
             }
             if (!history.disconnected) {
                 history.disconnected = Clock::now();

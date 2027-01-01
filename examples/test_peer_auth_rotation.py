@@ -83,7 +83,8 @@ def qualify(demo: Path, keygen: Path, root: Path, suite: str) -> None:
                         *common, "--peer-auth-key-file", str(root / "listener.key"),
                         "--peer-auth-trusted-file", str(trust),
                         "--peer-auth-grant-file", str(rx_grant)]
-            if case in ("refresh", "revoke-rx", "overlap-ungranted", "setup-drop"):
+            if (case in ("refresh", "revoke-rx", "overlap-ungranted", "setup-drop")
+                    or case.startswith("no-stream-")):
                 listener += ["--reconnect", "on", "--reconnect-delay-ms", "500"]
             peers: list[Peer] = []
             stack.callback(close_peers, peers)
@@ -93,11 +94,13 @@ def qualify(demo: Path, keygen: Path, root: Path, suite: str) -> None:
                 peers.append(peer)
                 return peer
 
-            def caller(identity: str) -> Peer:
+            def caller(identity: str, *, with_stream: bool = True) -> Peer:
+                options = (["--stream-id", STREAM, "--peer-auth-grant-file", str(tx_grant)]
+                           if with_stream else [])
                 return start([str(demo), "send", "--udp-port", str(address[1]),
-                              *common, "--stream-id", STREAM, "--peer-auth-key-file",
+                              *common, *options, "--peer-auth-key-file",
                               str(root / f"{identity}.key"), "--peer-auth-trusted-file",
-                              str(root / "listener.pub"), "--peer-auth-grant-file", str(tx_grant)])
+                              str(root / "listener.pub")])
 
             def transfer(sender: Peer, marker: int) -> None:
                 for peer in (sender, receiver):
@@ -142,7 +145,27 @@ def qualify(demo: Path, keygen: Path, root: Path, suite: str) -> None:
                 return
             receiver.wait_for("READY")
             incoming.close()
-            if case == "overlap-ungranted":
+            if case.startswith("no-stream-"):
+                # The caller uses pins only. Its missing Stream ID must not
+                # hide a bad local grant on the reconnecting listener.
+                if case == "no-stream-missing":
+                    rx_grant.unlink()
+                elif case == "no-stream-malformed":
+                    publish(rx_grant, b"invalid\n")
+                elif case == "no-stream-operation":
+                    grant(rx_grant, name, "subscribe")
+                leaver = caller(name, with_stream=False)
+                if case != "no-stream-valid":
+                    refused(receiver, "rx", "authorization")
+                    if any(line.startswith("CONNECTED") for line in receiver.lines):
+                        raise AssertionError(f"{case}: published a connection")
+                    verify_silence(0.2)
+                    record(case, "terminal-local-denial", delivered=0)
+                    return
+                receiver.wait_for("REFUSED")
+                leaver.close()
+                receiver.wait_for("READY")
+            elif case == "overlap-ungranted":
                 # Both pins are trusted and only `name` holds the grant. The
                 # other publisher may cost one attempt, never the route.
                 intruder = caller("old")
@@ -192,19 +215,24 @@ def qualify(demo: Path, keygen: Path, root: Path, suite: str) -> None:
                 if [r["attempt"] for r in live] != [1, 2]:
                     raise AssertionError("listener did not refresh on the next attempt")
                 record(case, "replacement-authorized", attempt=2, delivered=1)
-            elif case == "overlap-ungranted":
+            elif case in ("overlap-ungranted", "no-stream-valid"):
                 events = session_records(receiver, "rx")
                 refusals = [(r["attempt"], r["refusal"]) for r in events
                             if r["state"] == "refused"]
                 live = [r["attempt"] for r in events if r["state"] == "connected"]
                 if refusals != [(1, "authorization")] or live != [2]:
-                    raise AssertionError("ungranted pin was not refused before the granted peer")
+                    raise AssertionError(f"{case}: expected refusal then admission")
                 record(case, "ungranted-refused-then-authorized", attempt=2, delivered=1)
             elif case == "setup-drop":
-                session_records(receiver, "rx")
+                events = session_records(receiver, "rx")
+                # An observed connection may disconnect normally. If the
+                # caller left before observation, only setup can be refused.
+                refusals = [r["refusal"] for r in events if r["state"] == "refused"]
+                if any(reason != "setup" for reason in refusals):
+                    raise AssertionError("setup loss misclassified as a peer refusal")
                 if any(line.startswith("ERROR") for line in receiver.lines):
                     raise AssertionError("listener reported a fatal error after a setup drop")
-                record(case, "served-after-setup-drops", delivered=1)
+                record(case, "served-after-setup-drops", setup_refusals=len(refusals), delivered=1)
             elif case in ("revoke-rx", "revoke-tx"):
                 # Exercise a refresh with unchanged rights before withdrawal.
                 grant(rx_grant, name, "publish")
@@ -236,6 +264,8 @@ def qualify(demo: Path, keygen: Path, root: Path, suite: str) -> None:
     run("overlap-new", "new", overlap)
     run("overlap-ungranted", "new", overlap)
     run("setup-drop", "new", overlap)
+    for grant_state in ("missing", "malformed", "operation", "valid"):
+        run(f"no-stream-{grant_state}", "new", overlap)
     run("revoked-pin", "old", current)
     run("unlisted", "other", current)
     run("restart", "new", current)
