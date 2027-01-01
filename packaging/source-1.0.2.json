@@ -1,0 +1,13 @@
+{
+  "version": "1.0.2",
+  "tag": "v1.0.2",
+  "abi": "1",
+  "compatible_api": "1.5.7",
+  "commit": "fdc6715eb6fd4dab72270f6f66959ffffe71c529",
+  "url": "https://github.com/Robotweax/transport/archive/fdc6715eb6fd4dab72270f6f66959ffffe71c529.tar.gz",
+  "bytes": 4504493,
+  "sha256": "8d70797824bd81e1a2bbd4c6a6dbb3d848ec952107169993f44d20460939307a",
+  "sha512": "7a65858031a4b08aa9fce1b62c9e4c4a3697ed3b499c0ea0225d0569676ff44494bebf8f6a3eb822e99bc04eb1b638d8fdbae5c31eecff8d15291490adaa41ec",
+  "tracked_regular_files_verified": 1176,
+  "executable_bits_verified": true
+}

@@ -17,7 +17,7 @@ case "$docs" in
   *) echo "Expected DOCS to be ON or OFF" >&2; exit 1 ;;
 esac
 
-test "$(sha256 -q "$source_archive")" = bd628a2ef245bdbf0c61d692040be05f2acab93048220afb7fa471f2bb6bbb4d
+test "$(sha256 -q "$source_archive")" = 8d70797824bd81e1a2bbd4c6a6dbb3d848ec952107169993f44d20460939307a
 
 export ASSUME_ALWAYS_YES=yes
 pkg install -y git-lite cmake-core ninja pkgconf portlint
@@ -37,7 +37,7 @@ cd /usr/ports/net/robotweax-srt
 # What ports reviewers run first; FATAL findings fail the job.
 portlint -AC
 
-# The port fetches the v-tag archive from GitHub itself (distinfo pins it).
+# The port fetches the commit archive from GitHub itself (distinfo pins it).
 # Compare file contents and Git executable modes with the pinned commit archive.
 make BATCH=yes checksum extract
 mkdir -p /tmp/pinned-source
@@ -55,7 +55,7 @@ package=$(make -V WRKDIR_PKGFILE)
 if [ "$docs" = ON ]; then
   mkdir -p "$out"
   abi=$(pkg config ABI | tr ':' '\n' | sed -n '2p;3p' | paste -sd- -)
-  cp "$package" "$out/robotweax-srt-1.0.1-freebsd$abi.pkg"
+  cp "$package" "$out/robotweax-srt-1.0.2-freebsd$abi.pkg"
 fi
 
 pkg add "$package"
@@ -74,7 +74,7 @@ else
 fi
 echo "DOCS=$docs installed files under $docdir: $(find "$docdir" -type f | wc -l)"
 pkg_version=$(pkg-config --modversion robotweax-srt)
-test "$pkg_version" = 1.0.1
+test "$pkg_version" = 1.0.2
 test "$(pkg-config --variable=libdir robotweax-srt)" -ef /usr/local/lib
 osversion=$(uname -U)
 expect_pqc=OFF
