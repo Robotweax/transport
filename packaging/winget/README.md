@@ -47,6 +47,11 @@ would do rather than calling it.
 
 ## Submitting
 
+Both packages are published in
+[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs/tree/master/manifests/r/Robotweax/TransportSDK),
+starting with version 1.0.1. Every later release needs its own submission, with
+one pull request per package.
+
 Nothing here submits to WinGet. Submitting opens a pull request in
 `microsoft/winget-pkgs` under the submitter's GitHub account, and Microsoft
 validates and reviews it. After the workflow succeeds, download the

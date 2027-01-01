@@ -141,6 +141,22 @@ cmake --install build-install --prefix "$PWD/stage"
 See [Building and installing](docs/building.md) for shared libraries, build
 options, platform notes, and troubleshooting.
 
+### Install the Windows SDK with WinGet
+
+The latest published Windows SDK is available from WinGet. Choose a
+cryptographic backend:
+
+```powershell
+winget install Robotweax.TransportSDK.OpenSSL
+winget install Robotweax.TransportSDK.BCrypt
+```
+
+You can install both side by side. Each contains headers, static libraries for
+Win32, x64 and Arm64, and MSBuild properties for Visual Studio projects. Only
+the OpenSSL package includes post-quantum peer authentication. See the
+[Windows SDK guide](https://github.com/Robotweax/transport/blob/main/packaging/windows/README.md#installing-the-sdk)
+for project setup.
+
 ### Optional MPEG-TS Service Filter
 
 Standard builds include the [MPEG-TS Service Filter](docs/packet-filter.md).
