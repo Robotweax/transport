@@ -3,6 +3,8 @@
 #include "compat/ag1_receive_observations.hpp"
 #pragma once
 
+#include "peer_instance.hpp"
+
 #include "robotweax/srt/codec.hpp"
 #include "robotweax/srt/connection_group.hpp"
 #include "robotweax/srt/fec.hpp"
@@ -109,6 +111,7 @@ struct HandshakeRouteKeyHash {
 };
 
 struct HandshakeEnvelope {
+    handshake_detail::PeerInstance peer_instance {};
     HandshakeMessage message{};
     ControlHeader control{};
     IpEndpoint peer{};

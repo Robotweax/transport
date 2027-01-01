@@ -1593,7 +1593,8 @@ void DatagramChannel::dispatch(const PacketView& packet,
 {
     if (packet.kind == PacketKind::control
         && packet.control.type == ControlType::handshake) {
-        const auto decoded = decode_handshake_datagram(datagram);
+        handshake_detail::PeerInstance instance;
+        const auto decoded = handshake_detail::decode_listener_datagram(datagram, instance);
         if (!decoded) {
             return;
         }
@@ -1661,6 +1662,7 @@ void DatagramChannel::dispatch(const PacketView& packet,
         }
         if (inbox != nullptr) {
             HandshakeEnvelope envelope {
+                .peer_instance = instance,
                 .message = decoded.message,
                 .control = decoded.control,
                 .peer = peer,

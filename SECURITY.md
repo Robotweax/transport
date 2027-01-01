@@ -165,6 +165,20 @@ are unaffected. These bounds contain listener-local derivation work. They do
 not guarantee admission during a distributed flood or impose a process-wide
 limit across multiple listeners.
 
+### Bonded listener isolation
+
+Starting with 1.0.2, a listener rejects incompatible sender instances within
+an established bonded group. This applies to broadcast and backup groups.
+A sender-provided instance value can rule out a join. It cannot authenticate
+a peer. Legacy peers may omit this value, and different peers can present
+the same value.
+
+Authorize each member before admission. Keep independent trust domains on
+separate listeners or assign distinct `SRTO_ROBOTWEAX_GROUPDOMAIN` values
+from trusted application policy. A stream name alone is insufficient.
+Use separate listeners when independent groups with conflicting identifiers
+must operate concurrently. See the [1.0.2 release notes](docs/release-notes-1.0.2.md).
+
 ### Listener accept capacity
 
 Queued accepts and in-flight reservations share the configured backlog bound.

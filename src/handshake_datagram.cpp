@@ -6,6 +6,7 @@
 #include "robotweax/srt/handshake_extensions.hpp"
 
 #include "peer_authentication.hpp"
+#include "peer_instance.hpp"
 #include <array>
 #include <algorithm>
 
@@ -79,6 +80,14 @@ template <typename Message>
 HandshakeDatagramDecodeResult decode_handshake_datagram(
     std::span<const std::byte> datagram) noexcept
 {
+    handshake_detail::PeerInstance ignored;
+    return handshake_detail::decode_listener_datagram(datagram, ignored);
+}
+
+HandshakeDatagramDecodeResult handshake_detail::decode_listener_datagram(
+    std::span<const std::byte> datagram, PeerInstance& instance) noexcept
+{
+    instance.reset();
     const auto packet = decode_packet(datagram);
     if (!packet) {
         return {.error = packet.error};
@@ -146,6 +155,16 @@ HandshakeDatagramDecodeResult decode_handshake_datagram(
             message.has_handshake_extension = true;
             message.extension_type = decoded.extension.type;
             message.extension_parameters = parameters.parameters;
+            // Keep the installed handshake structures and outbound encoding
+            // unchanged. Only the listener needs the two appended HSREQ words.
+            if (message.extension_type == HandshakeExtensionType::handshake_request
+                && decoded.extension.content.size()
+                    >= handshake_extension_content_size + instance_size) {
+                auto& bytes = instance.emplace();
+                std::copy_n(decoded.extension.content.data()
+                        + handshake_extension_content_size,
+                    bytes.size(), bytes.begin());
+            }
         } else if (decoded.extension.type
                 == HandshakeExtensionType::key_material_request
             || decoded.extension.type

@@ -1890,7 +1890,8 @@ void GroupRegistry::note_io_result(SRTSOCKET group,
 }
 
 bool GroupRegistry::has_existing_mirror(
-    SRTSOCKET listener, SRTSOCKET peer_group, SRT_GROUP_TYPE type) noexcept
+    SRTSOCKET listener, SRTSOCKET peer_group, SRT_GROUP_TYPE type,
+    handshake_detail::PeerInstance instance) noexcept
 {
     if (listener < 0 || is_group_handle(listener)
         || !is_group_handle(peer_group)
@@ -1908,6 +1909,7 @@ bool GroupRegistry::has_existing_mirror(
         if (!record->closed && record->opened
             && record->category == GroupCategory::bonding
             && record->type == type && record->peer_group == peer_group
+            && record->mirror_instance == instance
             && !record->members.empty()
             && ((scope != 0U && record->mirror_bond_scope == scope)
                 || (scope == 0U && record->mirror_bond_scope == 0U
@@ -1986,6 +1988,7 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
         }
         const bool peer_auth_group_bound =
             extensions.has_value() && extensions->peer_auth_group_bound;
+        const auto instance = extensions ? extensions->peer_instance : std::nullopt;
         const auto same_mirror_scope = [&](const GroupRecord& record) {
             return !record.closed
                 && ((bond_scope != 0U && record.mirror_bond_scope == bond_scope)
@@ -2030,7 +2033,10 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
             // A peer-controlled group ID may not cross application
             // authorization domains or authenticated principals on the
             // same listener or bond.
-            if (record->group_bound_peer_auth != peer_auth_group_bound)
+            // Preserve a single authoritative mirror per scope and group.
+            // A sender hint may rule out a join, never authorize one.
+            if (record->mirror_instance != instance
+                || record->group_bound_peer_auth != peer_auth_group_bound)
                 return false;
             if (peer_auth_group_bound && extensions->peer_auth_policy_set
                 && (record->member_native_options.peer_authentication_required()
@@ -2085,7 +2091,8 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
                     || is_authoritative_mirror(*record)) {
                     continue;
                 }
-                if (record->type != type
+                if (record->mirror_instance != instance
+                    || record->type != type
                     || record->member_native_options.experimental_acp1()
                         != listener_native_options.experimental_acp1()
                     || record->admission_domain != admission_domain
@@ -2117,6 +2124,7 @@ bool GroupRegistry::prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
         prepared->replay_acknowledged_sequence = initial_sequence;
         prepared->next_receive_sequence = initial_sequence;
         prepared->peer_group = peer_group;
+        prepared->mirror_instance = instance;
         // A mirror is created for exactly one peer group.
         prepared->peer_group_confirmed = true;
         prepared->mirror_listener = listener;
