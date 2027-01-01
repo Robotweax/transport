@@ -1,9 +1,9 @@
 # FreeBSD port prototype
 
-`net/robotweax-srt` fetches the published Robotweax Transport `v1.0.1` tag
+`net/robotweax-srt` fetches the frozen Robotweax Transport 1.0.2 commit
 archive. The port pins its checksum in `distinfo`. Before applying patches,
 CI compares its contents and executable bits with the commit archive pinned
-in [the source manifest](../source-1.0.1.json).
+in [the source manifest](../source-1.0.2.json).
 
 The port installs the namespaced layout below `/usr/local`: headers in
 `include/robotweax-srt`, `librobotweax-srt.so.1`, the `RobotweaxSRT` CMake
@@ -22,7 +22,7 @@ CMake skips the `compat/`, `docs/` and `examples/` subdirectories under
 `share/doc/robotweax_srt`. The six top-level documents in `pkg-plist` and
 the ABI baselines are installed in both configurations.
 
-The 1.0.1 archive predates this option. Its port includes
+The 1.0.2 archive predates this option. Its port includes
 `net/robotweax-srt/files/patch-CMakeLists.txt` to backport the option.
 Remove that patch when updating to a source release that provides it.
 
@@ -39,7 +39,7 @@ disabled in separate guests. The script:
    `Templates`) from the quarterly branch named by `PORTS_BRANCH`
    (default `2026Q4`) and copies this port into it;
 3. runs `portlint -AC` (FATAL findings fail the job), lets the port fetch and
-   checksum its tag archive, compares file contents and Git executable modes
+   checksum its commit archive, compares file contents and Git executable modes
    with the pinned commit archive, then runs `stage`, `stage-qa`, `check-plist`
    and `package`;
 4. verifies the CMake option, installs the package, checks the installed
@@ -48,7 +48,7 @@ disabled in separate guests. The script:
    consumers, removes Robotweax and reruns the Haivision consumer.
 
 CI retains only the `DOCS=ON` package for each release as
-`robotweax-srt-1.0.1-freebsd<major>-amd64.pkg`. It installs with `pkg add`.
+`robotweax-srt-1.0.2-freebsd<major>-amd64.pkg`. It installs with `pkg add`.
 
 ## Before publication
 
