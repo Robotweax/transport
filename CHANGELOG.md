@@ -6,6 +6,17 @@ version returned by `srt_getversion()`.
 
 ## Unreleased
 
+## 1.0.2
+
+### Security
+
+- Bonded listeners now reject a join when the sender instance conflicts with
+  the established group. This prevents independent streams from sharing a
+  receive group in the affected configuration. Existing members continue
+  receiving data. See the [upgrade guidance](docs/release-notes-1.0.2.md).
+- Shared-library ABI 1, all 97 public C symbols and the compatible SRT 1.5.7
+  API remain unchanged.
+
 ## 1.0.1
 
 ### Fixed

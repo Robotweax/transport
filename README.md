@@ -18,7 +18,7 @@ depending on implementation-specific C++ internals.
 
 ## Release status
 
-Version **1.0.1** continues shared-library ABI line `1` (`SOVERSION=1`,
+Version **1.0.2** continues shared-library ABI line `1` (`SOVERSION=1`,
 `SameMajorVersion` CMake package compatibility, drop-in binary compatible with
 `1.0.0`) under the active [stability policy](docs/stability-policy.md). It
 preserves all 97 exported C symbols and frozen public struct layouts, and
@@ -37,13 +37,13 @@ includes:
 - transport, group, C API, and release-signing hardening fixes.
 
 Connection group admission remains disabled by default on listeners. See the
-[1.0.1 release notes](docs/release-notes-1.0.1.md) and
+[1.0.2 release notes](docs/release-notes-1.0.2.md) and
 [1.0.0 release notes](docs/release-notes-1.0.0.md) for details, including the
 [scope of the security review](docs/release-notes-1.0.0.md#security-audit-and-release-scope).
 
-| Axis | Robotweax Transport 1.0.1 |
+| Axis | Robotweax Transport 1.0.2 |
 | --- | --- |
-| Project release | `1.0.1` |
+| Project release | `1.0.2` |
 | Shared-library ABI | `1` |
 | Default public API target | SRT `1.5.7` |
 | `srt_getversion()` | `1.5.7` |
@@ -60,7 +60,7 @@ Rebuild applications and dependencies when upgrading from pre-1.0 ABI line `0.5`
 to ABI line `1`. From `1.0.0`, every `1.x` release maintains binary drop-in
 compatibility on ABI line `1` under the
 [stability policy](docs/stability-policy.md). See the
-[1.0.1 release notes](docs/release-notes-1.0.1.md),
+[1.0.2 release notes](docs/release-notes-1.0.2.md),
 [1.0.0 release notes](docs/release-notes-1.0.0.md), and
 [0.1-to-0.2 migration guide](docs/migration-0.2.md).
 
