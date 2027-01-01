@@ -1,5 +1,8 @@
 # Compatibility status
 
+The 1.1.0 development build is undergoing [separate qualification](release-notes-1.1.0.md).
+The results below apply to the published 1.0.1 baseline.
+
 This document describes the public compatibility boundary of Robotweax Transport
 1.0.1. A listed capability is part of the supported boundary only for the
 roles, transport mode, address family, and encryption profile stated here.

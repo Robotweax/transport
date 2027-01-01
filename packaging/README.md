@@ -1,5 +1,28 @@
 # Package manager recipes
 
+## Transport 1.1 RC archive preflight
+
+The development library reports `1.1.0`. Keep the stable recipes pinned to
+the published version while preparing RC1. For an offline rehearsal,
+place a separately reviewed `candidate.json` in a metadata directory.
+Set `version` to `1.1.0-rc.1`, `tag` to `v1.1.0-rc.1`, `abi` to `1`,
+`commit` to the frozen product SHA and `url` to
+`https://github.com/Robotweax/transport/archive/<commit>.tar.gz`.
+Use the approved archive's lowercase SHA-256 for `sha256`. Obtain the
+expected revision independently of this file.
+
+```sh
+python3 packaging/select_source.py --directory "$PINS" --json \
+  --candidate-archive "$ARCHIVE" --tag v1.1.0-rc.1 --tagged-commit "$PRODUCT_SHA"
+```
+
+Only the explicit archive check reads this pin. Replace it for each new
+candidate. Normal selection continues to use numeric `source-*.json`
+manifests. This checks local bytes against the pin. Annotated tag
+verification, source-tree comparison, package builds and signing remain
+separate work under [#747](https://github.com/Robotweax/transport/issues/747).
+Do not push a candidate tag through the stable publication workflows.
+
 ## Version 1.0.1 source recipes
 
 The recipes build Robotweax Transport 1.0.1 from frozen product commit

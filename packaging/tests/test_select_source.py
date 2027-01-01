@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -38,6 +39,62 @@ class PackagingSourceSelectionTests(unittest.TestCase):
         result = self.run_selector("--tag", "v1.2.10", "--tagged-commit", "b" * 40)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, expected)
+
+    def candidate(self):
+        archive = self.directory / "fixture.tar.gz"
+        archive.write_bytes(b"synthetic release archive")
+        self.manifest("1.1.0-rc.1", "c" * 40, data_overrides={
+            "abi": "1", "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        })
+        (self.directory / "source-1.1.0-rc.1.json").replace(self.directory / "candidate.json")
+        return archive
+
+    def test_candidate_archive_is_explicit_and_isolated_from_stable_selection(self):
+        stable = self.manifest("1.0.1", "a" * 40)
+        archive = self.candidate()
+        args = ["--tag", "v1.1.0-rc.1", "--tagged-commit", "c" * 40]
+        result = self.run_selector("--json", "--candidate-archive", archive, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        selected = json.loads(result.stdout)
+        self.assertEqual(selected["channel"], "candidate")
+        self.assertEqual(selected["version"], "1.1.0-rc.1")
+        self.assertEqual(selected["product_version"], "1.1.0")
+        self.assertEqual(selected["commit"], "c" * 40)
+        self.assertEqual(self.run_selector().stdout, stable)
+        for invalid in (args, ["--candidate-archive", archive, *args],
+                        ["--candidate-archive", archive, "--json"]):
+            with self.subTest(invalid=invalid):
+                result = self.run_selector(*invalid)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+    def test_candidate_rejects_stale_or_altered_inputs(self):
+        archive = self.candidate()
+        manifest = self.directory / "candidate.json"
+        original = json.loads(manifest.read_text())
+
+        def reject(tag="v1.1.0-rc.1", commit="c" * 40):
+            result = self.run_selector("--json", "--candidate-archive", archive,
+                                       "--tag", tag, "--tagged-commit", commit)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+
+        reject(tag="v1.1.0")
+        reject(tag="v1.1.0-rc.2")
+        reject(commit="b" * 40)
+        for field, value in (("abi", "2"), ("abi", ""), ("version", "1.1.0"),
+                             ("tag", "v1.1.0-rc.2"), ("url", "invalid")):
+            with self.subTest(field=field):
+                manifest.write_text(json.dumps({**original, field: value}))
+                reject()
+        manifest.write_text(json.dumps({k: v for k, v in original.items() if k != "abi"}))
+        reject()
+        manifest.write_text(json.dumps(original))
+        archive.write_bytes(b"modified")
+        reject()
+        self.candidate()
+        manifest.unlink()
+        reject()
 
     def test_new_tag_with_only_previous_manifest_fails(self):
         self.manifest("1.2.9", "a" * 40)

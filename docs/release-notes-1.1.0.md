@@ -1,4 +1,11 @@
-# Transport 1.1 migration notes (unreleased)
+# Robotweax Transport 1.1.0 migration notes (unreleased)
+
+This development build reports project version `1.1.0`, shared-library
+ABI `1` and compatible SRT API `1.5.7`. The version alone cannot identify
+a qualified binary. Keep the product commit, build profile and installed
+library digest with every result. [RC1 preparation](https://github.com/Robotweax/transport/issues/747)
+precedes [final qualification](https://github.com/Robotweax/transport/issues/724).
+The [1.0.1 compatibility matrix](compatibility.md) remains the published baseline.
 
 ## Classical peer authentication
 
@@ -95,8 +102,8 @@ can close. Mixed-version network interoperability is tracked separately in
 The Linux experimental interoperability job runs the following checks on
 IPv4 loopback and saves `t06.json` with its experimental evidence. Each row
 names a Caller and Listener. Resolve those names in `peers` for the actual
-project versions and Git revisions. The development build can still report
-1.0.1. Use the revision to distinguish it from the frozen release.
+project versions and Git revisions. Earlier development runs reported
+1.0.1. Collect new evidence on the frozen 1.1.0 product revision.
 
 | Pair | Coverage | Expected result |
 | --- | --- | --- |

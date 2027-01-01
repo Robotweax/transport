@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -25,6 +26,12 @@ def select_source_metadata(
         key=lambda path: tuple(int(part) for part in path.stem.removeprefix("source-").split(".")),
     )
     version = manifest.stem.removeprefix("source-")
+    return read_manifest(manifest, version, tag, tagged_commit)
+
+
+def read_manifest(
+    manifest: Path, version: str, tag: str | None, tagged_commit: str | None,
+) -> dict[str, str]:
     data = json.loads(manifest.read_text(encoding="utf-8"))
     revision = data["commit"]
     if tag is not None and (
@@ -41,7 +48,7 @@ def select_source_metadata(
         raise ValueError(f"{manifest} has an invalid SHA-256 digest")
     major = int(version.split(".", 1)[0])
     default_abi = str(major) if major >= 1 else ".".join(version.split(".")[:2])
-    abi = data.get("abi") or default_abi
+    abi = data["abi"] if "-rc." in version else (data.get("abi") or default_abi)
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", abi):
         raise ValueError(f"{manifest} has an invalid ABI version")
     return {
@@ -51,6 +58,29 @@ def select_source_metadata(
         "url": url,
         "sha256": data["sha256"],
     }
+
+
+def verify_candidate(
+    directory: Path, tag: str, tagged_commit: str, archive: Path,
+) -> dict[str, str]:
+    """Verify local RC bytes against a separately reviewed, single active pin."""
+    if not re.fullmatch(r"v1\.1\.0-rc\.[1-9][0-9]*", tag):
+        raise ValueError("expected a Transport 1.1.0 RC tag")
+    manifest = directory / "candidate.json"
+    if manifest.is_symlink() or not manifest.is_file():
+        raise ValueError("expected a regular candidate.json")
+    selected = read_manifest(manifest, tag[1:], tag, tagged_commit)
+    if selected["abi"] != "1":
+        raise ValueError("expected ABI 1 for Transport 1.1")
+    if archive.is_symlink() or not archive.is_file():
+        raise ValueError("expected a regular candidate archive")
+    digest = hashlib.sha256()
+    with archive.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != selected["sha256"]:
+        raise ValueError("candidate archive SHA-256 mismatch")
+    return dict(selected, channel="candidate", tag=tag, product_version="1.1.0")
 
 
 def select_source(
@@ -65,12 +95,21 @@ def main() -> None:
     parser.add_argument("--directory", type=Path, default=Path(__file__).parent)
     parser.add_argument("--tag")
     parser.add_argument("--tagged-commit")
+    parser.add_argument("--candidate-archive", type=Path,
+                        help="Check a local RC archive against candidate.json (JSON only)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     if (args.tag is None) != (args.tagged_commit is None):
         parser.error("--tag and --tagged-commit must be supplied together")
     try:
-        selected = select_source_metadata(args.directory, args.tag, args.tagged_commit)
+        if args.candidate_archive is not None:
+            if not args.json or not args.tag:
+                parser.error("--candidate-archive requires --json, --tag and --tagged-commit")
+            selected = verify_candidate(
+                args.directory, args.tag, args.tagged_commit, args.candidate_archive,
+            )
+        else:
+            selected = select_source_metadata(args.directory, args.tag, args.tagged_commit)
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
     if args.json:

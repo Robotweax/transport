@@ -18,6 +18,12 @@ depending on implementation-specific C++ internals.
 
 ## Release status
 
+This checkout builds **1.1.0 for development**. RC1 preparation is
+[in progress](https://github.com/Robotweax/transport/issues/747).
+The [1.1 migration notes](docs/release-notes-1.1.0.md) describe the
+proposed scope and outstanding qualification. For published packages,
+use [1.0.1](https://github.com/Robotweax/transport/releases/tag/v1.0.1).
+
 Version **1.0.1** continues shared-library ABI line `1` (`SOVERSION=1`,
 `SameMajorVersion` CMake package compatibility, drop-in binary compatible with
 `1.0.0`) under the active [stability policy](docs/stability-policy.md). It
@@ -41,9 +47,9 @@ Connection group admission remains disabled by default on listeners. See the
 [1.0.0 release notes](docs/release-notes-1.0.0.md) for details, including the
 [scope of the security review](docs/release-notes-1.0.0.md#security-audit-and-release-scope).
 
-| Axis | Robotweax Transport 1.0.1 |
+| Axis | Robotweax Transport development build |
 | --- | --- |
-| Project release | `1.0.1` |
+| Project release | `1.1.0` |
 | Shared-library ABI | `1` |
 | Default public API target | SRT `1.5.7` |
 | `srt_getversion()` | `1.5.7` |
