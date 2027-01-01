@@ -104,3 +104,46 @@ class T06Tests(unittest.TestCase):
         self.assertEqual({r["profile"] for r in rows if r.get("refused")
                           and r["listener_profile"] == "standard" and r["bytes"] == 0},
                          {"x25519-mlkem768", "p384-mlkem1024"})
+
+    def test_compatible_recovery_matrix(self):
+        expected = set()
+        for mode in ("ctr", "gcm"):
+            for line in ("new", "stable"):
+                expected.update(((line, mode, mode), (mode, line, mode)))
+            expected.update((("stable", "new", mode), ("new", "stable", mode)))
+        self.assertCountEqual(t06.compatible_pairs(), expected)
+
+    def test_unapproved_pair_never_starts_peers(self):
+        with patch.object(t06, "run_scenario") as run:
+            for pair in (("new", "ctr", "gcm"), ("gcm", "stable", "ctr"),
+                         ("unknown", "new", "ctr"), ("new", "stable", "auto")):
+                with self.subTest(pair=pair), self.assertRaises(t06.CheckFailed):
+                    t06.compatible_recovery(Path("."), *pair)
+            run.assert_not_called()
+
+    def test_recovery_requires_rotation_and_encrypted_retransmission(self):
+        relay = unittest.mock.Mock()
+        relay.error.return_value = None
+        relay.arq_trace_complete.return_value = True
+        trace = dict(complete=True, packets=800, unencrypted_packets=0,
+                     destination_socket_ids=[1], transitions=3, selectors=[1, 2, 1, 2])
+        fault = dict(action="drop", packet_kind="data", occurrence=384,
+                     retransmission_observed=True, retransmission_flag=True,
+                     key_selection=2, retransmission_key_selection=2)
+        relay.data_key_observation.return_value = trace
+        relay.fault_observations.return_value = [fault]
+        self.assertEqual(t06.recovery_summary(relay, 384),
+                         {"transitions": 3, "recovered_packet": 384})
+        for change in (dict(complete=False), dict(packets=799), dict(transitions=0),
+                       dict(unencrypted_packets=1), dict(destination_socket_ids=[1, 2]),
+                       dict(selectors=[1, 2, 2, 1])):
+            relay.data_key_observation.return_value = trace | change
+            with self.subTest(change=change), self.assertRaises(t06.CheckFailed):
+                t06.recovery_summary(relay, 384)
+        relay.data_key_observation.return_value = trace
+        for faults in ([], [fault, fault], [fault | dict(occurrence=383)],
+                       [fault | dict(retransmission_observed=False)],
+                       [fault | dict(retransmission_key_selection=1)]):
+            relay.fault_observations.return_value = faults
+            with self.subTest(faults=faults), self.assertRaises(t06.CheckFailed):
+                t06.recovery_summary(relay, 384)

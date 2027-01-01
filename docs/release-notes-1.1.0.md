@@ -116,7 +116,7 @@ project versions and Git revisions. Earlier development runs reported
 
 Use Linux or macOS with Git, tar, Python 3.10+, CMake, C++20 and OpenSSL
 3.5+ available to CMake and pkg-config. Run from a checkout containing
-the T01 baseline. The runner builds archived `HEAD` and the pinned peers
+the T01 baseline and the v1.0.2 commit. The runner builds archived `HEAD` and the pinned peers
 as static Release builds. Commit transport changes before collecting release
 evidence. The two upstream pins below come from the CI workflow.
 
@@ -125,16 +125,47 @@ ref=$(mktemp -d)
 git init -q "$ref"
 git -C "$ref" fetch --no-tags --depth=1 https://github.com/Haivision/srt.git \
   899348d8318eb9a3c5a5b6ec43c4a1114288773a d99d2e1a3b1a213b03c7dfbea5133898935fdeea
-python3 interop/run_t06_interop.py --haivision "$ref" --output build-t06/t06.json
+python3 interop/run_t06_interop.py --haivision "$ref" --compatible-recovery --output build-t06/t06.json
 ```
 
 The runner compares T01 fixtures and compiles the frozen legacy encoder
-probe against each Transport library. Compatible transfers use 191 packets
+probe against 1.0.1 and development. Baseline compatible transfers use 191 packets
 of 1,200 bytes before key preannouncement. The standard peers exercise
 the existing passphrase derivation and packet encoding. Keep the native
 key derivation and packet layout tests in the qualification evidence.
 The matrix adds no protocol modes. Repeat it against the versioned 1.1
 candidate after T02 and T05 evidence is accepted.
+
+### Compatible Live encryption and recovery (#750)
+
+The additional `compatible_recovery` rows test each pair twice, exchanging
+Caller and Listener roles. The Caller sends the payload. The stable revision
+is the v1.0.2 product commit `fdc6715eb6fd4dab72270f6f66959ffffe71c529`.
+Keep the 1.0.1 baseline above for historical compatibility.
+
+| Pair in either role | AES-128 CTR | AES-128 GCM |
+|---|---|---|
+| Transport 1.0.2 and 1.1 development | Test | Test explicitly |
+| Either Transport line and the pinned Haivision 1.5.7 build | Test | Excluded |
+| Either Transport line and the pinned Haivision AEAD preview | Excluded | Test explicitly |
+
+The runner rejects unlisted pairs before starting a peer. Select the profile
+from known endpoint capabilities. Never infer GCM support from a successful
+connection or silently retry with CTR. A peer with unknown capabilities
+remains unqualified. This policy limits the test matrix and does not change
+runtime negotiation or establish strict PeerAuth support.
+
+Each of the 12 transfers sends 800 messages of 1,200 bytes with a refresh
+interval of 256 and preannouncement of 64. The relay drops DATA packet
+384. Require three key selector transitions, encrypted retransmission of
+that packet using its original selector, a complete trace and an exact
+payload digest. Record only the summary alongside the pinned peer metadata.
+Run `ctest -R demo_crypto_mismatch --no-tests=error` on both Transport
+lines to confirm mismatched CTR and GCM modes refuse media in both roles.
+
+Keep the 1.0.2 compatibility scope unchanged. Require installed-candidate
+results before approving 1.1. File, grouped and Rendezvous recovery need
+separate evidence. A Live pass cannot qualify those topologies.
 
 ## Verify installed packages (T07)
 
