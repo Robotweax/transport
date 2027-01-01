@@ -514,6 +514,21 @@ TEST(listener_admission_existing_mirror_preflight_respects_listener_bonds)
         !registry.has_existing_mirror(other, test.group, SRT_GTYPE_BROADCAST));
 }
 
+TEST(listener_admission_peer_instance_cannot_borrow_full_listener_capacity)
+{
+    FullListener test;
+    auto proposal = test.proposal(IpEndpoint::loopback(15000), test.group);
+    proposal.conclusion.peer_instance.emplace();
+    const auto before = test.fixture.calls.load();
+    REQUIRE_EQ(ListenerRuntimeTestAccess::admit(
+                   *test.runtime, test.listener, proposal, {}),
+        SRT_INVALID_SOCK);
+    REQUIRE_EQ(test.fixture.calls.load(), before);
+    REQUIRE(!ListenerRuntimeTestAccess::actor(*test.runtime));
+    REQUIRE(GroupRegistry::instance().has_existing_mirror(
+        test.fixture.listener, test.group, SRT_GTYPE_BROADCAST));
+}
+
 TEST(listener_admission_changed_group_result_cannot_attach_without_capacity)
 {
     FullListener test;
@@ -1479,4 +1494,24 @@ TEST(listener_admission_full_backlog_sends_explicit_rej_backlog_and_recovers)
         REQUIRE_EQ(
             srt_setsockflag(sock, SRTO_CRYPTOMODE, &gcm, sizeof(gcm)), 0);
     });
+}
+
+TEST(listener_admission_peer_instance_mismatch_refused_with_free_capacity)
+{
+    FullListener test;
+    const auto accepted = srt_accept(test.fixture.listener, nullptr, nullptr);
+    REQUIRE(accepted != SRT_INVALID_SOCK);
+    test.fixture.keep(accepted);
+    auto proposal = test.proposal(IpEndpoint::loopback(16000), test.group);
+    proposal.conclusion.peer_instance.emplace();
+    const auto incoming = ListenerRuntimeTestAccess::admit(
+        *test.runtime, test.listener, proposal, {});
+    REQUIRE(incoming != SRT_INVALID_SOCK);
+    auto result = test.take_result();
+    REQUIRE_EQ(result.setup.outcome, ListenerConnectionSetupOutcome::rejected);
+    (void)ListenerRuntimeTestAccess::complete(*test.runtime, result);
+    REQUIRE(!SocketRegistry::instance().find(incoming));
+    REQUIRE_EQ(test.listener->pending_accepts.load(), 0U);
+    REQUIRE(GroupRegistry::instance().has_existing_mirror(
+        test.fixture.listener, test.group, SRT_GTYPE_BROADCAST));
 }

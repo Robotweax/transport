@@ -10721,3 +10721,74 @@ TEST(compat_backup_idle_standby_dropreq_does_not_disturb_primary_receiver)
     REQUIRE_EQ(group_stats.pktRcvDropTotal, 0);
     REQUIRE_EQ(srt_close(group), 0);
 }
+
+TEST(compat_group_registry_peer_instance_isolation)
+{
+    for (const auto type : {SRT_GTYPE_BROADCAST, SRT_GTYPE_BACKUP}) {
+        const auto listener = srt_create_socket();
+        REQUIRE(listener != SRT_INVALID_SOCK);
+        auto& registry = GroupRegistry::instance();
+        GroupRegistry::MirrorExtensions first;
+        first.peer_instance.emplace();
+        auto second = first;
+        second.peer_instance->back() = std::byte {1};
+        const GroupRegistry::MirrorExtensions legacy;
+        const auto prepare = [&](const auto& ext, auto& result) {
+            return registry.prepare_mirror(listener, SRTGROUP_MASK | 77,
+                type, 91U, result, 0U, ext);
+        };
+        GroupRegistry::MirrorDescription original, joined;
+        REQUIRE(prepare(first, original));
+        REQUIRE(original.created);
+        REQUIRE(!prepare(second, joined));
+        REQUIRE(!prepare(legacy, joined));
+        REQUIRE(prepare(first, joined));
+        REQUIRE_EQ(joined.group, original.group);
+        REQUIRE_EQ(joined.generation, original.generation);
+        registry.release_empty_mirror(original.group, original.generation);
+
+        REQUIRE(prepare(legacy, original));
+        REQUIRE(original.created);
+        REQUIRE(!prepare(first, joined));
+        REQUIRE(prepare(legacy, joined));
+        REQUIRE_EQ(joined.group, original.group);
+        registry.release_empty_mirror(original.group, original.generation);
+        REQUIRE_EQ(srt_close(listener), 0);
+    }
+}
+
+TEST(compat_group_registry_peer_instance_survives_bond_migration)
+{
+    const auto left = srt_create_socket();
+    const auto right = srt_create_socket();
+    REQUIRE(left != SRT_INVALID_SOCK && right != SRT_INVALID_SOCK);
+    auto& registry = GroupRegistry::instance();
+    GroupRegistry::MirrorExtensions ext;
+    ext.peer_instance.emplace();
+    const auto prepare = [&](SRTSOCKET listener, auto& result) {
+        return registry.prepare_mirror(listener, SRTGROUP_MASK | 78,
+            SRT_GTYPE_BROADCAST, 91U, result, 0U, ext);
+    };
+    GroupRegistry::MirrorDescription original, joined;
+    REQUIRE(prepare(left, original));
+    REQUIRE(registry.bond_listeners({left, right}, 12346U));
+    ext.peer_instance->front() = std::byte {1};
+    REQUIRE(!prepare(right, joined));
+    ext.peer_instance->front() = std::byte {0};
+    REQUIRE(prepare(right, joined));
+    REQUIRE_EQ(joined.group, original.group);
+    registry.release_empty_mirror(original.group, original.generation);
+
+    // Pending authenticated joins must not share provisional state across
+    // instances. Existing commit rules still elect only one authority.
+    ext.peer_auth_group_bound = true;
+    REQUIRE(prepare(left, original));
+    ext.peer_instance->front() = std::byte {1};
+    REQUIRE(prepare(right, joined));
+    REQUIRE(joined.created);
+    REQUIRE(joined.group != original.group);
+    registry.release_empty_mirror(joined.group, joined.generation);
+    registry.release_empty_mirror(original.group, original.generation);
+    REQUIRE_EQ(srt_close(left), 0);
+    REQUIRE_EQ(srt_close(right), 0);
+}

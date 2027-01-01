@@ -1,4 +1,5 @@
 #include "test.hpp"
+#include "peer_instance.hpp"
 #include "crypto_test_helpers.hpp"
 
 #include "robotweax/srt/handshake_datagram.hpp"
@@ -435,6 +436,56 @@ TEST(handshake_datagram_chains_group_membership_as_config_extension)
     REQUIRE_EQ(decoded.message.group_membership.type,
         GroupType::backup);
     REQUIRE_EQ(decoded.message.group_membership.weight, 29U);
+}
+
+TEST(handshake_datagram_listener_peer_instance)
+{
+    HandshakeAction action;
+    action.kind = HandshakeActionKind::send;
+    action.packet.version = handshake_version_5;
+    action.packet.request = HandshakeRequest::conclusion;
+    action.packet.extension_field = 5U;
+    action.has_handshake_extension = true;
+    action.extension_type =
+        HandshakeExtensionType::handshake_request;
+    action.has_group_membership = true;
+    action.group_membership = {
+        .group_id = group_handle_mask | 17U,
+        .type = GroupType::backup,
+        .flags = 0U,
+        .weight = 29U,
+    };
+
+    std::array<std::byte, 128> bytes {};
+    const auto encoded = encode_handshake_datagram(
+        action, PacketTimestamp {17}, 905U, bytes);
+    REQUIRE(encoded);
+    handshake_detail::PeerInstance instance;
+    const auto legacy = std::span {bytes}.first(encoded.bytes_written);
+    REQUIRE(handshake_detail::decode_listener_datagram(legacy, instance));
+    REQUIRE(!instance);
+
+    constexpr auto header = packet_header_size + handshake_size;
+    constexpr auto tail = header + extension_header_size
+        + handshake_extension_content_size;
+    constexpr std::array<std::byte, 8> expected {
+        std::byte {1}, std::byte {2}, std::byte {3}, std::byte {4},
+        std::byte {5}, std::byte {6}, std::byte {7}, std::byte {8}};
+    const auto extended = std::span {bytes}.first(legacy.size() + expected.size());
+    std::copy_backward(legacy.begin() + tail, legacy.end(), extended.end());
+    bytes[header + 3] = std::byte {5};
+    std::copy(expected.begin(), expected.end(), extended.begin() + tail);
+    const auto decoded =
+        handshake_detail::decode_listener_datagram(extended, instance);
+    REQUIRE(decoded);
+    REQUIRE(decoded.message.has_group_membership);
+    REQUIRE_EQ(decoded.message.group_membership.group_id, group_handle_mask | 17U);
+    REQUIRE(instance && *instance == expected);
+    REQUIRE(decode_handshake_datagram(extended));
+
+    REQUIRE(encode_handshake_datagram(action, PacketTimestamp {17}, 905U, bytes));
+    REQUIRE(handshake_detail::decode_listener_datagram(legacy, instance));
+    REQUIRE(!instance);
 }
 
 TEST(hsv5_group_membership_negotiates_distinct_mirror_identity)

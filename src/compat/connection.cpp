@@ -213,6 +213,7 @@ void publish_listener_group_update(SRTSOCKET listener) noexcept
 // transport runtime has attached. The destructor rolls back every uncommitted
 // reservation, including a newly created empty mirror.
 struct ListenerGroupAdmission {
+    handshake_detail::PeerInstance peer_instance {};
     SRTSOCKET listener = SRT_INVALID_SOCK;
     std::uint32_t initial_sequence = 0;
     ListenerAcceptQueue::Reservation accept_reservation;
@@ -322,6 +323,7 @@ struct ListenerGroupAdmission {
                        static_cast<SRTSOCKET>(proposed.group_id), type,
                        initial_sequence, mirror, admission_domain,
                        GroupRegistry::MirrorExtensions {
+                           .peer_instance = peer_instance,
                            .path_identifier = path_identifier_required,
                            .standby_rtt = standby_rtt_required,
                            .peer_auth_group_bound = peer_auth_group_bound,
@@ -6847,7 +6849,8 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                         static_cast<SRTSOCKET>(listener_socket_id),
                         static_cast<SRTSOCKET>(
                             conclusion.group_membership.group_id),
-                        type);
+                        type,
+                        admission.conclusion.peer_instance);
                 if (!dispatch_candidate && !existing_bonding) {
                     reject_full_backlog();
                     return fail_accept(SRT_EASYNCRCV);
@@ -6899,7 +6902,8 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                     static_cast<SRTSOCKET>(listener_socket_id),
                     static_cast<SRTSOCKET>(
                         conclusion.group_membership.group_id),
-                    type)) {
+                    type,
+                    admission.conclusion.peer_instance)) {
                 reject_full_backlog();
                 return fail_accept(SRT_EASYNCRCV);
             }
@@ -6996,6 +7000,7 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
     group_admission.accept_reservation = std::move(accept_reservation);
     group_admission.listener = static_cast<SRTSOCKET>(listener_socket_id);
     group_admission.initial_sequence = connection_sequence;
+    group_admission.peer_instance = admission.conclusion.peer_instance;
     group_admission.enabled = public_options.group_connect;
     group_admission.member_handle = accepted_handle;
     group_admission.member = accepted;
@@ -7880,7 +7885,8 @@ SRTSOCKET ListenerRuntime::start_admitted_socket(
                     static_cast<SRTSOCKET>(listener_socket_id),
                     static_cast<SRTSOCKET>(
                         conclusion.group_membership.group_id),
-                    compatible_group_type(conclusion.group_membership.type));
+                    compatible_group_type(conclusion.group_membership.type),
+                    admission.conclusion.peer_instance);
             if (!dispatch_candidate && !existing_bonding) {
                 reject_full_backlog();
                 return close_with_error(SRT_EASYNCRCV);
