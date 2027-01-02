@@ -1940,3 +1940,52 @@ TEST(send_buffer_abandonment_must_not_advance_the_cursor)
     REQUIRE_EQ(b.drop_expired_message(13).first_message_number, 3U);
     REQUIRE_EQ(b.drop_expired_message(16).first_message_number, 2U);
 }
+
+TEST(send_buffer_span_tracks_wrapped_expiry_with_tied_and_reversed_times)
+{
+    SendBuffer buffer {SequenceNumber {100}, 7, 1};
+    const std::array<std::byte, 3> data {};
+    auto add = [&](unsigned id, std::uint64_t time, std::uint64_t deadline,
+                   std::size_t count = 1U) {
+        REQUIRE_EQ(buffer.enqueue_message(std::span {data}.first(count), id,
+                       PacketTimestamp {id}, 99, true, time, deadline),
+            Error::none);
+    };
+    add(1, 0, 0, 3);
+    REQUIRE_EQ(buffer.acknowledge_before(SequenceNumber {103}), Error::none);
+    add(2, 1'000, 30'000);
+    add(3, 1'000, 10'000);
+    add(4, 6'000, 0);
+    add(5, 4'000, 25'000, 2);
+    add(6, 9'000, 20'000);
+    REQUIRE_EQ(buffer.drop_expired_message(10'001).first_message_number, 3U);
+    REQUIRE_EQ(buffer.buffered_span_milliseconds(), 9U);
+    REQUIRE_EQ(buffer.drop_expired_message(20'001).first_message_number, 6U);
+    REQUIRE_EQ(buffer.buffered_span_milliseconds(), 4U);
+    REQUIRE_EQ(buffer.drop_expired_message(25'001).packets, 2U);
+    REQUIRE_EQ(buffer.buffered_span_milliseconds(), 6U);
+    add(7, 9'000, 0);
+    REQUIRE_EQ(buffer.drop_expired_message(30'001).first_message_number, 2U);
+    REQUIRE_EQ(buffer.buffered_span_milliseconds(), 4U);
+}
+
+TEST(send_buffer_expiry_tail_scan_reaches_offset_zero)
+{
+    SendBuffer buffer {SequenceNumber {100}, 4, 1};
+    const std::array<std::byte, 1> data {};
+    auto add = [&](unsigned id, std::uint64_t time, std::uint64_t deadline) {
+        REQUIRE_EQ(buffer.enqueue_message(data, id, PacketTimestamp {id}, 99,
+                       true, time, deadline),
+            Error::none);
+    };
+    add(1, 1'000, 0);
+    add(2, 3'000, 6'000);
+    add(3, 5'000, 7'000);
+
+    REQUIRE_EQ(buffer.drop_expired_message(6'001).first_message_number, 2U);
+    REQUIRE_EQ(buffer.buffered_span_milliseconds(), 5U);
+    // Expiring the tail must skip the middle marker and find slot zero.
+    REQUIRE_EQ(buffer.drop_expired_message(7'001).first_message_number, 3U);
+    REQUIRE_EQ(buffer.size(), 1U);
+    REQUIRE_EQ(buffer.buffered_span_milliseconds(), 1U);
+}
