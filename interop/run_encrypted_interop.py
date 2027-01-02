@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -260,7 +261,11 @@ def run_scenario(
     minimum_packets: int | None = None,
     trace_handshake: bool = False,
     host: str = "127.0.0.1",
+    *,
+    relay_port: Callable[[int], int] | None = None,
 ) -> None:
+    if relay_port is not None and trace_handshake:
+        raise ValueError("use only one relay")
     listener_port = free_udp_port(host)
     trace_proxy = (
         HandshakeTraceProxy(listener_port) if trace_handshake else None
@@ -339,6 +344,8 @@ def run_scenario(
                     )
                 ) from error
 
+            if relay_port is not None:
+                caller_port = relay_port(listener_port)
             try:
                 caller = subprocess.run(
                     peer_command(
