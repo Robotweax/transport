@@ -1803,3 +1803,59 @@ TEST(
     REQUIRE(pending.has_value());
     REQUIRE_EQ(pending->header.sequence, SequenceNumber {501});
 }
+
+TEST(send_buffer_expiry_skips_wrapped_markers_and_refines_live_deadlines)
+{
+    const std::array<std::byte, 1> one {};
+    const std::array<std::byte, 3> pair {};
+    SendBuffer buffer {SequenceNumber {SequenceNumber::mask - 6U}, 7, 2};
+    for (unsigned i = 1; i <= 5; ++i) {
+        REQUIRE_EQ(
+            buffer.enqueue_message(one, i, PacketTimestamp {}, 1), Error::none);
+    }
+    REQUIRE_EQ(buffer.acknowledge_before(buffer.next_sequence()), Error::none);
+    const auto first = buffer.first_sequence();
+    // Two fragments at the end of storage, then one at the wrapped head.
+    REQUIRE_EQ(
+        buffer.enqueue_message(pair, 6, PacketTimestamp {}, 1, true, 1, 10),
+        Error::none);
+    REQUIRE_EQ(
+        buffer.enqueue_message(one, 7, PacketTimestamp {}, 1, true, 2, 10),
+        Error::none);
+    REQUIRE_EQ(
+        buffer.enqueue_message(one, 8, PacketTimestamp {}, 1, true, 3, 0),
+        Error::none);
+    REQUIRE_EQ(
+        buffer.enqueue_message(one, 9, PacketTimestamp {}, 1, true, 4, 50),
+        Error::none);
+    REQUIRE_EQ(
+        buffer.enqueue_message(pair, 10, PacketTimestamp {}, 1, true, 5, 20),
+        Error::none);
+    REQUIRE(!buffer.drop_expired_message(10));
+    const auto head = buffer.drop_expired_message(11);
+    REQUIRE_EQ(head.packets, 2U);
+    REQUIRE_EQ(head.sequences.first, first);
+    const auto wrapped = buffer.drop_expired_message(11);
+    REQUIRE_EQ(wrapped.packets, 1U);
+    REQUIRE_EQ(wrapped.first_message_number, 7U);
+    REQUIRE_EQ(wrapped.sequences.first, first.advanced(2));
+    REQUIRE(!buffer.drop_expired_message(20));
+    REQUIRE_EQ(buffer.next_expiration_microseconds(),
+        std::optional<std::uint64_t> {20});
+    const auto tail = buffer.drop_expired_message(21);
+    REQUIRE_EQ(tail.sequences.first, first.advanced(5));
+    REQUIRE_EQ(tail.packets, 2U);
+    REQUIRE_EQ(tail.bytes, pair.size());
+    REQUIRE(!buffer.drop_expired_message(50));
+    REQUIRE_EQ(buffer.next_expiration_microseconds(),
+        std::optional<std::uint64_t> {50});
+    REQUIRE_EQ(buffer.acknowledge_before(first.advanced(3)), Error::none);
+    REQUIRE_EQ(buffer.drop_expired_message(51).first_message_number, 9U);
+    REQUIRE_EQ(buffer.size(), 1U);
+    REQUIRE(!buffer.next_expiration_microseconds());
+    REQUIRE_EQ(buffer.acknowledge_before(buffer.next_sequence()), Error::none);
+    REQUIRE_EQ(
+        buffer.enqueue_message(one, 11, PacketTimestamp {}, 1, true, 60, 70),
+        Error::none);
+    REQUIRE_EQ(buffer.drop_expired_message(71).first_message_number, 11U);
+}
