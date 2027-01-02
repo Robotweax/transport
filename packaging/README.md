@@ -37,10 +37,38 @@ direct reference to the frozen product commit. Retain the JSON output
 with the candidate evidence. Repeat the check before each handoff and
 discard prior evidence if the pin changes.
 
-This check cannot establish signer identity or prove source-tree equivalence.
-Package builds, signing and publication controls remain separate work under
+### Isolated RC1 rehearsal
+
+The manual [RC workflow](../.github/workflows/rc-packaging.yml) requires
+a reviewed `packaging/candidate.json` on current `main`. Leave it absent
+until the product and archive are frozen. Dispatch from company main with
+the full product commit. Leave signing off and the tag object empty for a
+pre-tag rehearsal. Use a new dispatch for any retry. The stable Windows
+and packaging tag triggers exclude RC tags.
+
+The workflow checks the archive against the Git export, including file
+contents and executable bits. It stages a PQC-enabled Linux shared build.
+The protected Windows rebuild creates OpenSSL and BCrypt installers,
+portable archives and native ARM64 probes. Approve only the intended
+product and recipe revisions. Review the Linux source record and the
+Windows unsigned evidence from the same successful run. Artifacts expire
+after seven days. Treat all artifacts from failed or superseded runs as
+ineligible. GitHub Actions artifacts in this public repository can be
+downloaded by readers. Keep confidential inputs out of this workflow.
+
+Signing requires separate authorization after the annotated tag cut.
+Supply the approved tag object and enable signing on a fresh dispatch.
+Only the signing job requests OIDC, after a protected rebuild and native
+ARM64 tests. Check the rebuild artifact IDs and provenance before approving
+the second deployment. Verify the signed installer hashes against
+`SHA256SUMS` and retain `provenance.json` with the run record. Portable
+archives remain unsigned. The SDK keeps the numeric 1.1.0 installation
+identity, so use disposable Windows hosts. Never promote these binaries
+to stable channels. The workflow makes no GitHub release or package
+registry upload.
+
+Distribution-specific RC recipes and final T09 verification remain under
 [#747](https://github.com/Robotweax/transport/issues/747).
-Do not push a candidate tag through the stable publication workflows.
 
 ## Version 1.0.2 source recipes
 

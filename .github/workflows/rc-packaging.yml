@@ -1,0 +1,366 @@
+name: Transport 1.1 RC1 qualification
+on:
+  workflow_dispatch:
+    inputs:
+      product:
+        description: Frozen product commit from the approved RC1 plan
+        type: string
+        required: true
+      tag_object:
+        description: Approved annotated tag object (required for signing)
+        type: string
+        default: ''
+      sign:
+        description: Request protected Authenticode signing after qualification
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: transport-rc1
+  cancel-in-progress: false
+
+env:
+  SOURCE_REVISION: ${{ inputs.product }}
+  TAG_OBJECT: ${{ inputs.tag_object }}
+  SDK_VERSION: '1.1.0'
+
+jobs:
+  validate:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Require a fresh dispatch on company main
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Robotweax/transport
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check approved pin, archive, exported tree and optional annotation
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGN_REQUESTED: ${{ inputs.sign }}
+        run: |
+          set -euo pipefail
+          options=()
+          if [[ "$SIGN_REQUESTED" == true ]]; then options+=(--signing); fi
+          python3 packaging/rc_preflight.py --compare-tree --main "$GITHUB_SHA" --commit "$SOURCE_REVISION" \
+            --tag-object "$TAG_OBJECT" "${options[@]}" > source.json
+      - name: Stage shared Linux package from the checked export
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir source
+          git archive "$SOURCE_REVISION" | tar -x -C source
+          cmake -S source -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+            -DROBOTWEAX_SRT_ENABLE_PQC=ON -DROBOTWEAX_SRT_BUILD_TESTS=OFF
+          cmake --build build --parallel 2
+          cmake --install build --prefix "$PWD/stage"
+          python3 tests/package_consumer/check_documentation.py stage/share/doc/robotweax_srt 1.1.0
+          tar -czf transport-1.1.0-rc.1-linux.tar.gz -C stage .
+          sha256sum transport-1.1.0-rc.1-linux.tar.gz source.json > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rc1-linux-${{ github.run_id }}
+          path: |
+            transport-1.1.0-rc.1-linux.tar.gz
+            source.json
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  rebuild:
+    needs: validate
+    if: github.run_attempt == 1
+    runs-on: windows-latest
+    timeout-minutes: 180
+    environment: windows-release-signing
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      arm64-runtime-artifact-id: ${{ steps.upload_arm64_probes.outputs.artifact-id }}
+      installer-provenance: ${{ steps.provenance.outputs.json }}
+      portable-artifact-id: ${{ steps.upload_portable.outputs.artifact-id }}
+      portable-sha256: ${{ steps.portable.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.product }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: openssl/openssl
+          ref: aae016bfd52fcad2bc9657c2c782cfdf73b1ed5f
+          path: openssl-source
+          persist-credentials: false
+      - name: Rebuild both installers from the approved source
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Rebuild requires a commit on main history' }
+          ./packaging/windows/rebuild-installers.ps1 -Revision $env:SOURCE_REVISION -Version $env:SDK_VERSION -Destination "$PWD/rebuilt-installers" -WorkRoot "$env:RUNNER_TEMP/sdk-rebuild" -Arm64ProbeDestination "$PWD/rebuilt-arm64-probes" -PortableDestination "$PWD/rebuilt-portable"
+      - name: Test the rebuilt unsigned pair
+        shell: pwsh
+        run: ./packaging/windows/test-installers.ps1 -Installers rebuilt-installers
+      - name: Test and record the rebuilt portable zips
+        id: portable
+        shell: pwsh
+        run: |
+          ./packaging/windows/test-portable.ps1 -Archives rebuilt-portable -Version $env:SDK_VERSION
+          $zips = @(Get-ChildItem rebuilt-portable -File)
+          if ($zips.Count -ne 2) { throw 'Expected exactly two portable zips' }
+          $record = [ordered]@{}
+          foreach ($zip in ($zips | Sort-Object Name)) { $record[$zip.Name] = (Get-FileHash $zip.FullName).Hash.ToLowerInvariant() }
+          "sha256=$($record | ConvertTo-Json -Compress)" >> $env:GITHUB_OUTPUT
+      - name: Record independently rebuilt installer bytes
+        id: provenance
+        shell: pwsh
+        run: |
+          . ./packaging/windows/signing.ps1
+          $record = Get-SdkInstallerProvenance rebuilt-installers $env:SDK_VERSION $env:SOURCE_REVISION $env:GITHUB_RUN_ID
+          "json=$($record | ConvertTo-Json -Compress -Depth 5)" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
+        with:
+          name: rc1-${{ github.run_id }}-rebuilt-installers
+          path: rebuilt-installers/*.exe
+          overwrite: false
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload_arm64_probes
+        with:
+          name: rc1-${{ github.run_id }}-rebuilt-arm64-probes
+          path: rebuilt-arm64-probes/
+          overwrite: false
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload_portable
+        with:
+          name: rc1-${{ github.run_id }}-rebuilt-portable
+          path: rebuilt-portable/*.zip
+          overwrite: false
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain unsigned evidence for rehearsal and review
+        shell: pwsh
+        env:
+          INSTALLERS: ${{ steps.provenance.outputs.json }}
+          PORTABLE: ${{ steps.portable.outputs.sha256 }}
+          INSTALLER_ID: ${{ steps.upload.outputs.artifact-id }}
+          PORTABLE_ID: ${{ steps.upload_portable.outputs.artifact-id }}
+          PROBE_ID: ${{ steps.upload_arm64_probes.outputs.artifact-id }}
+        run: |
+          [ordered]@{
+            candidate = 'v1.1.0-rc.1'
+            tag_object = $env:TAG_OBJECT
+            recipe = $env:GITHUB_SHA
+            installers = $env:INSTALLERS | ConvertFrom-Json
+            portable = $env:PORTABLE | ConvertFrom-Json
+            installer_id = $env:INSTALLER_ID
+            portable_id = $env:PORTABLE_ID
+            arm64_probe_id = $env:PROBE_ID
+          } | ConvertTo-Json -Depth 10 | Set-Content unsigned.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rc1-unsigned-evidence-${{ github.run_id }}
+          path: unsigned.json
+          if-no-files-found: error
+          retention-days: 7
+
+  rebuild-arm64-runtime:
+    needs: rebuild
+    if: github.run_attempt == 1
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Require independently rebuilt ARM64 probe artifact identity
+        id: probes
+        shell: pwsh
+        env:
+          ARM64_PROBE_ARTIFACT_ID: ${{ needs.rebuild.outputs.arm64-runtime-artifact-id }}
+        run: |
+          if ($env:ARM64_PROBE_ARTIFACT_ID -notmatch '^[1-9][0-9]*$') { throw 'Missing rebuilt ARM64 probe artifact ID' }
+          "artifact-id=$env:ARM64_PROBE_ARTIFACT_ID" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ steps.probes.outputs.artifact-id }}
+          path: rebuilt-probes
+          merge-multiple: true
+      - name: Execute all independently rebuilt ARM64 SDK consumers
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'Native ARM64 runner required' }
+          foreach ($backend in @('openssl', 'bcrypt')) {
+            foreach ($configuration in @('Debug', 'Release')) {
+              $probeDir = Join-Path $PWD "rebuilt-probes/$backend-$configuration"
+              $build = Get-Content -Raw (Join-Path $probeDir 'build.json') | ConvertFrom-Json
+              if ($build.source -ne $env:SOURCE_REVISION -or $build.platform -ne 'Arm64' -or
+                  $build.configuration -ne $configuration -or
+                  $build.crypto_backend -ne $backend) {
+                throw "Unexpected rebuilt SDK probe provenance for $backend-$configuration"
+              }
+              foreach ($exe in @('consumer.exe', 'sdk-consumer.exe')) {
+                & (Join-Path $probeDir $exe)
+                if ($LASTEXITCODE -ne 0) { throw "Rebuilt $exe failed ($backend, $configuration): $LASTEXITCODE" }
+                Write-Host "Passed rebuilt $exe on native ARM64 ($backend, $configuration, $($build.source))"
+              }
+            }
+          }
+
+  sign:
+    needs: [validate, rebuild, rebuild-arm64-runtime]
+    if: inputs.sign && github.run_attempt == 1 && github.ref == 'refs/heads/main' && github.repository == 'Robotweax/transport'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    environment: windows-release-signing
+    concurrency:
+      group: windows-release-signing
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      INSTALLER_PROVENANCE: ${{ needs.rebuild.outputs.installer-provenance }}
+      SIGNING_ACCOUNT_NAME: ${{ vars.SIGNING_ACCOUNT_NAME }}
+      SIGNING_CERTIFICATE_PROFILE: ${{ vars.SIGNING_CERTIFICATE_PROFILE }}
+      SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the independently rebuilt artifact identity
+        shell: pwsh
+        env:
+          REBUILD_ARTIFACT_ID: ${{ needs.rebuild.outputs.artifact-id }}
+        run: |
+          if ($env:REBUILD_ARTIFACT_ID -notmatch '^[1-9][0-9]*$') { throw 'Missing rebuilt artifact ID' }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.rebuild.outputs.artifact-id }}
+          path: installers
+          merge-multiple: true
+      - name: Validate signing inputs and source ancestry
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          foreach ($name in 'AZURE_CLIENT_ID','AZURE_TENANT_ID','AZURE_SUBSCRIPTION_ID') {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            $parsed = [guid]::Empty
+            if (![guid]::TryParse($value, [ref]$parsed) -or $parsed -eq [guid]::Empty) { throw "Missing or invalid $name" }
+          }
+          if (!$env:SIGNING_ACCOUNT_NAME -or !$env:SIGNING_CERTIFICATE_PROFILE -or
+              $env:SIGNING_ENDPOINT -notmatch '^https://[a-z]+\.codesigning\.azure\.net/?$') { throw 'Missing or invalid signing configuration' }
+          git merge-base --is-ancestor $env:SOURCE_REVISION HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Signing requires a commit on main history' }
+          . ./packaging/windows/signing.ps1
+          Assert-SdkInstallerProvenance installers $env:SDK_VERSION $env:SOURCE_REVISION $env:GITHUB_RUN_ID $env:INSTALLER_PROVENANCE
+          foreach ($file in @(Get-SdkInstallerPair installers $env:SDK_VERSION)) {
+            if ([string](Get-AuthenticodeSignature -LiteralPath $file.FullName).Status -cne 'NotSigned') {
+              throw 'Expected an unsigned installer candidate before signing'
+            }
+          }
+      - name: Recheck live RC pins before Azure login
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python packaging/rc_preflight.py --signing --main "$GITHUB_SHA" --commit "$SOURCE_REVISION" --tag-object "$TAG_OBJECT" > source.json
+      - name: Authenticate to Azure with OIDC
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign both final installer executables
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ vars.SIGNING_CERTIFICATE_PROFILE }}
+          files-folder: ${{ github.workspace }}\installers
+          files-folder-filter: exe
+          files-folder-recurse: false
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          append-signature: false
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Verify signed pair and generate checksums after signing
+        shell: pwsh
+        run: ./packaging/windows/verify-signed-installers.ps1 -Installers installers -Version $env:SDK_VERSION -Publisher 'Robotweax GmbH' -WriteManifest
+      - name: Install and test the exact signed executables
+        shell: pwsh
+        run: ./packaging/windows/test-installers.ps1 -Installers installers
+      - name: Verify signed bytes remained unchanged after installation tests
+        shell: pwsh
+        run: ./packaging/windows/verify-signed-installers.ps1 -Installers installers -Version $env:SDK_VERSION -Publisher 'Robotweax GmbH' -RequireManifest
+      - name: Recheck live RC pins after signature and installation checks
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python packaging/rc_preflight.py --signing --main "$GITHUB_SHA" --commit "$SOURCE_REVISION" --tag-object "$TAG_OBJECT" > source.json
+      - name: Record candidate filenames, provenance and signed digests
+        shell: pwsh
+        env:
+          REBUILD_ID: ${{ needs.rebuild.outputs.artifact-id }}
+          PORTABLE_HASHES: ${{ needs.rebuild.outputs.portable-sha256 }}
+          PORTABLE_ID: ${{ needs.rebuild.outputs.portable-artifact-id }}
+        run: |
+          New-Item -ItemType Directory rc-signed | Out-Null
+          . ./packaging/windows/signing.ps1
+          $files = @(Get-SdkInstallerPair installers $env:SDK_VERSION)
+          Assert-SdkChecksumManifest installers/SHA256SUMS @(Get-SdkChecksumLines $files)
+          if ($files.Count -ne 2) { throw 'Expected both verified installers' }
+          foreach ($file in $files) {
+            $name = $file.Name.Replace('1.1.0-', '1.1.0-rc.1-')
+            if ($name -eq $file.Name) { throw 'Unexpected installer version' }
+            Move-Item -LiteralPath $file.FullName -Destination "rc-signed/$name"
+          }
+          $signed = @(Get-ChildItem rc-signed/*.exe | Sort-Object Name)
+          Write-SdkChecksumManifest rc-signed/SHA256SUMS @(Get-SdkChecksumLines $signed)
+          [ordered]@{
+            source = Get-Content -Raw source.json | ConvertFrom-Json
+            run = $env:GITHUB_RUN_ID
+            rebuilt_id = $env:REBUILD_ID
+            unsigned = $env:INSTALLER_PROVENANCE | ConvertFrom-Json
+            portable_id = $env:PORTABLE_ID
+            portable = $env:PORTABLE_HASHES | ConvertFrom-Json
+            signed = @(Get-Content rc-signed/SHA256SUMS)
+          } | ConvertTo-Json -Depth 10 | Set-Content rc-signed/provenance.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rc1-signed-${{ github.run_id }}
+          path: rc-signed/
+          if-no-files-found: error
+          retention-days: 7
