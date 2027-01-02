@@ -15,7 +15,7 @@ on:
         type: string
         default: ''
   push:
-    tags: ['v*']
+    tags: ['v*', '!v*-rc.*']
   pull_request:
     paths:
       - 'packaging/windows/**'

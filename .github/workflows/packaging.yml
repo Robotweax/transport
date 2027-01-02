@@ -13,10 +13,13 @@ on:
       - 'packaging/source-*.json'
       - 'packaging/select_source.py'
       - 'packaging/verify_candidate_tag.py'
+      - 'packaging/rc_preflight.py'
+      - '.github/workflows/rc-packaging.yml'
+      - 'packaging/candidate.json'
       - 'tests/package_consumer/**'
       - '.github/workflows/packaging.yml'
   push:
-    tags: ['v*']
+    tags: ['v*', '!v*-rc.*']
   workflow_dispatch:
     inputs:
       release_tag:
