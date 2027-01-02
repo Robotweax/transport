@@ -1968,3 +1968,24 @@ TEST(send_buffer_span_tracks_wrapped_expiry_with_tied_and_reversed_times)
     REQUIRE_EQ(buffer.drop_expired_message(30'001).first_message_number, 2U);
     REQUIRE_EQ(buffer.buffered_span_milliseconds(), 4U);
 }
+
+TEST(send_buffer_expiry_tail_scan_reaches_offset_zero)
+{
+    SendBuffer buffer {SequenceNumber {100}, 4, 1};
+    const std::array<std::byte, 1> data {};
+    auto add = [&](unsigned id, std::uint64_t time, std::uint64_t deadline) {
+        REQUIRE_EQ(buffer.enqueue_message(data, id, PacketTimestamp {id}, 99,
+                       true, time, deadline),
+            Error::none);
+    };
+    add(1, 1'000, 0);
+    add(2, 3'000, 6'000);
+    add(3, 5'000, 7'000);
+
+    REQUIRE_EQ(buffer.drop_expired_message(6'001).first_message_number, 2U);
+    REQUIRE_EQ(buffer.buffered_span_milliseconds(), 5U);
+    // Expiring the tail must skip the middle marker and find slot zero.
+    REQUIRE_EQ(buffer.drop_expired_message(7'001).first_message_number, 3U);
+    REQUIRE_EQ(buffer.size(), 1U);
+    REQUIRE_EQ(buffer.buffered_span_milliseconds(), 1U);
+}
