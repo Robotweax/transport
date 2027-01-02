@@ -35,10 +35,18 @@ def qualify(demo: Path, keygen: Path, root: Path, suite: str) -> None:
         )
         ids[role] = bytes.fromhex(json.loads(result.stdout)["key_id"])
 
+    run_cases(demo, root, suite, ids, os.environ.copy())
+
+
+def run_cases(demo: Path, root: Path, suite: str, ids: dict[str, bytes],
+              environment: dict[str, str], *, installed: bool = False) -> list[dict]:
+    """Share the setup and grant controls with the installed T07 consumer."""
+    observations = []
+
     def bundle(generation: int, active: tuple[str, ...], *, revoked: tuple[str, ...] = (),
                state: int = 1, lifetime: int = 3600) -> bytes:
         # Independent test encoder for canonical sim-binding-set-2. Use only
-        # public pins and key IDs returned by the repository's key generator.
+        # public pins and key IDs from the fixture or repository key generator.
         def field(value: bytes) -> bytes:
             return struct.pack(">H", len(value)) + value
 
@@ -62,8 +70,10 @@ def qualify(demo: Path, keygen: Path, root: Path, suite: str) -> None:
         publish(path, f"{ids[role].hex()} {operation} {STREAM}\n".encode("ascii"))
 
     def record(case: str, outcome: str, **fields) -> None:
-        print(json.dumps(dict(utc=datetime.now(timezone.utc).isoformat(),
-                              suite=suite, case=case, outcome=outcome, **fields)), flush=True)
+        event = dict(utc=datetime.now(timezone.utc).isoformat(),
+                     suite=suite, case=case, outcome=outcome, **fields)
+        observations.append(event)
+        print(json.dumps(event), flush=True)
 
     def run(case: str, name: str, pins: bytes) -> None:
         publish(trust, pins)
@@ -90,7 +100,7 @@ def qualify(demo: Path, keygen: Path, root: Path, suite: str) -> None:
             stack.callback(close_peers, peers)
 
             def start(command: list[str]) -> Peer:
-                peer = Peer(command, os.environ.copy())
+                peer = Peer(command, environment)
                 peers.append(peer)
                 return peer
 
@@ -103,8 +113,16 @@ def qualify(demo: Path, keygen: Path, root: Path, suite: str) -> None:
                               str(root / "listener.pub")])
 
             def transfer(sender: Peer, marker: int) -> None:
-                for peer in (sender, receiver):
+                for peer, role in ((sender, "tx"), (receiver, "rx")):
                     peer.wait_for("CONNECTED", "peer_authorized=true")
+                    if installed:
+                        live = session_records(peer, role)[-1]
+                        expected = "0x0003" if suite == P384 else "0x0002"
+                        attempt = 1 if role == "tx" else (7 if case == "setup-drop" else 2)
+                        if (live["attempt"] != attempt or live["state"] != "connected"
+                                or live["connected_suite"] != expected
+                                or live["peer_verified"] is not True or live["acp1_active"] is not True):
+                            raise AssertionError("incorrect installed session after recovery")
                 check_payload(marker)
 
             def check_payload(marker: int) -> None:
@@ -184,10 +202,16 @@ def qualify(demo: Path, keygen: Path, root: Path, suite: str) -> None:
                     leaver = caller(name)
                     leaver.wait_for("ERROR peer-auth v2 grant denied")
                     leaver.close()
+                    # Start the next attempt during the reconnect delay to
+                    # exercise departures on both sides of publication.
                     time.sleep(0.2)
                     if receiver.process.poll() is not None:
                         raise AssertionError("listener stopped after a peer left during setup\n"
                                              + "".join(receiver.lines))
+                # Drain all six attempts, including stale CONNECTED events,
+                # before accepting evidence from the authorized caller.
+                for _ in range(6):
+                    receiver.wait_for("READY")
                 grant(tx_grant, "listener", "subscribe")
             sender = caller(name)
             if case in ("revoked-pin", "unlisted"):
@@ -256,6 +280,16 @@ def qualify(demo: Path, keygen: Path, root: Path, suite: str) -> None:
                 verify_silence(0.35)
                 record(case, "post-close-probe", delivered=0)
 
+    def setup_and_grants(pins: bytes) -> None:
+        run("setup-drop", "new", pins)
+        for grant_state in ("missing", "malformed", "operation", "valid"):
+            run(f"no-stream-{grant_state}", "new", pins)
+
+    if installed:
+        # T07 uses only the publisher in the public fixture.
+        setup_and_grants(bundle(1, ("new",)))
+        return observations
+
     old = (root / "old.pub").read_bytes()
     overlap = bundle(1, ("old", "new"))
     current = bundle(2, ("new",), revoked=("old",))
@@ -263,9 +297,7 @@ def qualify(demo: Path, keygen: Path, root: Path, suite: str) -> None:
     run("overlap-old", "old", overlap)
     run("overlap-new", "new", overlap)
     run("overlap-ungranted", "new", overlap)
-    run("setup-drop", "new", overlap)
-    for grant_state in ("missing", "malformed", "operation", "valid"):
-        run(f"no-stream-{grant_state}", "new", overlap)
+    setup_and_grants(overlap)
     run("revoked-pin", "old", current)
     run("unlisted", "other", current)
     run("restart", "new", current)
@@ -273,6 +305,7 @@ def qualify(demo: Path, keygen: Path, root: Path, suite: str) -> None:
     run("inactive", "new", bundle(3, ("new",), state=0))
     run("revoke-rx", "new", current)
     run("revoke-tx", "new", current)
+    return observations
 
 
 if __name__ == "__main__":
