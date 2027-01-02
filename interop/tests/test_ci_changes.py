@@ -133,7 +133,8 @@ class CiChangeClassifierTests(unittest.TestCase):
                 self.assertTrue(result.openssl_floor)
 
     def test_release_gate_tools_select_python_tests(self) -> None:
-        for path in ("tools/qualify_t09.py", "interop/tests/test_t09_release.py",
+        for path in ("tools/reconcile_interop.py", "interop/tests/test_reconcile_interop.py",
+                     "tools/qualify_t09.py", "interop/tests/test_t09_release.py",
                      "tools/qualify_t10.py", "interop/tests/test_t10_review.py"):
             with self.subTest(path=path):
                 result = ci_changes.classify([path])

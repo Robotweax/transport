@@ -162,6 +162,7 @@ releases.
 
 ## Releases and migration
 
+- [Interoperability evidence review](interop-evidence-review.md) explains how to track retries and report results by review scope.
 - [Robotweax Transport 1.0.2 release notes](release-notes-1.0.2.md) cover bonded listener isolation and upgrade guidance.
 - [Robotweax Transport 1.0.1 release notes](release-notes-1.0.1.md): ABI line 1 maintenance release fixing MSVC Debug PEERAUTH v2-KEM `noexcept` container-proxy OOM safety, Windows dynamic OpenSSL PQC probe `PATH` discovery, FFmpeg major-only ABI validation, and OBS peer teardown stability.
 - [Robotweax Transport 1.0.0 release notes](release-notes-1.0.0.md): ABI line 1, active stability policy, post-quantum PEERAUTH v2-KEM, unconditional AES-GCM/ACP1/P-256 PeerAuth, RTP-over-SRT gateway, and pre-1.0 hardening.

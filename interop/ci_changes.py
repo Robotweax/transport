@@ -29,6 +29,8 @@ PROVERIF_TOOLING_FILES = {
     "tools/run_proverif.py",
 }
 PYTHON_TOOLING_FILES = {
+    "tools/reconcile_interop.py",
+    "interop/tests/test_reconcile_interop.py",
     "tools/qualify_t08.py",
     "interop/tests/test_t08_budget.py",
     "tools/qualify_t09.py",
