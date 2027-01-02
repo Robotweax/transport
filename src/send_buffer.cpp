@@ -1519,7 +1519,11 @@ SendDropResult SendBuffer::drop_expired_message(
         return result;
     }
     std::uint64_t next_earliest = (std::numeric_limits<std::uint64_t>::max)();
-    for (std::size_t offset = 0; offset < sequence_span_; ++offset) {
+    // Earlier expirations leave drop markers until ACK retirement. Skip
+    // that prefix, but still check live messages in sequence order since
+    // their deadlines need not be ordered.
+    for (auto offset = first_occupied_offset(); offset < sequence_span_;
+        ++offset) {
         auto& first = slots_[wrap(head_, offset)];
         if (!first.occupied
             || first.metadata.live.expiration_microseconds == 0U) {
