@@ -425,7 +425,8 @@ private:
     void record_group_submission(Slot&, std::uint64_t now) noexcept;
     void discard_slot(Slot& slot, bool retain_drop_marker = false) noexcept;
     void refresh_first_buffered_enqueue_time() noexcept;
-    void refresh_buffered_enqueue_time_bounds() noexcept;
+    void refresh_buffered_enqueue_time_bounds(
+        std::size_t begin, std::size_t end) noexcept;
     void compact_retransmission_queue() noexcept;
     void compact_drop_request_queue() noexcept;
     [[nodiscard]] bool queue_drop_request(SequenceNumber sequence) noexcept;

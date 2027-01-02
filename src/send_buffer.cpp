@@ -376,13 +376,24 @@ void SendBuffer::refresh_first_buffered_enqueue_time() noexcept
     }
 }
 
-void SendBuffer::refresh_buffered_enqueue_time_bounds() noexcept
+void SendBuffer::refresh_buffered_enqueue_time_bounds(
+    std::size_t begin, std::size_t end) noexcept
 {
-    refresh_first_buffered_enqueue_time();
-    if (occupied_count_ == 0U) {
+    if (occupied_count_ == 0U)
         return;
-    }
-    for (std::size_t offset = sequence_span_; offset > 0U; --offset) {
+
+    // Drop markers retain enqueue times. Only the endpoints of this
+    // contiguous live range could have supplied the cached bounds.
+    // Equal timestamps are ambiguous, so refresh on a match.
+    if (slots_[wrap(head_, begin)].enqueue_microseconds
+        == first_buffered_enqueue_microseconds_)
+        refresh_first_buffered_enqueue_time();
+    if (slots_[wrap(head_, end - 1U)].enqueue_microseconds
+        != last_buffered_enqueue_microseconds_)
+        return;
+
+    for (std::size_t offset = end == sequence_span_ ? begin : sequence_span_;
+        offset > 0U; --offset) {
         const auto& slot = slots_[wrap(head_, offset - 1U)];
         if (slot.occupied) {
             last_buffered_enqueue_microseconds_ = slot.enqueue_microseconds;
@@ -1571,7 +1582,7 @@ SendDropResult SendBuffer::drop_expired_message(
             slot.metadata.dropped.message_last = result.sequences.last;
             slot.metadata.dropped.remaining_bytes = remaining_bytes;
         }
-        refresh_buffered_enqueue_time_bounds();
+        refresh_buffered_enqueue_time_bounds(offset, message_offset);
         return result;
     }
     // Nothing expired: the scan established the exact earliest expiration.
