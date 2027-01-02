@@ -1,3 +1,9 @@
+robotweax-srt (1.0.2-1) resolute; urgency=high
+
+  * Update to Robotweax Transport 1.0.2 with bonded listener isolation.
+
+ -- Robotweax GmbH <srtpioneer@proton.me>  Fri, 01 Jan 2027 17:45:00 +0100
+
 robotweax-srt (1.0.1-1) resolute; urgency=medium
 
   * Package Robotweax Transport 1.0.1 from the frozen source commit.

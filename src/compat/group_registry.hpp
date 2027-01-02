@@ -1,6 +1,8 @@
 #include "compat/ag1_lock_diagnostics.hpp"
 #pragma once
 
+#include "peer_instance.hpp"
+
 #include "compat/closed_handle_history.hpp"
 #ifdef ROBOTWEAX_SRT_PRIVATE_AG1_LIVE
 #include "compat/ag1_live_prepared.hpp"
@@ -402,6 +404,7 @@ struct GroupRecord {
     // that, a pin whose holders all failed may be replaced by a new peer
     // group; afterwards the peer group is fixed for the group's lifetime.
     bool peer_group_confirmed = false;
+    handshake_detail::PeerInstance mirror_instance {};
     SRTSOCKET mirror_listener = SRT_INVALID_SOCK;
     // Snapshot of the listener bond that owned this mirror at admission.
     std::uint64_t mirror_bond_scope = 0;
@@ -607,6 +610,7 @@ public:
     // member of one mirror carries the same setting, so a listener with an
     // IF_OFFERED policy never mixes labeled and unlabeled members.
     struct MirrorExtensions {
+        handshake_detail::PeerInstance peer_instance {};
         bool path_identifier = false;
         bool standby_rtt = false;
         bool peer_auth_group_bound = false;
@@ -646,8 +650,9 @@ public:
     // Non-authorizing, allocation-free preflight for a full listener. Only
     // existing live bonding mirrors in this listener/bond qualify; callback
     // domain and extension checks still apply during prepare_mirror.
-    [[nodiscard]] bool has_existing_mirror(
-        SRTSOCKET listener, SRTSOCKET peer_group, SRT_GROUP_TYPE type) noexcept;
+    [[nodiscard]] bool has_existing_mirror(SRTSOCKET listener,
+        SRTSOCKET peer_group, SRT_GROUP_TYPE type,
+        handshake_detail::PeerInstance instance = std::nullopt) noexcept;
     [[nodiscard]] bool prepare_mirror(SRTSOCKET listener, SRTSOCKET peer_group,
         SRT_GROUP_TYPE type, std::uint32_t initial_sequence,
         MirrorDescription& output, std::uint64_t admission_domain = 0,

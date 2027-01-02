@@ -20,7 +20,9 @@ import tempfile
 import time
 
 from run_encrypted_interop import PASSPHRASE_ENVIRONMENT, RunOptions, Scenario, run_scenario
+from srt_handshake_trace import CallerListenerFaultProxy, RendezvousFault
 
+STABLE = "fdc6715eb6fd4dab72270f6f66959ffffe71c529"
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples"))
 sys.path.insert(0, str(ROOT / "tests"))
@@ -241,11 +243,80 @@ def matrix(work):
     return rows
 
 
+def compatible_pairs():
+    """Only explicit same-mode Live pairs, never an inferred fallback."""
+    for mode in ("ctr", "gcm"):
+        for left, right in (("new", "stable"), ("new", mode), ("stable", mode)):
+            yield left, right, mode
+            yield right, left, mode
+
+
+def recovery_summary(relay, packet):
+    observation = relay.data_key_observation("sender_to_receiver")
+    selectors = observation["selectors"]
+    if (relay.error() is not None or not relay.arq_trace_complete()
+            or observation["complete"] is not True
+            or observation["packets"] != 800
+            or observation["unencrypted_packets"] != 0
+            or len(observation["destination_socket_ids"]) != 1
+            or observation["transitions"] != 3
+            or len(selectors) != observation["transitions"] + 1
+            or any(k not in (1, 2) for k in selectors)
+            or any(a == b for a, b in zip(selectors, selectors[1:]))):
+        raise CheckFailed("incomplete encrypted rotation evidence")
+    faults = relay.fault_observations()
+    if len(faults) != 1:
+        raise CheckFailed("unexpected recovery fault count")
+    fault = faults[0]
+    if (fault.get("action") != "drop" or fault.get("packet_kind") != "data"
+            or fault.get("occurrence") != packet
+            or fault.get("retransmission_observed") is not True
+            or fault.get("retransmission_flag") is not True
+            or fault.get("key_selection") not in (1, 2)
+            or fault.get("retransmission_key_selection") != fault.get("key_selection")):
+        raise CheckFailed("missing encrypted recovery evidence")
+    return {"transitions": observation["transitions"], "recovered_packet": packet}
+
+
+def compatible_recovery(work, caller, listener, mode):
+    if (caller, listener, mode) not in compatible_pairs():
+        raise CheckFailed("unsupported peer profile")
+    label = f"{mode}-{caller}-to-{listener}-recovery"
+
+    def peer(name):
+        return work / name / ("peer" if name == mode else "robotweax_srt_interop_peer")
+
+    case = Scenario(label, peer(caller), peer(listener), 16, 750)
+    extra = dict(crypto_mode="gcm", expected_crypto_mode="gcm",
+                 maximum_payload_size=1200, expected_maximum_payload_size=1200)
+    options = RunOptions(1200 * 800, 30, 256, 64, **(extra if mode == "gcm" else {}))
+    env = {**os.environ, PASSPHRASE_ENVIRONMENT: secrets.token_hex(24)}
+    packet = 384
+    relay = None
+    with ExitStack() as stack:
+        def start(port):
+            nonlocal relay
+            fault = RendezvousFault("drop", "sender_to_receiver", packet)
+            relay = stack.enter_context(CallerListenerFaultProxy(port, fault))
+            relay.start()
+            return relay.port
+
+        run_scenario(case, options, work, env, relay_port=start)
+    if relay is None:
+        raise CheckFailed("missing recovery relay")
+    summary = recovery_summary(relay, packet)
+    return dict(caller=caller, listener=listener, profile=mode, bytes=options.byte_count,
+                sha256=hashlib.sha256((work / (label + ".output")).read_bytes()).hexdigest(),
+                **summary)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--haivision", type=Path, required=True, help="Local Git repository containing both CI pins")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--compatible-recovery", action="store_true",
+                        help="Also test 1.0.2, development and pinned Live peers through rotation and loss")
     args = parser.parse_args()
     revision = git(ROOT, "rev-parse", "HEAD").decode().strip()
     workflow = git(ROOT, "show", revision + ":.github/workflows/ci.yml").decode()
@@ -253,6 +324,8 @@ def main():
                 if line.startswith(("  REFERENCE_SRT_COMMIT:", "  REFERENCE_SRT_AEAD_COMMIT:")))
     revisions = {"new": revision, "old": T01_BASELINE,
                  "ctr": pins["REFERENCE_SRT_COMMIT"], "gcm": pins["REFERENCE_SRT_AEAD_COMMIT"]}
+    if args.compatible_recovery:
+        revisions["stable"] = STABLE
     evidence = {"fixture_sha256": fixtures(revision), "profile": "static Release, Transport PQC ON",
                 "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 "platform": sys.platform,
@@ -262,11 +335,15 @@ def main():
         for name, commit in revisions.items():
             if not re.fullmatch("[0-9a-f]{40}", commit):
                 raise ValueError(f"expected a pinned revision for {name}")
-            repo = ROOT if name in ("old", "new") else args.haivision
+            repo = ROOT if name in ("old", "new", "stable") else args.haivision
             evidence["peers"][name] = build(repo, commit, work, name, args.jobs)
         evidence["legacy_wire_sha256"] = legacy_wire(work)
         try:
             evidence["rows"] = matrix(work)
+            if args.compatible_recovery:
+                evidence["compatible_recovery"] = [
+                    compatible_recovery(work, *pair) for pair in compatible_pairs()
+                ]
         except CheckFailed as error:
             raise RuntimeError(f"T06 peer matrix failed: {error}") from None
         except Exception as error:
@@ -274,7 +351,8 @@ def main():
             raise RuntimeError(f"T06 peer matrix failed ({type(error).__name__})") from None
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
-    print(f"PASS T06 {len(evidence['rows'])} cases")
+    count = len(evidence["rows"]) + len(evidence.get("compatible_recovery", []))
+    print(f"PASS T06 {count} cases")
 
 
 if __name__ == "__main__":

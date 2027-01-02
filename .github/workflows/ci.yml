@@ -3027,12 +3027,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 https://github.com/Robotweax/transport.git refs/tags/v1.0.1
+          git fetch --no-tags --depth=1 https://github.com/Robotweax/transport.git refs/tags/v1.0.1 refs/tags/v1.0.2
           ref="$RUNNER_TEMP/t06-reference"
           git init -q "$ref"
           git -C "$ref" fetch --no-tags --depth=1 https://github.com/Haivision/srt.git \
             "$REFERENCE_SRT_COMMIT" "$REFERENCE_SRT_AEAD_COMMIT"
-          python3 interop/run_t06_interop.py --haivision "$ref" --jobs 4 \
+          python3 interop/run_t06_interop.py --haivision "$ref" --jobs 4 --compatible-recovery \
             --output "$RUNNER_TEMP/experimental-evidence/t06.json"
       - name: Qualify host-managed timer and Hybrid control gates (Windows)
         if: runner.os == 'Windows'
