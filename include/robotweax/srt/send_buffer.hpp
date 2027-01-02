@@ -460,6 +460,9 @@ private:
     std::size_t retained_drop_count_ = 0;
     std::size_t buffered_plaintext_bytes_ = 0;
     std::size_t expiring_packet_count_ = 0;
+    // All retained slots before this absolute position are drop markers
+    // or have unlimited lifetime. Prefix retirement can pass the cursor.
+    std::uint64_t expiry_cursor_ = 0;
     // Lower bound of every buffered expiration. Lets the per-poll expiry
     // check return without a scan until the earliest TTL can have elapsed.
     std::uint64_t earliest_expiration_microseconds_ = 0;

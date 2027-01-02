@@ -1857,3 +1857,60 @@ TEST(send_buffer_expiry_skips_wrapped_markers_and_refines_live_deadlines)
         Error::none);
     REQUIRE_EQ(buffer.drop_expired_message(71).first_message_number, 11U);
 }
+
+TEST(send_buffer_mixed_ttl_keeps_the_first_live_deadline_across_ack_and_reuse)
+{
+    const std::array<std::byte, 1> data {};
+    SendBuffer b {SequenceNumber {SequenceNumber::mask - 1U}, 6, 1};
+    const auto append = [&](unsigned id, std::uint64_t deadline) {
+        REQUIRE_EQ(b.enqueue_message(
+                       data, id, PacketTimestamp {}, 1, true, id, deadline),
+            Error::none);
+    };
+    append(1, 0);
+    append(2, 0);
+    append(3, 90);
+    append(4, 10);
+    append(5, 0);
+    append(6, 20);
+    const auto first = b.first_sequence();
+    REQUIRE_EQ(b.drop_expired_message(11).first_message_number, 4U);
+    REQUIRE_EQ(b.acknowledge_before(first.next()), Error::none);
+    append(7, 30);
+    SendBuffer copy = b;
+    for (auto* q : {&b, &copy}) {
+        REQUIRE_EQ(q->drop_expired_message(21).first_message_number, 6U);
+        REQUIRE_EQ(q->drop_expired_message(31).first_message_number, 7U);
+        REQUIRE(!q->drop_expired_message(90));
+        REQUIRE_EQ(q->next_expiration_microseconds(),
+            std::optional<std::uint64_t> {90});
+        REQUIRE_EQ(q->drop_expired_message(91).first_message_number, 3U);
+        REQUIRE_EQ(q->acknowledge_before(q->next_sequence()), Error::none);
+    }
+    REQUIRE(b.synchronize_empty(b.next_sequence().advanced(99)));
+    append(8, 100);
+    REQUIRE_EQ(b.drop_expired_message(101).first_message_number, 8U);
+}
+
+TEST(send_buffer_abandonment_revisits_unlimited_slots_before_expiry_cursor)
+{
+    const std::array<std::byte, 1> payload {};
+    const SequenceNumber first {99};
+    SendBuffer b {first, 4, 1};
+    for (unsigned i = 0; i < 4; ++i) {
+        DataHeader header {.sequence = first.advanced(i),
+            .message_number = i + 1,
+            .boundary = MessageBoundary::solo,
+            .destination_socket_id = 0x40000007U};
+        REQUIRE_EQ(b.import_group_original(header, payload, payload.size(),
+                       CryptoMode::automatic, 1, i == 3 ? 10U : 0U),
+            Error::none);
+    }
+    const auto token = b.group_original_submission(first.next());
+    REQUIRE(token);
+    REQUIRE_EQ(b.drop_expired_message(11).first_message_number, 4U);
+    REQUIRE(b.expire_unsubmitted_group_original(*token, 20));
+    REQUIRE(!b.drop_expired_message(20));
+    REQUIRE_EQ(b.drop_expired_message(21).sequences.first, first.next());
+    REQUIRE_EQ(b.size(), 2U);
+}

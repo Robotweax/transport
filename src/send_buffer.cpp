@@ -766,6 +766,8 @@ bool SendBuffer::expire_unsubmitted_group_original(
         return false;
     }
     slot->group_abandoned = true;
+    // Abandonment can give a previously unlimited original a deadline.
+    expiry_cursor_ = std::min(expiry_cursor_, token.sequence_position);
     // Use the ordinary TTL retirement path so the sender emits a DROPREQ
     // and retains a drop marker for later loss reports.
     auto& expiration = slot->metadata.live.expiration_microseconds;
@@ -1519,11 +1521,19 @@ SendDropResult SendBuffer::drop_expired_message(
         return result;
     }
     std::uint64_t next_earliest = (std::numeric_limits<std::uint64_t>::max)();
-    // Earlier expirations leave drop markers until ACK retirement. Skip
-    // that prefix, but still check live messages in sequence order since
-    // their deadlines need not be ordered.
-    for (auto offset = first_occupied_offset(); offset < sequence_span_;
-        ++offset) {
+    const auto base = first_sequence_position();
+    auto offset = expiry_cursor_ > base
+        ? static_cast<std::size_t>(expiry_cursor_ - base)
+        : first_occupied_offset();
+    // Only skip markers and unlimited messages. Stop at the first
+    // finite deadline even when a later message will expire first.
+    for (; offset < sequence_span_; ++offset) {
+        const auto& slot = slots_[wrap(head_, offset)];
+        if (slot.occupied && slot.metadata.live.expiration_microseconds != 0U)
+            break;
+    }
+    expiry_cursor_ = sequence_position_at(offset);
+    for (; offset < sequence_span_; ++offset) {
         auto& first = slots_[wrap(head_, offset)];
         if (!first.occupied
             || first.metadata.live.expiration_microseconds == 0U) {
