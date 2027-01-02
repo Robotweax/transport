@@ -12,6 +12,7 @@ on:
       - 'packaging/tests/**'
       - 'packaging/source-*.json'
       - 'packaging/select_source.py'
+      - 'packaging/verify_candidate_tag.py'
       - 'tests/package_consumer/**'
       - '.github/workflows/packaging.yml'
   push:
