@@ -1916,3 +1916,27 @@ TEST(send_buffer_abandonment_revisits_unlimited_slots_before_expiry_cursor)
     REQUIRE_EQ(b.drop_expired_message(21).sequences.first, first.next());
     REQUIRE_EQ(b.size(), 2U);
 }
+
+TEST(send_buffer_abandonment_must_not_advance_the_cursor)
+{
+    const std::array<std::byte, 1> payload {};
+    const SequenceNumber first {99};
+    SendBuffer b {first, 4, 1};
+    constexpr std::array<std::uint64_t, 4> deadlines {0, 15, 0, 10};
+    for (unsigned i = 0; i < deadlines.size(); ++i) {
+        DataHeader header {.sequence = first.advanced(i),
+            .message_number = i + 1,
+            .boundary = MessageBoundary::solo,
+            .destination_socket_id = 0x40000007U};
+        REQUIRE_EQ(b.import_group_original(header, payload, payload.size(),
+                       CryptoMode::automatic, 1, deadlines[i]),
+            Error::none);
+    }
+    const auto token = b.group_original_submission(first.advanced(2));
+    REQUIRE(token);
+    REQUIRE_EQ(b.drop_expired_message(11).first_message_number, 4U);
+    // Abandoning message 3 must leave the cursor at message 2.
+    REQUIRE(b.expire_unsubmitted_group_original(*token, 12));
+    REQUIRE_EQ(b.drop_expired_message(13).first_message_number, 3U);
+    REQUIRE_EQ(b.drop_expired_message(16).first_message_number, 2U);
+}
