@@ -16,11 +16,30 @@ python3 packaging/select_source.py --directory "$PINS" --json \
   --candidate-archive "$ARCHIVE" --tag v1.1.0-rc.1 --tagged-commit "$PRODUCT_SHA"
 ```
 
-Only the explicit archive check reads this pin. Replace it for each new
+Only explicit candidate checks read this pin. Replace it for each new
 candidate. Normal selection continues to use numeric `source-*.json`
-manifests. This checks local bytes against the pin. Annotated tag
-verification, source-tree comparison, package builds and signing remain
-separate work under [#747](https://github.com/Robotweax/transport/issues/747).
+manifests. The offline check verifies local bytes against the pin.
+
+### Read-only annotated tag check
+
+After a separately authorized tag cut, obtain the annotated tag object SHA
+from the approved cut record. Keep it independent of the live ref being
+checked. Use the GitHub CLI with read access to Robotweax/transport.
+
+```sh
+python3 packaging/verify_candidate_tag.py --directory "$PINS" --archive "$ARCHIVE" \
+  --tag v1.1.0-rc.1 --commit "$PRODUCT_SHA" --tag-object "$TAG_OBJECT_SHA"
+```
+
+The command repeats the archive preflight and checks the live ref before
+and after reading the annotation. It requires the exact tag name and a
+direct reference to the frozen product commit. Retain the JSON output
+with the candidate evidence. Repeat the check before each handoff and
+discard prior evidence if the pin changes.
+
+This check cannot establish signer identity or prove source-tree equivalence.
+Package builds, signing and publication controls remain separate work under
+[#747](https://github.com/Robotweax/transport/issues/747).
 Do not push a candidate tag through the stable publication workflows.
 
 ## Version 1.0.2 source recipes

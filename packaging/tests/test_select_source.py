@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import call, patch
 
 
 SELECT_SOURCE = Path(__file__).resolve().parents[1] / "select_source.py"
@@ -48,6 +49,49 @@ class PackagingSourceSelectionTests(unittest.TestCase):
         })
         (self.directory / "source-1.1.0-rc.1.json").replace(self.directory / "candidate.json")
         return archive
+
+    def test_candidate_annotation_binds_live_ref_and_archive(self):
+        with patch.object(sys, "path", [str(SELECT_SOURCE.parent), *sys.path]):
+            import verify_candidate_tag as verifier
+
+        archive = self.candidate()
+        tag, commit, oid = "v1.1.0-rc.1", "c" * 40, "a" * 40
+        ref = {"ref": f"refs/tags/{tag}", "object": {"type": "tag", "sha": oid}}
+        annotation = {"tag": tag, "sha": oid, "object": {"type": "commit", "sha": commit}}
+        args = (self.directory, archive, tag, commit, oid)
+        with patch.object(verifier, "github", side_effect=[ref, annotation, ref]) as api:
+            result = verifier.verify(*args)
+            self.assertEqual(result["channel"], "candidate")
+            self.assertEqual(result["tag_object"], oid)
+            self.assertEqual(result["sha256"], hashlib.sha256(archive.read_bytes()).hexdigest())
+            self.assertEqual(api.call_args_list, [
+                call(f"ref/tags/{tag}"), call(f"tags/{oid}"), call(f"ref/tags/{tag}"),
+            ])
+
+        moved = dict(ref, object={"type": "tag", "sha": "b" * 40})
+        for responses in (
+            [moved], [dict(ref, ref="refs/tags/v1.1.0")],
+            [dict(ref, object={"type": "commit", "sha": commit})],
+            [ref, dict(annotation, tag="v1.1.0-rc.2")],
+            [ref, dict(annotation, sha="d" * 40)],
+            [ref, dict(annotation, object={"type": "tag", "sha": commit})],
+            [ref, dict(annotation, object={"type": "commit", "sha": "d" * 40})],
+            [ref, annotation, moved],
+        ):
+            with self.subTest(responses=responses), patch.object(
+                verifier, "github", side_effect=responses
+            ), self.assertRaises(ValueError):
+                verifier.verify(*args)
+
+        with patch.object(verifier, "github") as api:
+            for bad in ((tag, commit, "short"), ("v1.1.0", commit, oid),
+                        ("v1.1.0-rc.2", commit, oid), (tag, "e" * 40, oid)):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    verifier.verify(self.directory, archive, *bad)
+            archive.write_bytes(b"replaced")
+            with self.assertRaises(ValueError):
+                verifier.verify(*args)
+            api.assert_not_called()
 
     def test_candidate_archive_is_explicit_and_isolated_from_stable_selection(self):
         stable = self.manifest("1.0.1", "a" * 40)
