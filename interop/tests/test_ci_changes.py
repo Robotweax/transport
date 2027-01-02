@@ -132,8 +132,16 @@ class CiChangeClassifierTests(unittest.TestCase):
                 self.assertTrue(result.aead_platform)
                 self.assertTrue(result.openssl_floor)
 
+    def test_t07_grant_dependencies_select_installed_runs(self):
+        for path in ("examples/test_peer_auth_rotation.py", "examples/test_peer_auth_grants.py",
+                     "examples/peer_session.schema.json"):
+            with self.subTest(path=path):
+                result = ci_changes.classify([path])
+                self.assertTrue(result.aead_platform)
+                self.assertTrue(result.openssl_floor)
+
     def test_release_gate_tools_select_python_tests(self) -> None:
-        for path in ("tools/reconcile_interop.py", "interop/tests/test_reconcile_interop.py",
+        for path in ("interop/tests/test_t07_installed.py", "tools/reconcile_interop.py", "interop/tests/test_reconcile_interop.py",
                      "tools/qualify_t09.py", "interop/tests/test_t09_release.py",
                      "tools/qualify_t10.py", "interop/tests/test_t10_review.py"):
             with self.subTest(path=path):
