@@ -204,17 +204,24 @@ installers (`Robotweax.TransportSDK.OpenSSL`, `Robotweax.TransportSDK.BCrypt`).
 
 ## Installing the SDK
 
-Install the latest published SDK with WinGet, choosing one or both backends:
+WinGet lists each backend separately. Check the available version before
+installing or upgrading. For example, run
+`winget show --id Robotweax.TransportSDK.OpenSSL --exact --source winget`.
+Use 1.0.2 or later for the [bonded listener security fix](https://github.com/Robotweax/transport/security/advisories/GHSA-rhm6-gfrj-9xp2).
+If the catalog is behind, get the signed installer from the
+[latest GitHub release](https://github.com/Robotweax/transport/releases/latest).
+
+Choose one or both backends.
 
 ```powershell
-winget install Robotweax.TransportSDK.OpenSSL
-winget install Robotweax.TransportSDK.BCrypt
+winget install --id Robotweax.TransportSDK.OpenSSL --exact --source winget
+winget install --id Robotweax.TransportSDK.BCrypt --exact --source winget
 ```
 
 WinGet downloads the signed installer from the GitHub release and runs it
-silently. Windows asks for administrator approval. To update later, run
-`winget upgrade` with the same package identifier. A new release appears in
-WinGet only after Microsoft has accepted its manifests.
+silently. Windows may ask for administrator approval. To update later, replace
+`install` with `upgrade` in the corresponding command. Each version must
+pass Microsoft’s review and catalog publication before WinGet offers it.
 
 You can also download an installer from
 [GitHub releases](https://github.com/Robotweax/transport/releases).

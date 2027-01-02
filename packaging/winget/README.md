@@ -16,7 +16,7 @@ installer registers the same version as `PackageVersion`; winget-pkgs asks for i
 only when the two differ. Users install with, for example:
 
 ```powershell
-winget install Robotweax.TransportSDK.OpenSSL
+winget install --id Robotweax.TransportSDK.OpenSSL --exact --source winget
 ```
 
 The portable zips are not listed. WinGet's zip support installs executables,
