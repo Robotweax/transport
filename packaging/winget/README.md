@@ -16,7 +16,7 @@ installer registers the same version as `PackageVersion`; winget-pkgs asks for i
 only when the two differ. Users install with, for example:
 
 ```powershell
-winget install Robotweax.TransportSDK.OpenSSL
+winget install --id Robotweax.TransportSDK.OpenSSL --exact --source winget
 ```
 
 The portable zips are not listed. WinGet's zip support installs executables,
@@ -46,6 +46,11 @@ Hosted runners have no `winget` client, so step 2 does what `winget install`
 would do rather than calling it.
 
 ## Submitting
+
+Both packages are published in
+[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs/tree/master/manifests/r/Robotweax/TransportSDK),
+starting with version 1.0.1. Every later release needs its own submission, with
+one pull request per package.
 
 Nothing here submits to WinGet. Submitting opens a pull request in
 `microsoft/winget-pkgs` under the submitter's GitHub account, and Microsoft
