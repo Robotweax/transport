@@ -32,6 +32,7 @@ PYTHON_TOOLING_FILES = {
     "tools/reconcile_interop.py",
     "interop/tests/test_reconcile_interop.py",
     "tools/qualify_t08.py",
+    "interop/tests/test_t07_installed.py",
     "interop/tests/test_t08_budget.py",
     "tools/qualify_t09.py",
     "interop/tests/test_t09_release.py",
@@ -1237,6 +1238,10 @@ def classify(
                         "examples/peer_session.hpp", "examples/peer_session.schema.json",
                         "examples/test_peer_auth_grants.py", "examples/test_peer_auth_rotation.py"):
                 change_set.experimental = True
+            if path in ("examples/test_peer_auth_rotation.py", "examples/test_peer_auth_grants.py",
+                        "examples/peer_session.schema.json"):
+                change_set.aead_platform = True
+                change_set.openssl_floor = True
             # T06 and T07 build the bridge from these files and parse its output.
             if path in BRIDGE_QUALIFICATION_FILES:
                 change_set.experimental = True
