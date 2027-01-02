@@ -189,6 +189,18 @@ library and, on Windows, the BCrypt library. For both suites it must refuse
 configuration before connecting and deliver zero media. The test uses public
 T01 identities only on IPv4 loopback. Never deploy those identities.
 
+For each enabled suite, the installed bridge exercises six caller departures
+during setup. The listener must serve the next authorized transfer. The
+`installed_controls` report counts only refusals observed before connection
+publication. A departure after publication can produce a normal disconnect,
+so zero observed setup refusals leaves that timing path unconfirmed.
+
+With a missing Stream ID, a missing, malformed or wrong-operation local grant
+must stop the listener without media. A valid grant must allow the listener
+to refuse the first attempt and admit an authorized second attempt. Each
+suite records five outcomes alongside the consumer and library SHA-256
+digests. The same recovered datagram counts once per successful case.
+
 Run from the checkout with Python 3.10+, CMake, a C++20 compiler and a
 dynamic OpenSSL installation visible to both CMake and the platform loader.
 Use the second command in an environment with the older OpenSSL provider.

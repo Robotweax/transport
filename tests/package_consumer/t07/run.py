@@ -21,6 +21,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "examples"))
+from test_peer_auth_rotation import run_cases  # noqa: E402
 from test_udp_bridge import Peer, close_peers, reserve_port  # noqa: E402
 
 SUITES = {2: "x25519-mlkem768", 3: "p384-mlkem1024"}
@@ -112,6 +113,63 @@ def install(work, mode, backend, args, *, reject=False):
                          consumer_sha256=digest(app), options="default off" if enabled else "SRT_EINVOP")
 
 
+def write_identity(vector, role, key, pin):
+    key.write_bytes(bytes.fromhex(vector[f"static_sk_t_{role}_hex"]
+                                  + vector[f"static_seed_pq_{role}_hex"]))
+    pin.write_bytes(bytes.fromhex(vector[f"static_pk_t_{role}_hex"]
+                                  + vector[f"static_ek_pq_{role}_hex"]))
+
+
+def control_summary(suite, events):
+    """Keep terminal results only. The authorized event describes the same datagram."""
+    expected = {
+        "setup-drop": ("served-after-setup-drops", 1),
+        "no-stream-missing": ("terminal-local-denial", 0),
+        "no-stream-malformed": ("terminal-local-denial", 0),
+        "no-stream-operation": ("terminal-local-denial", 0),
+        "no-stream-valid": ("ungranted-refused-then-authorized", 1),
+    }
+    outcomes = {}
+    for event in events:
+        case = event["case"]
+        if event["suite"] != suite or case not in expected:
+            raise RuntimeError("unexpected installed control")
+        if event["outcome"] == "authorized" and case in ("setup-drop", "no-stream-valid"):
+            continue
+        if (case in outcomes or type(event["delivered"]) is not int
+                or (event["outcome"], event["delivered"]) != expected[case]):
+            raise RuntimeError("incorrect or duplicate installed control")
+        result = dict(outcome=event["outcome"], delivered_datagrams=event["delivered"])
+        if case == "setup-drop":
+            count = event.get("setup_refusals")
+            if type(count) is not int or not 0 <= count <= 6:
+                raise RuntimeError("invalid setup refusal count")
+            result.update(departures=6, setup_refusals=count)
+        if case == "no-stream-valid":
+            if event.get("attempt") != 2:
+                raise RuntimeError("missing authorized second attempt")
+            result.update(authorized_attempt=2)
+        outcomes[case] = result
+    if outcomes.keys() != expected.keys():
+        raise RuntimeError("incomplete installed controls")
+    return outcomes
+
+
+def installed_controls(package, vector):
+    suite = SUITES[vector["suite_id"]]
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        ids = {}
+        for role, name in (("C", "new"), ("L", "listener")):
+            write_identity(vector, role, root / f"{name}.key", root / f"{name}.pub")
+            ids[name] = bytes.fromhex(vector[f"key_id_{role}_hex"])
+        # Deliberately grant the caller's own ID instead of the listener's
+        # during the six setup departures.
+        ids["other"] = ids["new"]
+        events = run_cases(package.app, root, suite, ids, package.env(), installed=True)
+        return control_summary(suite, events)
+
+
 def exercise(consumer, runtime, vector=None, *, reject=False):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -124,11 +182,8 @@ def exercise(consumer, runtime, vector=None, *, reject=False):
             cmd = [str(consumer.app), "send" if role == "C" else "receive",
                    "--udp-port", str(port), *common]
             if vector:
-                key, pin, grant = [root / (role + ext) for ext in (".key", ".pub", ".grant")]
-                key.write_bytes(bytes.fromhex(vector[f"static_sk_t_{role}_hex"]
-                                              + vector[f"static_seed_pq_{role}_hex"]))
-                pin.write_bytes(bytes.fromhex(vector[f"static_pk_t_{other}_hex"]
-                                              + vector[f"static_ek_pq_{other}_hex"]))
+                key, pin, grant = root / f"{role}.key", root / f"{other}.pub", root / f"{role}.grant"
+                write_identity(vector, role, key, root / f"{role}.pub")
                 operation = "subscribe" if role == "C" else "publish"
                 grant.write_text(f"{vector[f'key_id_{other}_hex']} {operation} {STREAM}\n", encoding="ascii")
                 cmd += ["--peer-auth", "v2-" + SUITES[vector["suite_id"]],
@@ -192,7 +247,7 @@ def qualify(args, work):
     if not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise RuntimeError("expected a full source revision")
     evidence = dict(revision=revision, system=platform.system(), host=platform.machine(),
-                    build="Release shared", packages=[], rejected_on=[], sessions=[])
+                    build="Release shared", packages=[], rejected_on=[], sessions=[], installed_controls=[])
     if args.older:
         profiles = [("openssl", "AUTO")]
     else:
@@ -224,8 +279,14 @@ def qualify(args, work):
             delivered = exercise(consumer, package, vector, reject=not package.enabled)
             row = dict(suite=SUITES[vector["suite_id"]], caller_backend=backend,
                        caller_library=record["library_sha256"], caller_mode=mode,
-                       listener_mode="ON", consumer_sha256=digest(consumer.app),
+                       listener_mode="ON", listener_library=digest(consumer.library),
+                       consumer_sha256=digest(consumer.app),
                        result="verified" if package.enabled else "refused", bytes=delivered)
+            if package.enabled:
+                controls = installed_controls(package, vector)
+                evidence["installed_controls"].append(dict(
+                    suite=row["suite"], library_sha256=row["caller_library"],
+                    consumer_sha256=row["consumer_sha256"], outcomes=controls))
             evidence["sessions"].append(row)
             print(json.dumps(row), flush=True)
     return evidence

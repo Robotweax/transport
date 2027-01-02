@@ -1835,8 +1835,10 @@ TEST(send_buffer_expiry_skips_wrapped_markers_and_refines_live_deadlines)
     const auto head = buffer.drop_expired_message(11);
     REQUIRE_EQ(head.packets, 2U);
     REQUIRE_EQ(head.sequences.first, first);
-    REQUIRE_EQ(
-        buffer.drop_expired_message(11).sequences.first, first.advanced(2));
+    const auto wrapped = buffer.drop_expired_message(11);
+    REQUIRE_EQ(wrapped.packets, 1U);
+    REQUIRE_EQ(wrapped.first_message_number, 7U);
+    REQUIRE_EQ(wrapped.sequences.first, first.advanced(2));
     REQUIRE(!buffer.drop_expired_message(20));
     REQUIRE_EQ(buffer.next_expiration_microseconds(),
         std::optional<std::uint64_t> {20});
